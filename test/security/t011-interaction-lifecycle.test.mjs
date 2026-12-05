@@ -7,9 +7,12 @@ import { request } from 'node:https';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { PassThrough } from 'node:stream';
-import { createIssuedScopedComputerSession } from '../../dist/handlers/scoped-computer.js';
-import { startScopedComputerMcpHttpsEndpoint } from '../../dist/security/scoped-computer-host.js';
+import { resolveInteractionAcceptanceRuntime } from './support/interaction-acceptance-runtime.mjs';
 import { makeFixturePki } from './support/t011-pinned-mcp-https.mjs';
+
+const runtime = await resolveInteractionAcceptanceRuntime();
+const { createIssuedScopedComputerSession } = await import(runtime.module('dist/handlers/scoped-computer.js'));
+const { startScopedComputerMcpHttpsEndpoint } = await import(runtime.module('dist/security/scoped-computer-host.js'));
 
 test('cancelled startup retires the already issued native resource without starting the listener', async () => {
   const grant = new AbortController();

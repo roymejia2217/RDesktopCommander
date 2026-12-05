@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { startOwnedBrowserSession } from '../../dist/security/owned-browser-session.js';
-import { createManagedJdcServerFactory } from '../../dist/server.js';
+import { resolveInteractionAcceptanceRuntime } from '../security/support/interaction-acceptance-runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+
+const runtime = await resolveInteractionAcceptanceRuntime();
+const { startOwnedBrowserSession } = await import(runtime.module('dist/security/owned-browser-session.js'));
+const { createManagedJdcServerFactory } = await import(runtime.module('dist/server.js'));
 
 test('owned Playwright session drives actual browser controls without ambient profiles', { timeout: 60000 }, async () => {
   const host = createServer((req, res) => {
