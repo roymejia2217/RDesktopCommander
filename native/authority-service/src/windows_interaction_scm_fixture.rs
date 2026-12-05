@@ -182,8 +182,10 @@ pub fn run_operator_identity_client(args: &[OsString]) -> Result<(), u8> {
 /// Nonrelease witness: the administrator stages a single fixed selection
 /// under an exact, read-only ACL for the disposable operator account.
 /// The production launcher and the production client still perform admission.
-pub fn run_composed_operator_client() -> Result<(), IdentityDenied> {
-    use crate::windows_interaction_authorization::OperatorWindowSelection;
+pub fn run_composed_operator_client() -> Result<(), u8> {
+    use crate::windows_interaction_authorization::{
+        request_operator_window_checked, OperatorWindowSelection,
+    };
     use std::io::Read;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -194,41 +196,50 @@ pub fn run_composed_operator_client() -> Result<(), IdentityDenied> {
         created: i64,
         channel: String,
     }
-    let image = std::env::current_exe().map_err(|_| IdentityDenied)?;
-    let dir = PathBuf::from(std::env::var_os("ProgramFiles").ok_or(IdentityDenied)?)
+    let image = std::env::current_exe().map_err(|_| 60u8)?;
+    let dir = PathBuf::from(std::env::var_os("ProgramFiles").ok_or(60u8)?)
         .join("RDesktopCommander Managed Candidate")
         .join("operator-client");
     if image != dir.join("jdc-interaction-scm-proof.exe") {
-        return Err(IdentityDenied);
+        return Err(61);
     }
-    let sid = crate::windows_pipe_peer::observe_process_sid()?;
-    let _directory = CrossSessionInteractionWorker::open_payload(&dir, true, &sid)?;
-    let _image = CrossSessionInteractionWorker::open_payload(&image, false, &sid)?;
+    let sid = crate::windows_pipe_peer::observe_process_sid().map_err(|_| 62u8)?;
+    let _directory =
+        CrossSessionInteractionWorker::open_payload(&dir, true, &sid).map_err(|_| 63u8)?;
+    let _image =
+        CrossSessionInteractionWorker::open_payload(&image, false, &sid).map_err(|_| 64u8)?;
     let selection =
-        CrossSessionInteractionWorker::open_payload(&dir.join("selection.json"), false, &sid)?;
+        CrossSessionInteractionWorker::open_payload(&dir.join("selection.json"), false, &sid)
+            .map_err(|_| 65u8)?;
     let mut bytes = Vec::new();
     selection
         .take(1025)
         .read_to_end(&mut bytes)
-        .map_err(|_| IdentityDenied)?;
+        .map_err(|_| 66u8)?;
     if bytes.len() > 1024 {
-        return Err(IdentityDenied);
+        return Err(66);
     }
-    let input: Input = serde_json::from_slice(&bytes).map_err(|_| IdentityDenied)?;
-    crate::windows_interaction_pipe::channel_name(&input.channel)?;
+    let input: Input = serde_json::from_slice(&bytes).map_err(|_| 67u8)?;
+    crate::windows_interaction_pipe::channel_name(&input.channel).map_err(|_| 68u8)?;
     let mut channel = [0u8; 16];
     for (index, byte) in channel.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&input.channel[index * 2..index * 2 + 2], 16)
-            .map_err(|_| IdentityDenied)?;
+        *byte =
+            u8::from_str_radix(&input.channel[index * 2..index * 2 + 2], 16).map_err(|_| 68u8)?;
     }
-    crate::windows_interaction_authorization::request_operator_window(&OperatorWindowSelection {
-        session_id: input.session,
-        process_id: input.pid,
-        window: input.hwnd,
-        process_creation_time: input.created,
-        duration_seconds: 120,
-        channel,
-    })
+    let mut stage = 0;
+    request_operator_window_checked(
+        &OperatorWindowSelection {
+            session_id: input.session,
+            process_id: input.pid,
+            window: input.hwnd,
+            process_creation_time: input.created,
+            duration_seconds: 120,
+            channel,
+        },
+        true,
+        |value| stage = value,
+    )
+    .map_err(|_| 100 + stage)
 }
 
 struct FixtureSelection {

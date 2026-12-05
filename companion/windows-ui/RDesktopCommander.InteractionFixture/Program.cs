@@ -23,7 +23,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length != 2 || args[0].Length != 32 ||
+        if (args.Length is < 2 or > 3 || (args.Length == 3 && args[2] != "composed") ||
+            args[0].Length != 32 ||
             args[0].Any(c => !char.IsAsciiHexDigitLower(c)) || args[0].All(c => c == '0'))
             return 10;
         if (!int.TryParse(args[1], System.Globalization.NumberStyles.None,
@@ -37,6 +38,12 @@ internal static class Program
         try
         {
             var prefix = @"Global\RDC-410-" + args[0];
+            using var shown = args.Length == 3
+                ? EventWaitHandleAcl.OpenExisting(prefix + "-shown", EventWaitHandleRights.Modify)
+                : null;
+            using var foregroundCheck = args.Length == 3
+                ? EventWaitHandleAcl.OpenExisting(prefix + "-foreground-check", EventWaitHandleRights.Synchronize)
+                : null;
             using var ready = EventWaitHandleAcl.OpenExisting(prefix + "-ready", EventWaitHandleRights.Modify);
             using var clicked = EventWaitHandleAcl.OpenExisting(prefix + "-clicked", EventWaitHandleRights.Modify);
             using var stop = EventWaitHandleAcl.OpenExisting(prefix + "-stop", EventWaitHandleRights.Synchronize);
@@ -51,8 +58,14 @@ internal static class Program
             var selection = new ForegroundSelection();
             bool observedNativeEvent = false;
             using var activationDeadline = new System.Windows.Forms.Timer { Interval = activationSeconds * 1000 };
+            using var foregroundSettle = new System.Windows.Forms.Timer { Interval = 200 };
             using var timeout = new System.Windows.Forms.Timer { Interval = 90000 };
             timeout.Tick += (_, _) => form.Close();
+            foregroundSettle.Tick += (_, _) =>
+            {
+                foregroundSettle.Stop();
+                PublishWhenForeground();
+            };
             activationDeadline.Tick += (_, _) =>
             {
                 PublishWhenForeground();
@@ -62,6 +75,14 @@ internal static class Program
                     form.Close();
                 }
             };
+            void WriteWindowWitness(string name)
+            {
+                var file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "results", name));
+                using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                JsonSerializer.Serialize(stream, new { session = process.SessionId, pid = process.Id,
+                    hwnd = unchecked((ulong)form.Handle.ToInt64()), created = process.StartTime.ToFileTimeUtc() });
+                stream.Flush(true);
+            }
             void PublishWhenForeground()
             {
                 if (form.IsDisposed || !form.IsHandleCreated) return;
@@ -69,13 +90,7 @@ internal static class Program
                 {
                     selection.TryPublish(form.Handle, form.Visible, GetForegroundWindow, () =>
                     {
-                        var file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "results", "ready.json"));
-                        using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
-                        {
-                            JsonSerializer.Serialize(stream, new { session = process.SessionId, pid = process.Id,
-                                hwnd = unchecked((ulong)form.Handle.ToInt64()), created = process.StartTime.ToFileTimeUtc() });
-                            stream.Flush(true);
-                        }
+                        WriteWindowWitness("ready.json");
                         activationDeadline.Stop();
                         timeout.Start();
                         ready.Set();
@@ -93,6 +108,11 @@ internal static class Program
             };
             form.Shown += (_, _) =>
             {
+                if (shown is not null)
+                {
+                    try { WriteWindowWitness("shown.json"); shown.Set(); }
+                    catch { startupFailure = 15; form.Close(); return; }
+                }
                 if (!selection.Published) activationDeadline.Start();
                 form.Activate();
                 PublishWhenForeground();
@@ -106,6 +126,7 @@ internal static class Program
                     form.IsDisposed || !form.IsHandleCreated || hwnd != form.Handle) return;
                 observedNativeEvent = true;
                 PublishWhenForeground();
+                if (!selection.Published && !form.IsDisposed) form.BeginInvoke(PublishWhenForeground);
             };
             nint hook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0,
                 foregroundEvent, (uint)process.Id, 0, 0);
@@ -114,9 +135,17 @@ internal static class Program
             {
                 try { form.BeginInvoke(form.Close); } catch (InvalidOperationException) { }
             }, null, (activationSeconds + 90) * 1000, true);
+            RegisteredWaitHandle? foregroundRegistration = foregroundCheck is null ? null :
+                ThreadPool.RegisterWaitForSingleObject(foregroundCheck, (_, timedOut) =>
+                {
+                    if (timedOut) return;
+                    try { form.BeginInvoke(() => { if (!selection.Published) foregroundSettle.Start(); }); }
+                    catch (InvalidOperationException) { }
+                }, null, activationSeconds * 1000, true);
             try { Application.Run(form); }
             finally
             {
+                foregroundRegistration?.Unregister(null);
                 registration.Unregister(null);
                 UnhookWinEvent(hook);
                 GC.KeepAlive(foregroundEvent);

@@ -28,6 +28,29 @@ function Copy-ComposedFile([string]$source,[string]$target,[Security.Principal.S
         throw 'E_COMPOSED_ARTIFACT_DIGEST'
     }
 }
+function Read-ComposedWindowWitness([string]$kind,[string]$fixtureExe) {
+    if ($kind -notin @('shown','ready')) { throw 'E_COMPOSED_WITNESS_KIND' }
+    $selection = Get-Content -LiteralPath (Join-Path $resultsDir ($kind + '.json')) -Raw | ConvertFrom-Json
+    if ([uint32]$selection.session -ne (Get-Process -Id $PID).SessionId -or [uint32]$selection.pid -eq 0 -or
+        [uint64]$selection.hwnd -eq 0 -or [int64]$selection.created -le 0) { throw 'E_COMPOSED_SELECTION_INVALID' }
+    $process = Get-Process -Id ([int]$selection.pid) -ErrorAction Stop
+    try {
+        $null = $process.Handle
+        if ($process.Path -ine $fixtureExe -or $process.SessionId -ne [int]$selection.session -or
+            $process.StartTime.ToFileTimeUtc() -ne [int64]$selection.created -or
+            $process.MainWindowHandle.ToInt64() -ne [int64]$selection.hwnd -or
+            $process.MainWindowTitle -cne 'RDC SCM acceptance fixture') { throw 'E_COMPOSED_TARGET_IDENTITY' }
+        if ($kind -eq 'shown') {
+            $composed.Process = $process
+            $process = $null
+        } elseif ($composed.Process.Id -ne [int]$selection.pid -or $composed.Process.HasExited -or
+            $composed.Process.StartTime.ToFileTimeUtc() -ne [int64]$selection.created -or
+            $composed.Process.MainWindowHandle.ToInt64() -ne [int64]$selection.hwnd) {
+            throw 'E_COMPOSED_TARGET_CHANGED'
+        }
+        return $selection
+    } finally { if ($process) { $process.Dispose() } }
+}
 function Initialize-ComposedFixture {
     Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop
     $name = 'rdcop-' + $id.Substring(0,8)
@@ -68,41 +91,47 @@ function Initialize-ComposedFixture {
     $policy = @{version=1;operatorSid=$account.SID.Value;workerSid=$identity.User.Value} | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($policyFile,$policy,[Text.UTF8Encoding]::new($false))
     Set-ExactRoot $policyFile @()
+    $composed.Shown = New-ComposedEvent 'shown'
+    $composed.ForegroundCheck = New-ComposedEvent 'foreground-check'
     $composed.Ready = New-ComposedEvent 'ready'
     $composed.Clicked = New-ComposedEvent 'clicked'
     $composed.Stop = New-ComposedEvent 'stop'
     $task = 'RDC-410-Interaction-' + $id
     if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { throw 'E_COMPOSED_TASK_COLLISION' }
-    $action = New-ScheduledTaskAction -Execute $fixtureExe -Argument ($id + ' 120') -WorkingDirectory $fixtureDir
+    $action = New-ScheduledTaskAction -Execute $fixtureExe -Argument ($id + ' 120 composed') -WorkingDirectory $fixtureDir
     $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 215) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings | Out-Null
     $composed.Task = $task
     Start-ScheduledTask -TaskName $task
+    if (!$composed.Shown.WaitOne([TimeSpan]::FromSeconds(15))) { throw 'E_COMPOSED_FIXTURE_NOT_SHOWN' }
+    $null = Read-ComposedWindowWitness 'shown' $fixtureExe
     Write-Output 'COMPOSED_FIXTURE_AWAITING_FOREGROUND'
+    if (!$composed.Ready.WaitOne(0)) {
+        # Ordinary shell activation of this exact disposable test process.
+        # No synthetic keyboard/mouse input, forced focus or production override.
+        $shell = New-Object -ComObject WScript.Shell
+        try {
+            if (!$shell.AppActivate([int]$composed.Process.Id)) { throw 'E_COMPOSED_FIXTURE_ACTIVATION_DENIED' }
+        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    }
+    $null = $composed.ForegroundCheck.Set()
     if (!$composed.Ready.WaitOne([TimeSpan]::FromSeconds(125))) {
         $state = Get-ScheduledTask -TaskName $task
         $info = Get-ScheduledTaskInfo -TaskName $task
         Write-Output ('COMPOSED_FIXTURE_STARTUP taskState={0} taskResult={1}' -f $state.State,$info.LastTaskResult)
         throw 'E_COMPOSED_FIXTURE_NOT_READY'
     }
-    $selection = Get-Content -LiteralPath (Join-Path $resultsDir 'ready.json') -Raw | ConvertFrom-Json
-    if ([uint32]$selection.session -eq 0 -or [uint32]$selection.pid -eq 0 -or [uint64]$selection.hwnd -eq 0 -or [int64]$selection.created -le 0) {
-        throw 'E_COMPOSED_SELECTION_INVALID'
-    }
-    $composed.Process = Get-Process -Id ([int]$selection.pid) -ErrorAction Stop
-    $null = $composed.Process.Handle
-    if ($composed.Process.Path -ine $fixtureExe -or $composed.Process.SessionId -ne [int]$selection.session -or
-        $composed.Process.StartTime.ToFileTimeUtc() -ne [int64]$selection.created) { throw 'E_COMPOSED_TARGET_IDENTITY' }
+    $selection = Read-ComposedWindowWitness 'ready' $fixtureExe
     $composed.Selection = $selection
     $selectionFile = Join-Path $operatorDir 'selection.json'
     $wire = @{session=[uint32]$selection.session;pid=[uint32]$selection.pid;hwnd=[uint64]$selection.hwnd;created=[int64]$selection.created;channel=$id} | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($selectionFile,$wire,[Text.UTF8Encoding]::new($false))
     Set-ExactRoot $selectionFile @($account.SID)
     Set-ExactRoot $operatorDir @($account.SID) -Final
-    # Keep the host and temporary operator able to traverse the installed root;
-    # their individual payloads retain separate exact read-only ACLs.
-    Set-ExactRoot $stage @($identity.User,$hostSid,$account.SID) -Final
+    # The production launcher admits exactly SYSTEM, Administrators, worker.
+    # Host/operator traverse via the OS privilege and own their separate roots.
+    Set-ExactRoot $stage @($identity.User) -Final
 }
 function Invoke-ComposedOperator {
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -127,7 +156,7 @@ function Invoke-ComposedOperator {
         }
         if ($child.ExitCode -ne 0) {
             $state = Get-CimInstance Win32_Service -Filter "Name='$launcher'"
-            Write-Output ('COMPOSED_OPERATOR_REJECTED serviceState={0} specificExit={1}' -f $state.State,$state.ServiceSpecificExitCode)
+            Write-Output ('COMPOSED_OPERATOR_REJECTED clientExit={0} serviceState={1} specificExit={2}' -f $child.ExitCode,$state.State,$state.ServiceSpecificExitCode)
             throw 'E_COMPOSED_OPERATOR_NOT_READY'
         }
     } finally { $child.Dispose() }

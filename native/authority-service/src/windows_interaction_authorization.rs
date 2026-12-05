@@ -771,7 +771,18 @@ pub fn request_operator_window(selection: &OperatorWindowSelection) -> Result<()
     request_operator_window_checked(selection, true, |_| {})
 }
 
-fn request_operator_window_checked(
+fn operator_ready_deadline(seconds: u32) -> Result<std::time::Instant, IdentityDenied> {
+    if seconds == 0 {
+        return Err(IdentityDenied);
+    }
+    // Local wait for startup, not a grant renewal. The protected issuer
+    // independently enforces the original absolute session ceiling.
+    std::time::Instant::now()
+        .checked_add(Duration::from_secs(u64::from(seconds.min(120))))
+        .ok_or(IdentityDenied)
+}
+
+pub(super) fn request_operator_window_checked(
     selection: &OperatorWindowSelection,
     await_ready: bool,
     mut stage: impl FnMut(u8),
@@ -904,9 +915,7 @@ fn request_operator_window_checked(
     }
     // The admission deadline is separate. Bound readiness by the requested
     // lease and the native startup ceiling; do not renew or retry the grant.
-    let ready_end = io::deadline(Duration::from_secs(u64::from(
-        selection.duration_seconds.min(120),
-    )))?;
+    let ready_end = operator_ready_deadline(selection.duration_seconds)?;
     stage(10);
     io::read_checked(pipe.as_handle(), &mut ack, ready_end, &mut |_| {}, &attest)?;
     if ack != *b"R" {
@@ -1046,6 +1055,18 @@ mod tests {
             drop(pipe);
             client.join().unwrap();
         }
+    }
+
+    #[test]
+    fn readiness_deadline_accepts_the_composed_lease_and_caps_longer_requests() {
+        for (requested, expected) in [(5, 5), (30, 30), (120, 120), (300, 120)] {
+            let before = std::time::Instant::now();
+            let end = operator_ready_deadline(requested).unwrap();
+            let after = std::time::Instant::now();
+            let duration = Duration::from_secs(expected);
+            assert!(end >= before + duration && end <= after + duration);
+        }
+        assert!(operator_ready_deadline(0).is_err());
     }
 
     #[test]

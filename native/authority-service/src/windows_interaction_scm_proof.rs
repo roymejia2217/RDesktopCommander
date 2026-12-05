@@ -1,4 +1,5 @@
 //! Non-release SCM acceptance target, never packaged.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
 mod proof {
     use std::{ffi::OsString, process::ExitCode};
@@ -28,7 +29,7 @@ mod proof {
         if args.len() == 2 && args[1] == "--composed-operator-client" {
             return match jdc_authority_service::windows_interaction_lifecycle::fixture::run_composed_operator_client() {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::FAILURE,
+                Err(code) => ExitCode::from(code),
             };
         }
         if args.len() != 1 {

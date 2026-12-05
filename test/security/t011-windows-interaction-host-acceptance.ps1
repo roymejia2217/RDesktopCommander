@@ -43,7 +43,7 @@ $ready = $null
 $pki = $null
 $failure = $null
 $cleanupFailure = $null
-$composed = @{Account=$null;Password=$null;Client=$null;Task=$null;Process=$null;Selection=$null;Ready=$null;Clicked=$null;Stop=$null;Events=[Collections.Generic.List[Threading.EventWaitHandle]]::new()}
+$composed = @{Account=$null;Password=$null;Client=$null;Task=$null;Process=$null;Selection=$null;Shown=$null;ForegroundCheck=$null;Ready=$null;Clicked=$null;Stop=$null;Events=[Collections.Generic.List[Threading.EventWaitHandle]]::new()}
 if ($LocalComposedFixture) { . (Join-Path $PSScriptRoot 'support/t011-windows-composed-fixture.ps1') }
 function Invoke-Sc([string[]]$arguments) {
     & $sc @arguments | Out-Null
@@ -168,8 +168,13 @@ try {
         Invoke-Sc @('start',$launcher)
         $controller = Get-Service -Name $launcher
         try { $controller.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(10)) }
-        finally { $controller.Dispose() }
+        catch {
+            $state = Get-CimInstance Win32_Service -Filter "Name='$launcher'"
+            Write-Output ('COMPOSED_LAUNCHER_STARTUP state={0} win32Exit={1} specificExit={2}' -f $state.State,$state.ExitCode,$state.ServiceSpecificExitCode)
+            throw
+        } finally { $controller.Dispose() }
         Invoke-ComposedOperator
+        if ($composed.Clicked.WaitOne(0)) { throw 'E_COMPOSED_PREMATURE_CLICK' }
         & $node (Join-Path $repo 'test/fixtures/inherited-interaction-host.mjs') --connect-positive $port ([string]$composed.Selection.pid)
         if ($LASTEXITCODE -ne 0) { throw 'E_COMPOSED_SDK' }
         if (!$composed.Clicked.WaitOne([TimeSpan]::FromSeconds(5))) { throw 'E_COMPOSED_REAL_CLICK_MISSING' }

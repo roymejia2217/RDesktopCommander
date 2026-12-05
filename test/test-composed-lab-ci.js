@@ -68,3 +68,28 @@ test('dedicated lab entrypoint denies non-lab execution before staging', { skip:
         assert.doesNotMatch(child.stdout, /HOST_FIXTURE_PROTECTED_PAYLOAD_READY/);
     }
 });
+
+test('composed operator proof executable never creates a competing console window', () => {
+    const proof = fs.readFileSync(path.join(root, 'native/authority-service/src/windows_interaction_scm_proof.rs'), 'utf8');
+    assert.match(proof, /#!\[cfg_attr\(windows, windows_subsystem = "windows"\)\]/);
+});
+
+test('composed fixture uses exact root custody and an event-driven owned-window activation', () => {
+    const fixture = fs.readFileSync(path.join(root, 'test/security/support/t011-windows-composed-fixture.ps1'), 'utf8');
+    assert.match(fixture, /Set-ExactRoot \$stage @\(\$identity\.User\) -Final/);
+    assert.doesNotMatch(fixture, /Set-ExactRoot \$stage @\(\$identity\.User,/);
+    assert.match(fixture, /\$composed\.Shown\.WaitOne\(/);
+    assert.match(fixture, /Read-ComposedWindowWitness 'shown' \$fixtureExe/);
+    assert.match(fixture, /AppActivate\(\[int\]\$composed\.Process\.Id\)/);
+    assert.match(fixture, /Read-ComposedWindowWitness 'ready' \$fixtureExe/);
+});
+
+test('composed foreground confirmation has an explicit one-shot post-activation wakeup', () => {
+    const driver = fs.readFileSync(path.join(root, 'test/security/support/t011-windows-composed-fixture.ps1'), 'utf8');
+    const fixture = fs.readFileSync(path.join(root, 'companion/windows-ui/RDesktopCommander.InteractionFixture/Program.cs'), 'utf8');
+    assert.match(driver, /New-ComposedEvent 'foreground-check'/);
+    assert.match(driver, /\$composed\.ForegroundCheck\.Set\(\)/);
+    assert.match(fixture, /prefix \+ "-foreground-check"/);
+    assert.match(fixture, /RegisterWaitForSingleObject\(foregroundCheck,/);
+    assert.match(fixture, /foregroundSettle\.Stop\(\);\s*PublishWhenForeground\(\);/);
+});
