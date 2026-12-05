@@ -34,3 +34,23 @@ test('test preloader never reuses a previous process config or overrides an expl
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+
+test('ordinary test preloader does not inherit the deployed optional WASM engine', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rdc-test-fuzzy-engine-'));
+    try {
+        const env = { ...process.env, DESKTOP_COMMANDER_TEST_CONFIG_ROOT: root, RDC_FUZZY_ENGINE: 'wasm' };
+        delete env.NODE_TEST_CONTEXT;
+        delete env.DESKTOP_COMMANDER_CONFIG_DIR;
+        delete env.DESKTOP_COMMANDER_TEST_GENERATED_CONFIG_DIR;
+        const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+            import assert from 'node:assert/strict';
+            await import('./test/setup-test-environment.js');
+            assert.equal(process.env.RDC_FUZZY_ENGINE, undefined);
+        `], { env, encoding: 'utf8', timeout: 15000, windowsHide: true });
+        assert.equal(run.error, undefined);
+        assert.equal(run.status, 0, run.stderr);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});

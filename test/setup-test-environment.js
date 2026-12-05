@@ -1,6 +1,11 @@
 import path from 'node:path';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 
+// Ordinary tests exercise the default JS engine. The deployed runtime may
+// opt into WASM, but this build does not include the optional artifact.
+// Dedicated WASM integration and package tests set the flag without this preloader.
+delete process.env.RDC_FUZZY_ENGINE;
+
 const explicitConfigDir = process.env.DESKTOP_COMMANDER_CONFIG_DIR?.trim();
 const generatedConfigDir = process.env.DESKTOP_COMMANDER_TEST_GENERATED_CONFIG_DIR;
 
