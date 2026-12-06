@@ -346,6 +346,12 @@ mustReject('rejects native interaction payload proof feature or staging of keys'
 mustReject('rejects native interaction payload missing verification before upload', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('scripts/interaction-payload.mjs verify', 'scripts/interaction-payload.mjs create');
 });
+mustReject('rejects native interaction payload without the real host custody test', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without the mandatory host custody verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE'", '$false');
+});
 mustReject('rejects native interaction upload when producer masks failure', docs => {
   interactionBuild(docs)['continue-on-error'] = true;
 });

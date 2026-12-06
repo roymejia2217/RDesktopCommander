@@ -3,7 +3,7 @@
 //! startup. A durable receipt precedes every SCM mutation.
 use crate::{
     windows_interaction_authorization::{exact_policy_acl, OperatorPolicy},
-    windows_interaction_host::{HostLayoutFailure, HostPayload},
+    windows_interaction_host::{host_custody_inventory, HostLayoutFailure, HostPayload},
     windows_interaction_pipe::sid_string,
     windows_token, IdentityDenied,
 };
@@ -245,6 +245,184 @@ impl Descriptor {
         Ok(aces)
     }
 }
+fn open_host_acl_object(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, WRITE_DAC,
+    };
+    let file = OpenOptions::new()
+        .access_mode(GENERIC_READ | WRITE_DAC)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(
+            FILE_FLAG_OPEN_REPARSE_POINT
+                | if directory {
+                    FILE_FLAG_BACKUP_SEMANTICS
+                } else {
+                    0
+                },
+        )
+        .open(path)
+        .map_err(|_| IdentityDenied)?;
+    let metadata = file.metadata().map_err(|_| IdentityDenied)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || if directory {
+            !metadata.is_dir()
+        } else {
+            !metadata.is_file()
+        }
+        || unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+        || (!directory && info.nNumberOfLinks != 1)
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(file)
+}
+
+fn file_has_acl(file: &File, expected: &Descriptor) -> Result<bool, IdentityDenied> {
+    let mut actual = crate::windows_acl_snapshot::trusted_file_aces(file)?;
+    actual.sort();
+    Ok(actual == expected.aces()?)
+}
+
+fn set_file_dacl(file: &File, expected: &Descriptor) -> Result<(), IdentityDenied> {
+    use windows_sys::Win32::Security::{
+        Authorization::{SetSecurityInfo, SE_FILE_OBJECT},
+        PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    let (mut present, mut defaulted) = (0, 0);
+    let mut acl = ptr::null_mut();
+    if unsafe { GetSecurityDescriptorDacl(expected.0, &mut present, &mut acl, &mut defaulted) } == 0
+        || present == 0
+        || defaulted != 0
+        || acl.is_null()
+    {
+        return Err(IdentityDenied);
+    }
+    // The handle is pinned, the DACL is noninheriting and administrator-owned.
+    // Do not modify owner or any data, and verify the exact applied ACL.
+    if unsafe {
+        SetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            acl,
+            ptr::null_mut(),
+        )
+    } != 0
+        || !file_has_acl(file, expected)?
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+
+struct HostCustodyTransition {
+    // true means the object originally had only SYSTEM/Administrators access.
+    objects: Vec<(File, bool)>,
+    admin: Descriptor,
+    host: Option<Descriptor>,
+}
+
+impl HostCustodyTransition {
+    fn prepare(root: &Path, host_sid: Option<&[u8]>) -> Result<Self, IdentityDenied> {
+        let admin = Descriptor::parse(RECEIPT_ACL)?;
+        let host = host_sid
+            .map(|sid| {
+                let sid = sid_string(sid)?;
+                if !sid.starts_with("S-1-5-80-") {
+                    return Err(IdentityDenied);
+                }
+                Descriptor::parse(&format!("{RECEIPT_ACL}(A;;0x1200a9;;;{sid})"))
+            })
+            .transpose()?;
+        let inventory = host_custody_inventory(root)?;
+        let mut objects = Vec::with_capacity(inventory.len());
+        for (path, directory) in &inventory {
+            let file = open_host_acl_object(path, *directory)?;
+            let admin_only = file_has_acl(&file, &admin)?;
+            if !admin_only
+                && !match &host {
+                    Some(expected) => file_has_acl(&file, expected)?,
+                    None => false,
+                }
+            {
+                return Err(IdentityDenied);
+            }
+            objects.push((file, admin_only));
+        }
+        // All parent directories and files are pinned and trusted before any
+        // mutation; reject a changed inventory rather than traversing it.
+        if host_custody_inventory(root)? != inventory {
+            return Err(IdentityDenied);
+        }
+        Ok(Self {
+            objects,
+            admin,
+            host,
+        })
+    }
+
+    fn grant(&self) -> Result<(), IdentityDenied> {
+        let host = self.host.as_ref().ok_or(IdentityDenied)?;
+        for (file, admin_only) in &self.objects {
+            if *admin_only {
+                set_file_dacl(file, host)?;
+            }
+        }
+        self.verify(host)
+    }
+
+    fn verify(&self, expected: &Descriptor) -> Result<(), IdentityDenied> {
+        for (file, _) in &self.objects {
+            if !file_has_acl(file, expected)? {
+                return Err(IdentityDenied);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore(&self) -> Result<(), IdentityDenied> {
+        // Attempt every owned object even if an earlier restoration failed.
+        let mut failed = false;
+        for (file, admin_only) in self.objects.iter().rev() {
+            let expected = if *admin_only {
+                &self.admin
+            } else {
+                self.host.as_ref().ok_or(IdentityDenied)?
+            };
+            if !file_has_acl(file, expected).unwrap_or(false)
+                && set_file_dacl(file, expected).is_err()
+            {
+                failed = true;
+            }
+        }
+        if failed {
+            Err(IdentityDenied)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn retire(&self) -> Result<(), IdentityDenied> {
+        // After stopped services have been disabled, do not restore host
+        // access on failure. The durable receipt fences incomplete retirement.
+        let mut failed = false;
+        for (file, _) in self.objects.iter().rev() {
+            if !file_has_acl(file, &self.admin).unwrap_or(false)
+                && set_file_dacl(file, &self.admin).is_err()
+            {
+                failed = true;
+            }
+        }
+        if failed {
+            return Err(IdentityDenied);
+        }
+        self.verify(&self.admin)
+    }
+}
+
 fn exact_service_acl(service: &Service, sddl: &str) -> Result<bool, IdentityDenied> {
     let expected = Descriptor::parse(sddl)?.aces()?;
     let mut raw = ptr::null_mut();
@@ -446,9 +624,8 @@ impl OwnedPair {
             launcher: None,
         }
     }
-    fn rollback(&mut self) -> Result<(), IdentityDenied> {
-        // Never delete a running or unverified service. These handles were
-        // returned by CreateService in this invocation; no adoption by name.
+    fn disable_stopped(&self) -> Result<(), IdentityDenied> {
+        // Never delete or alter custody of a running or unverified service.
         for service in [&self.launcher, &self.host].into_iter().flatten() {
             start_type(service, ServiceStartType::Disabled)?;
             if service
@@ -460,6 +637,10 @@ impl OwnedPair {
                 return Err(IdentityDenied);
             }
         }
+        Ok(())
+    }
+    fn rollback(&mut self) -> Result<(), IdentityDenied> {
+        self.disable_stopped()?;
         for slot in [&mut self.launcher, &mut self.host] {
             if let Some(service) = slot.as_ref() {
                 service.delete().map_err(|_| IdentityDenied)?;
@@ -469,10 +650,12 @@ impl OwnedPair {
         Ok(())
     }
 }
-fn register_pair<P>(
+fn register_pair_transaction<S>(
     manager: &ServiceManager,
     plan: &RegistrationPlan,
-    prepare: impl FnOnce() -> Result<(String, P), IdentityDenied>,
+    state: &mut S,
+    prepare: impl FnOnce(&mut S) -> Result<String, IdentityDenied>,
+    restore: impl FnOnce(&mut S) -> Result<(), IdentityDenied>,
 ) -> Result<(), IdentityDenied> {
     ensure_absent(manager, plan)?;
     let mut owned = OwnedPair::new();
@@ -491,7 +674,7 @@ fn register_pair<P>(
         configure(host, &plan.host, ADMIN_SERVICE_ACL)?;
         // The restricted virtual identity now resolves. Validate independently
         // prepared host custody before registering or enabling the launcher.
-        let (launcher_acl, _prepared_pins) = prepare()?;
+        let launcher_acl = prepare(state)?;
         owned.launcher = Some(
             manager
                 .create_service(&plan.launcher.info(), ServiceAccess::ALL_ACCESS)
@@ -508,9 +691,32 @@ fn register_pair<P>(
         Ok(())
     })();
     if result.is_err() {
+        // Restore file custody while the disabled service SID still resolves.
+        // On restoration failure preserve the records and durable receipt for
+        // explicit recovery, rather than deleting the identity first.
+        owned.disable_stopped()?;
+        restore(state)?;
         owned.rollback()?;
     }
     result
+}
+#[cfg(test)]
+fn register_pair<P>(
+    manager: &ServiceManager,
+    plan: &RegistrationPlan,
+    prepare: impl FnOnce() -> Result<(String, P), IdentityDenied>,
+) -> Result<(), IdentityDenied> {
+    register_pair_transaction(
+        manager,
+        plan,
+        &mut None,
+        |state| {
+            let (acl, pins) = prepare()?;
+            *state = Some(pins);
+            Ok(acl)
+        },
+        |_| Ok(()),
+    )
 }
 fn verify_receipt_file(file: &File) -> Result<(), IdentityDenied> {
     let meta = file.metadata().map_err(|_| IdentityDenied)?;
@@ -895,8 +1101,10 @@ impl PreparedRegistration {
                 HostLayoutFailure::Enrollment => F::HostEnrollment,
             }
         })?;
-        // Missing or structurally invalid enrollment is rejected before a receipt
-        // or service record is created. This check confers no authority.
+        host_custody_inventory(&root.join("interaction-host")).map_err(|_| F::HostEnrollment)?;
+        // Missing, structurally invalid or unexpected enrollment material is
+        // rejected before a receipt or service record is created. This check
+        // confers no authority.
         match fs::symlink_metadata(root.join(RECEIPT)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(F::ReceiptConflict),
@@ -928,21 +1136,45 @@ pub fn register_prepared_services() -> Result<(), CommissionFailure> {
     let prepared = PreparedRegistration::load()?;
     let _receipt =
         create_receipt(&prepared.root, &prepared.instance).map_err(|_| F::ReceiptWrite)?;
-    let mut failure = F::RegistrationOrRollback;
-    register_pair(&prepared.manager, &prepared.plan, || {
-        failure = F::HostCustodyOrRollback;
-        let host = windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
-        let payload = HostPayload::load_at_image(&prepared.plan.host.image, &host, |_, _| Ok(()))?;
-        let operator = sid_string(prepared.policy.operator_sid())?;
-        let worker = sid_string(prepared.policy.worker_sid())?;
-        let host = sid_string(&host)?;
-        failure = F::RegistrationOrRollback;
-        Ok((
-            format!("{ADMIN_SERVICE_ACL}(A;;LC;;;{host})(A;;LC;;;{worker})(A;;LC;;;{operator})"),
-            payload,
-        ))
-    })
-    .map_err(|_| failure)
+    // Retain both ACL transition handles and the exact host payload until
+    // the service pair has been committed or safely rolled back.
+    let mut state = (F::RegistrationOrRollback, None, None);
+    let result = register_pair_transaction(
+        &prepared.manager,
+        &prepared.plan,
+        &mut state,
+        |state| {
+            state.0 = F::HostCustodyOrRollback;
+            let host = windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
+            let root = prepared.plan.host.image.parent().ok_or(IdentityDenied)?;
+            state.1 = Some(HostCustodyTransition::prepare(root, Some(&host))?);
+            state.1.as_ref().ok_or(IdentityDenied)?.grant()?;
+            state.2 = Some(HostPayload::load_at_image(
+                &prepared.plan.host.image,
+                &host,
+                |_, _| Ok(()),
+            )?);
+            let operator = sid_string(prepared.policy.operator_sid())?;
+            let worker = sid_string(prepared.policy.worker_sid())?;
+            let host = sid_string(&host)?;
+            state.0 = F::RegistrationOrRollback;
+            Ok(format!(
+                "{ADMIN_SERVICE_ACL}(A;;LC;;;{host})(A;;LC;;;{worker})(A;;LC;;;{operator})"
+            ))
+        },
+        |state| {
+            state.2.take();
+            if let Some(custody) = &state.1 {
+                if custody.restore().is_err() {
+                    state.0 = F::HostCustodyOrRollback;
+                    return Err(IdentityDenied);
+                }
+            }
+            Ok(())
+        },
+    );
+    // The ownership receipt stays on disk until confirmed recovery.
+    result.map_err(|_| state.0)
 }
 
 /// Remove only the exact receipt-owned, stopped services. Running or pending
@@ -957,6 +1189,30 @@ pub fn remove_stopped_services() -> Result<(), IdentityDenied> {
     let manager = manager()?;
     let plan = RegistrationPlan::fixed(&root, &instance)?;
     let mut pair = stopped_owned(&manager, &plan)?;
+    // Fence fresh SCM starts before removing the restricted host's read
+    // access. If the receipt survives a partial retirement, re-entry accepts
+    // only an exact mixture of admin-only and the same host SID ACLs.
+    for service in [&pair.launcher, &pair.host].into_iter().flatten() {
+        start_type(service, ServiceStartType::Disabled)?;
+        if service
+            .query_status()
+            .map_err(|_| IdentityDenied)?
+            .current_state
+            != ServiceState::Stopped
+        {
+            return Err(IdentityDenied);
+        }
+    }
+    let host_sid = if pair.host.is_some() {
+        Some(windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?)
+    } else {
+        None
+    };
+    let custody = HostCustodyTransition::prepare(
+        plan.host.image.parent().ok_or(IdentityDenied)?,
+        host_sid.as_deref(),
+    )?;
+    custody.retire()?;
     pair.rollback()?;
     await_absent(&manager, &plan)?;
     delete_receipt(receipt)
@@ -978,6 +1234,165 @@ fn delete_receipt(receipt: File) -> Result<(), IdentityDenied> {
     drop(receipt);
     Ok(())
 }
+#[cfg(test)]
+pub(super) fn test_host_custody_lifecycle(plan: &RegistrationPlan) -> Result<(), IdentityDenied> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    let root = plan.host.image.parent().ok_or(IdentityDenied)?;
+    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: admin.0,
+        bInheritHandle: 0,
+    };
+    for dir in ["", "dist", "pki", "runtime"] {
+        let path: Vec<u16> = root
+            .join(dir)
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        if unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } == 0 {
+            return Err(IdentityDenied);
+        }
+    }
+    for name in [
+        "RDesktopCommander.InteractionHost.exe",
+        "dist/interaction-host.bundle.mjs",
+        "runtime/node.exe",
+        "pki/ca.pem",
+        "pki/host.pem",
+        "pki/server.pem",
+        "pki/server.key",
+        "pki/port.txt",
+    ] {
+        let path: Vec<u16> = root
+            .join(name)
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let raw = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(IdentityDenied);
+        }
+        let mut file = unsafe { File::from_raw_handle(raw) };
+        let bytes: &[u8] = if name == "pki/port.txt" {
+            b"44321"
+        } else {
+            b"fixture"
+        };
+        file.write_all(bytes).map_err(|_| IdentityDenied)?;
+        file.sync_all().map_err(|_| IdentityDenied)?;
+    }
+
+    let manager = manager()?;
+    // Before a service exists, every object is independently admin-only.
+    HostCustodyTransition::prepare(root, None)?.verify(&admin)?;
+    // Inject a failure after actual ACL mutation. Restoration must happen
+    // while the exact disabled service still exists, not after its deletion.
+    let mut failed_custody = None;
+    let mut restored_before_delete = false;
+    let failure = register_pair_transaction(
+        &manager,
+        plan,
+        &mut failed_custody,
+        |state| {
+            let sid = windows_token::test_custody_service_sid(&plan.host.name)
+                .map_err(|_| IdentityDenied)?;
+            *state = Some(HostCustodyTransition::prepare(root, Some(&sid))?);
+            state.as_ref().ok_or(IdentityDenied)?.grant()?;
+            Err(IdentityDenied)
+        },
+        |state| {
+            let service = open_existing(&manager, &plan.host.name)?.ok_or(IdentityDenied)?;
+            plan.host
+                .verify(&service, ServiceStartType::Disabled, ADMIN_SERVICE_ACL)?;
+            state.as_ref().ok_or(IdentityDenied)?.restore()?;
+            state.as_ref().ok_or(IdentityDenied)?.verify(&admin)?;
+            restored_before_delete = true;
+            Ok(())
+        },
+    );
+    if failure.is_ok() || !restored_before_delete {
+        return Err(IdentityDenied);
+    }
+    drop(failed_custody);
+    await_absent(&manager, plan)?;
+    HostCustodyTransition::prepare(root, None)?.verify(&admin)?;
+
+    let mut custody = None;
+    let registration = register_pair_transaction(
+        &manager,
+        plan,
+        &mut custody,
+        |state| {
+            let sid = windows_token::test_custody_service_sid(&plan.host.name)
+                .map_err(|_| IdentityDenied)?;
+            *state = Some(HostCustodyTransition::prepare(root, Some(&sid))?);
+            let change = state.as_ref().ok_or(IdentityDenied)?;
+            // Exercise restoration of a partially applied transaction.
+            let host = change.host.as_ref().ok_or(IdentityDenied)?;
+            set_file_dacl(&change.objects[0].0, host)?;
+            change.restore()?;
+            change.verify(&admin)?;
+            // Verify the same handle-level policy used by the production host.
+            change.grant()?;
+            for (path, directory) in host_custody_inventory(root)? {
+                crate::windows_issued_client::CrossSessionInteractionWorker::open_payload(
+                    &path, directory, &sid,
+                )?;
+            }
+            Ok(ADMIN_SERVICE_ACL.into())
+        },
+        |state| {
+            if let Some(change) = state {
+                change.restore()?;
+            }
+            Ok(())
+        },
+    );
+    if registration.is_err() {
+        await_absent(&manager, plan)?;
+        return Err(IdentityDenied);
+    }
+    let mut pair = stopped_owned(&manager, plan)?;
+    let checks = (|| {
+        for service in [&pair.launcher, &pair.host].into_iter().flatten() {
+            start_type(service, ServiceStartType::Disabled)?;
+            if service
+                .query_status()
+                .map_err(|_| IdentityDenied)?
+                .current_state
+                != ServiceState::Stopped
+            {
+                return Err(IdentityDenied);
+            }
+        }
+        let change = custody.as_ref().ok_or(IdentityDenied)?;
+        change.verify(change.host.as_ref().ok_or(IdentityDenied)?)?;
+        change.retire()?;
+        change.verify(&admin)?;
+        Ok(())
+    })();
+    if let Some(change) = custody {
+        change.retire()?;
+    }
+    pair.rollback()?;
+    await_absent(&manager, plan)?;
+    HostCustodyTransition::prepare(root, None)?.verify(&admin)?;
+    checks
+}
+
 #[cfg(test)]
 pub(super) fn test_registration_plan(
     root: &Path,

@@ -16,10 +16,16 @@ window.
 
 The protected root, operator/worker identity policy, exact ACLs, independently
 issued PKI and fixed host payload must already pass native custody checks.
-Credentials are not included in the installer or artifact manifest. The
-registrar does not create accounts, issue certificates, configure a tunnel, or
-grant remote ingress. Do not use fixture credentials or proof executables as
-production enrollment. This is not yet an end-to-end commissioning solution.
+The host tree must contain exactly its three directories, fixed executable,
+Node executable, isolated bundle and five enrollment files. It may initially
+have administrator/SYSTEM-only protected ACLs. The registrar grants read/execute
+to the actual restricted service SID only after creating the disabled service.
+It rejects a foreign trustee, reparse point, hardlink or additional file,
+including the CA key or remote client private key. Credentials are not included
+in the installer or artifact manifest. The registrar does not create accounts,
+issue certificates, import keys, configure a tunnel, or grant remote ingress.
+Do not use fixture credentials or proof executables as production enrollment.
+This is not yet an end-to-end commissioning solution.
 
 ## Pre-registration diagnostics
 
@@ -43,11 +49,17 @@ the unique instance identifier to the service display identities. A failed or
 interrupted operation is not a successful enrollment.
 
 Removal requires independently revoked and stopped services and the exact
-ownership receipt. A mismatching or running service is refused. A native SCM
-database notification confirms deletion; a deadline or unknown status preserves
-the receipt. The installer refuses removal while the receipt, services, or
-commissioning lock exist. Removal of service records alone does not revoke
-external credentials or remove independently owned policy and key material.
+ownership receipt. A mismatching or running service is refused. The registrar
+disables fresh service starts, removes the host SID from all retained fixed
+host objects and verifies administrator/SYSTEM-only custody before deleting
+the service records. Partial ACL retirement is recoverable while the same
+owned service record exists. If the host record is already absent, only exact
+administrator/SYSTEM-only host custody is accepted; unknown ACLs require
+independent administrative recovery. A native SCM database notification confirms
+deletion; a deadline or unknown status preserves the receipt. The installer
+refuses removal while the receipt, services, or commissioning lock exist.
+Removal does not revoke external credentials or erase independently issued
+policy and key material.
 
 ## Acceptance
 
@@ -58,6 +70,14 @@ on an explicitly authorized test Windows host or ephemeral runner:
 
 ```powershell
 cargo +1.91.1 test --locked --manifest-path native/authority-service/Cargo.toml --lib windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture
+```
+
+The custody acceptance also exercises real protected files and a disposable SCM
+service SID, exact grant and retirement, and rollback before service deletion.
+It is required by the Windows interaction payload producer:
+
+```powershell
+cargo +1.91.1 test --locked --manifest-path native/authority-service/Cargo.toml --lib windows_interaction_service_registration_tests::real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid -- --ignored --exact --nocapture
 ```
 
 Hosted installer acceptance separately checks the installed bytes, unprivileged

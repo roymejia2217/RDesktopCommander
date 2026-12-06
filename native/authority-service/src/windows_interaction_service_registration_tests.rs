@@ -1,3 +1,4 @@
+use crate::windows_interaction_host::host_custody_inventory;
 use crate::windows_interaction_service_registration::*;
 use std::{ffi::OsStr, path::Path};
 use windows_service::service::{ServiceSidType, ServiceStartType};
@@ -50,6 +51,72 @@ fn clean_host_layout_refuses_missing_or_invalid_enrollment_before_registration()
         HostPayload::check_required_layout(&root),
         Err(HostLayoutFailure::Enrollment)
     );
+}
+
+#[test]
+fn enrollment_inventory_is_exact_and_rejects_private_issuer_or_client_keys() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("interaction-host");
+    for folder in ["runtime", "dist", "pki"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for name in [
+        "RDesktopCommander.InteractionHost.exe",
+        "runtime/node.exe",
+        "dist/interaction-host.bundle.mjs",
+        "pki/ca.pem",
+        "pki/server.pem",
+        "pki/server.key",
+        "pki/host.pem",
+        "pki/port.txt",
+    ] {
+        let bytes: &[u8] = if name == "pki/port.txt" {
+            b"44321"
+        } else {
+            b"fixture"
+        };
+        fs::write(root.join(name), bytes).unwrap();
+    }
+    assert_eq!(host_custody_inventory(&root).unwrap().len(), 12);
+    for name in [
+        "pki/ca.key",
+        "pki/host.key",
+        "dist/extra.js",
+        "runtime/extra.dll",
+    ] {
+        fs::write(root.join(name), b"unexpected").unwrap();
+        assert!(host_custody_inventory(&root).is_err(), "{name}");
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    fs::remove_file(root.join("pki/host.pem")).unwrap();
+    assert!(host_custody_inventory(&root).is_err());
+}
+
+#[test]
+#[ignore = "creates disposable protected files and SCM records; requires explicit administrative acceptance"]
+fn real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid() {
+    let dir = tempfile::Builder::new()
+        .prefix("RDC Host Custody ")
+        .tempdir()
+        .unwrap();
+    let suffix = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split_whitespace()
+        .last()
+        .unwrap();
+    let plan = test_registration_plan(
+        dir.path(),
+        "0123456789abcdef0123456789abcdef",
+        &format!("RDCCustodyTestLauncher{suffix}"),
+        &format!("RDCCustodyTestHost{suffix}"),
+    );
+    test_host_custody_lifecycle(&plan).unwrap();
+    println!("WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE");
 }
 
 #[test]

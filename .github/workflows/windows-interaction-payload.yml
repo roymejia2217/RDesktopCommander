@@ -46,6 +46,10 @@ jobs:
           $registrationCode = $LASTEXITCODE
           $registrationResult | Write-Output
           if ($registrationCode -ne 0 -or $registrationResult -notcontains 'WINDOWS_INTERACTION_REGISTRATION_ROLLBACK_PASS_NONRELEASE') { throw 'Native SCM registration acceptance failed' }
+          $custodyResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration_tests::real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid -- --ignored --exact --nocapture)
+          $custodyCode = $LASTEXITCODE
+          $custodyResult | Write-Output
+          if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE') { throw 'Native host custody acceptance failed' }
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Locked dependencies unavailable' }
           npm run build

@@ -509,6 +509,15 @@ pub(crate) fn interaction_host_sid() -> Result<Vec<u8>, TokenUnverifiable> {
     Ok(sid.sid(sid.words.as_ptr().cast_mut().cast())?.to_vec())
 }
 
+#[cfg(test)]
+pub(super) fn test_custody_service_sid(name: &str) -> Result<Vec<u8>, TokenUnverifiable> {
+    if !name.starts_with("RDCCustodyTestHost") {
+        return Err(TokenUnverifiable);
+    }
+    let sid = lookup_account_sid(&format!(r"NT SERVICE\{name}"))?;
+    Ok(sid.sid(sid.words.as_ptr().cast_mut().cast())?.to_vec())
+}
+
 pub(crate) fn verify_interaction_host_process_identity(
     process: std::os::windows::io::BorrowedHandle<'_>,
 ) -> Result<(), TokenUnverifiable> {

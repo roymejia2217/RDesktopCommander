@@ -4,13 +4,12 @@ use crate::{
     windows_bounded_pipe_io as io,
     windows_interaction_authorization::set_observation_dacl,
     windows_interaction_session::SessionRevocation,
-    windows_interaction_startup::MAX_PAYLOAD_ENTRIES,
     windows_issued_client::{CrossSessionInteractionWorker, IssuedClient},
     windows_sdk_job::SdkJob,
     windows_token, IdentityDenied,
 };
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     os::windows::{
         fs::MetadataExt,
@@ -71,41 +70,76 @@ fn status(state: ServiceState, exit: ServiceExitCode) -> ServiceStatus {
     }
 }
 
-/// All code and key files must be administrator-owned, exact read-only
-/// host ACL, non-reparse and single-link. No user-writable module search
-/// paths or runtime-selected entrypoint. The root remains pinned.
+// The restricted host receives only the fixed installed files and its server
+// key. In particular the issuer key and remote client's private key must
+// never be present in this tree. No ambient module or DLL is admitted.
+pub(super) fn host_custody_inventory(root: &Path) -> Result<Vec<(PathBuf, bool)>, IdentityDenied> {
+    HostPayload::check_required_layout(root).map_err(|_| IdentityDenied)?;
+    let mut paths = vec![(root.to_owned(), true)];
+    for (dir, expected) in [
+        (
+            "",
+            &[
+                "RDesktopCommander.InteractionHost.exe",
+                "dist",
+                "pki",
+                "runtime",
+            ][..],
+        ),
+        ("dist", &["interaction-host.bundle.mjs"][..]),
+        (
+            "pki",
+            &["ca.pem", "host.pem", "port.txt", "server.key", "server.pem"][..],
+        ),
+        ("runtime", &["node.exe"][..]),
+    ] {
+        let folder = root.join(dir);
+        let mut names: Vec<OsString> = fs::read_dir(&folder)
+            .map_err(|_| IdentityDenied)?
+            .take(expected.len() + 1)
+            .map(|entry| entry.map(|e| e.file_name()).map_err(|_| IdentityDenied))
+            .collect::<Result<_, _>>()?;
+        names.sort();
+        let mut required: Vec<OsString> = expected.iter().map(OsString::from).collect();
+        required.sort();
+        if names != required {
+            return Err(IdentityDenied);
+        }
+        for name in expected {
+            paths.push((
+                folder.join(name),
+                dir.is_empty() && matches!(*name, "dist" | "pki" | "runtime"),
+            ));
+        }
+    }
+    Ok(paths)
+}
+
+/// Pin every object of the same closed inventory at admission. The root
+/// and each parent are verified before their descendants; the service
+/// cannot open unexpected credential or code files.
 fn verify_tree(
     root: &Path,
     sid: &[u8],
     mut completed: impl FnMut(u32, bool) -> Result<(), IdentityDenied>,
-) -> Result<File, IdentityDenied> {
-    let root_pin = CrossSessionInteractionWorker::open_payload(root, true, sid)?;
-    let mut directories = vec![(root.to_owned(), 0usize)];
+) -> Result<Vec<File>, IdentityDenied> {
+    let inventory = host_custody_inventory(root)?;
+    let mut pins = Vec::with_capacity(inventory.len());
     let mut entries = 0u32;
-    while let Some((directory, depth)) = directories.pop() {
-        if depth > 64 {
-            return Err(IdentityDenied);
-        }
-        for entry in fs::read_dir(directory).map_err(|_| IdentityDenied)? {
-            let entry = entry.map_err(|_| IdentityDenied)?;
+    for (path, directory) in &inventory {
+        pins.push(CrossSessionInteractionWorker::open_payload(
+            path, *directory, sid,
+        )?);
+        if path != root {
             entries += 1;
-            if entries > MAX_PAYLOAD_ENTRIES {
-                return Err(IdentityDenied);
-            }
-            let ty = entry.file_type().map_err(|_| IdentityDenied)?;
-            if !ty.is_file() && !ty.is_dir() {
-                return Err(IdentityDenied);
-            }
-            let path = entry.path();
-            let _pin = CrossSessionInteractionWorker::open_payload(&path, ty.is_dir(), sid)?;
-            if ty.is_dir() {
-                directories.push((path, depth + 1));
-            }
             completed(entries, false)?;
         }
     }
+    if host_custody_inventory(root)? != inventory {
+        return Err(IdentityDenied);
+    }
     completed(entries, true)?;
-    Ok(root_pin)
+    Ok(pins)
 }
 
 const HOST_IMAGE: &str = "RDesktopCommander.InteractionHost.exe";
@@ -198,21 +232,9 @@ impl HostPayload {
         {
             return Err(IdentityDenied);
         }
-        let mut pins = vec![verify_tree(root, sid, completed)?];
+        let pins = verify_tree(root, sid, completed)?;
         let node = root.join(HOST_NODE);
         let entry = root.join(HOST_ENTRY);
-        for file in [image, &node, &entry] {
-            pins.push(CrossSessionInteractionWorker::open_payload(
-                file, false, sid,
-            )?);
-        }
-        for (name, _) in ENROLLMENT_FILES {
-            pins.push(CrossSessionInteractionWorker::open_payload(
-                &root.join(name),
-                false,
-                sid,
-            )?);
-        }
         Ok(Self {
             root: root.to_owned(),
             node,
