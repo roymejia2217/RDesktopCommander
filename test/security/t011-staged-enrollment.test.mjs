@@ -57,6 +57,42 @@ test('fixed staged enrollment validates genuine PKI without starting an endpoint
 });
 
 
+test('installed TLS preflight verifies exact active PKI without listener or inherited host channel', async () => {
+  await fixture(async (pki, dir) => {
+    const root = join(dir, 'installed-preflight');
+    await mkdir(join(root, 'dist'), { recursive: true });
+    await mkdir(join(root, 'pki'));
+    const bundle = join(root, 'dist', 'interaction-host.bundle.mjs');
+    await copyFile(runtime.module('dist/interaction-host.bundle.mjs'), bundle);
+    const inputs = { 'ca.pem': pki.ca, 'server.pem': pki.server.cert,
+      'server.key': pki.server.key, 'host.pem': pki.host.cert, 'port.txt': '44321' };
+    for (const [name, value] of Object.entries(inputs)) await writeFile(join(root, 'pki', name), value);
+    const verify = (...args) => spawnSync(process.execPath, [bundle, ...args], {
+      encoding: 'utf8', timeout: 10000, windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'], env: { SystemRoot: process.env.SystemRoot ?? '' },
+    });
+    const good = verify('--verify-installed');
+    assert.equal(good.error, undefined);
+    assert.equal(good.status, 0, good.stderr);
+    assert.equal(good.stdout, '');
+    assert.equal(good.stderr, '');
+    for (const [name, bad] of [
+      ['server.key', pki.host.key], ['host.pem', pki.server.cert],
+      ['ca.pem', pki.host.cert], ['port.txt', '04432'], ['port.txt', '65536'],
+    ]) {
+      await writeFile(join(root, 'pki', name), bad);
+      const rejected = verify('--verify-installed');
+      assert.equal(rejected.error, undefined);
+      assert.equal(rejected.status, 1, name);
+      assert.equal(rejected.stdout, '');
+      assert.match(rejected.stderr, /^E_INTERACTION_HOST_STARTUP_OR_SHUTDOWN\r?\n$/);
+      await writeFile(join(root, 'pki', name), inputs[name]);
+    }
+    assert.equal(verify('--verify-installed', 'extra').status, 1);
+    assert.equal(verify('--validate-enrollment').status, 1);
+  });
+});
+
 test('real clean-installed host and identities import and retire independently issued TLS credentials', {
   skip: process.platform !== 'win32' || process.env.RDC_NATIVE_ENROLLMENT_ACCEPTANCE !== '1',
 }, async () => {

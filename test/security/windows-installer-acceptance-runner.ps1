@@ -358,7 +358,7 @@ try {
     Assert-InstalledWorkerDigest
     # Even the elevated runner may not commission through redirected streams.
     $commission = Join-Path $protectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
-    foreach ($command in @('check','register','remove-stopped','prepare-inbox','discard-inbox','stage-inbox C:\Windows\Temp\MissingIssuer','import-enrollment','discard-enrollment','discard-identities',
+    foreach ($command in @('check','register','remove-stopped','prepare-inbox','discard-inbox','stage-inbox C:\Windows\Temp\MissingIssuer','import-enrollment','verify-enrollment','discard-enrollment','discard-identities',
       'prepare-identities S-1-5-21-10-20-30-1001 S-1-5-21-10-20-30-1002')) {
       $info = [Diagnostics.ProcessStartInfo]::new()
       $info.FileName = $commission

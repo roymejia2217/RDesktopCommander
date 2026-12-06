@@ -10,7 +10,7 @@ use windows_sys::Win32::{
         CreateDirectoryW, MoveFileExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ,
         MOVEFILE_WRITE_THROUGH,
     },
-    System::Threading::WaitForSingleObject,
+    System::Threading::{WaitForSingleObject, CREATE_NO_WINDOW},
 };
 
 const FILES: [(&str, u64); 5] = [
@@ -170,6 +170,18 @@ pub(super) fn pin_unenrolled_host(host: &Path) -> Result<Vec<File>, IdentityDeni
 }
 
 pub(super) fn validate_staged(host: &Path) -> Result<(), IdentityDenied> {
+    validate_node_enrollment(host, "--validate-enrollment")
+}
+
+// A read-only pre-registration gate retains all twelve administrator-only
+// host objects while Node validates the independently issued active keys.
+// No network listener, service, or interactive token is started here.
+pub(super) fn verify_installed_at(host: &Path) -> Result<(), IdentityDenied> {
+    let _custody = HostCustodyTransition::prepare(host, None)?;
+    validate_node_enrollment(host, "--verify-installed")
+}
+
+fn validate_node_enrollment(host: &Path, mode: &'static str) -> Result<(), IdentityDenied> {
     // Resolve the real system directory through the OS, not an inherited
     // environment variable supplied by an unelevated launcher.
     let mut windows = [0u16; 260];
@@ -189,7 +201,7 @@ pub(super) fn validate_staged(host: &Path) -> Result<(), IdentityDenied> {
     // NODE_OPTIONS, caller-supplied module, stdin or diagnostic material.
     let mut child = Command::new(node)
         .arg(bundle)
-        .arg("--validate-enrollment")
+        .arg(mode)
         .env_clear()
         .env("SystemRoot", system)
         .env("USERPROFILE", host)
@@ -202,7 +214,7 @@ pub(super) fn validate_staged(host: &Path) -> Result<(), IdentityDenied> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_error| {
             #[cfg(test)]

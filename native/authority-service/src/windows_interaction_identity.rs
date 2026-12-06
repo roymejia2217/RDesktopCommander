@@ -452,6 +452,24 @@ mod tests {
         }
         enrollment::stage_issuer_at(root, &issued).unwrap();
         enrollment::stage_and_publish(&host, &inbox, enrollment::validate_staged).unwrap();
+        enrollment::verify_installed_at(&host).unwrap();
+        // The active enrollment must remain invalid if the actual installed
+        // server key is replaced; no listener or service can be started.
+        let installed_key = host.join("pki/server.key");
+        let valid_key = fs::read(&installed_key).unwrap();
+        fs::write(&installed_key, b"replaced-key").unwrap();
+        assert!(enrollment::verify_installed_at(&host).is_err());
+        fs::write(&installed_key, valid_key).unwrap();
+        enrollment::verify_installed_at(&host).unwrap();
+        // Exact preflight rejects unexpected executable content or a signing
+        // key inside the active tree, even when the five issued files are valid.
+        for unexpected in ["dist/unapproved.js", "pki/ca.key"] {
+            let path = host.join(unexpected);
+            fs::write(&path, b"not-authorized").unwrap();
+            assert!(enrollment::verify_installed_at(&host).is_err());
+            fs::remove_file(path).unwrap();
+            enrollment::verify_installed_at(&host).unwrap();
+        }
         assert!(crate::windows_interaction_host::HostPayload::check_required_layout(&host).is_ok());
         assert_eq!(
             crate::windows_interaction_host::host_custody_inventory(&host)

@@ -9,7 +9,7 @@ none of these. Installation does not register, start, or authorize a service.
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
 a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-`prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `register`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. The `check`
+`prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `verify-enrollment`, `register`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. The `check`
 command requires an interactive console but no confirmation because it creates
 no service or ownership receipt. No command starts a service or authorizes a
 window.
@@ -78,6 +78,25 @@ command restores the exact administrator/SYSTEM-only ACLs and deletes
 only the owned policy or pending witness. It does not delete OS users,
 change their passwords or loosen a system security policy. The
 uninstaller refuses while either identity policy file remains.
+
+## Installed-enrollment readiness gate
+
+After `import-enrollment` and before `register`, use the native
+`verify-enrollment` command in an interactive administrative console.
+Unlike `check` (structural prerequisites only), this read-only preflight
+requires both distinct local Windows accounts, exact launcher/worker/operator
+custody, an unregistered SCM service pair, absent ownership receipt, and the
+closed protected host inventory with administrator/SYSTEM-only ACLs.
+
+The registrar retains the verified native file handles while executing the
+fixed bundled Node validator on the installed `pki` directory with a cleared
+environment, null standard streams and a bounded deadline. The validator
+checks independently issued certificate roles, keys, CA and canonical port.
+It does not bind a listener, accept an inherited channel, create an operator
+grant, change an ACL or register a service. Errors fail closed with a stable
+diagnostic code. A successful preflight is not proof of graphical session
+admission or SDK effect, and the registrar repeats the custody checks when
+registration is requested.
 
 ## Independent enrollment import and retirement
 

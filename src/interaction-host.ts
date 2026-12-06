@@ -38,6 +38,13 @@ async function main(): Promise<void> {
         await readEnrollment('pki.pending');
         return;
     }
+    // Read-only installed-custody preflight: no inherited channel, listener,
+    // action grant or service. A separate native admin owner pins the exact
+    // protected host inventory while this validator checks the final files.
+    if (process.argv.length === 3 && process.argv[2] === '--verify-installed') {
+        await readEnrollment('pki');
+        return;
+    }
     if (process.platform !== 'win32' || process.argv.length !== 2) throw Error('E_INTERACTION_STARTUP');
     const { port, pki } = await readEnrollment('pki');
     const grant = new AbortController();

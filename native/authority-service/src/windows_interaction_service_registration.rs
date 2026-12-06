@@ -1149,6 +1149,16 @@ pub fn check_prepared_installation() -> Result<(), CommissionFailure> {
     PreparedRegistration::load().map(|_| ())
 }
 
+/// Verify actual installed TLS material under pinned administrator-only
+/// custody before SCM registration. This read-only gate starts neither a
+/// listener nor an interaction worker; ordinary `check` remains structural.
+pub fn verify_prepared_enrollment() -> Result<(), CommissionFailure> {
+    use CommissionFailure as F;
+    let prepared = PreparedRegistration::load()?;
+    let host = prepared.plan.host.image.parent().ok_or(F::HostEnrollment)?;
+    enrollment::verify_installed_at(host).map_err(|_| F::HostEnrollment)
+}
+
 pub fn register_prepared_services() -> Result<(), CommissionFailure> {
     use CommissionFailure as F;
     let prepared = PreparedRegistration::load()?;

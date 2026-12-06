@@ -6,7 +6,7 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("rdc-interaction-commission prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | remove-stopped");
+        println!("rdc-interaction-commission prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | remove-stopped");
         println!(
             "Check reports prerequisites only; it does not enroll identities or start services."
         );
@@ -25,6 +25,7 @@ fn main() -> std::process::ExitCode {
                 && args[0] != "register"
                 && args[0] != "remove-stopped"
                 && args[0] != "import-enrollment"
+                && args[0] != "verify-enrollment"
                 && args[0] != "discard-enrollment"
                 && args[0] != "prepare-inbox"
                 && args[0] != "discard-inbox"
@@ -43,10 +44,20 @@ fn main() -> std::process::ExitCode {
     if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 || session == 0 {
         return ExitCode::from(3);
     }
-    if args[0] == "check" {
-        return match registration::check_prepared_installation() {
+    if args[0] == "check" || args[0] == "verify-enrollment" {
+        let verify_tls = args[0] == "verify-enrollment";
+        let verdict = if verify_tls {
+            registration::verify_prepared_enrollment()
+        } else {
+            registration::check_prepared_installation()
+        };
+        return match verdict {
             Ok(()) => {
-                println!("PREREQUISITES_PRESENT: no service or session started. Host custody and TLS still require independent verification.");
+                if verify_tls {
+                    println!("ENROLLMENT_READINESS_VERIFIED: installed TLS and host custody valid; no listener, service or session started.");
+                } else {
+                    println!("PREREQUISITES_PRESENT: no service or session started. Host custody and TLS still require independent verification.");
+                }
                 ExitCode::SUCCESS
             }
             Err(error) => {
