@@ -1,0 +1,4 @@
+# Only the disposable private interactive lab label is custom.
+self-hosted-runner:
+  labels:
+    - rdc-disposable-ui-lab

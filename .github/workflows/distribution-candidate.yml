@@ -29,6 +29,9 @@ jobs:
   linux-operator-ui:
     uses: ./.github/workflows/linux-operator-ui-bundle.yml
 
+  windows-interaction-payload:
+    uses: ./.github/workflows/windows-interaction-payload.yml
+
   portable-candidate:
     needs: [windows-operator-ui, linux-operator-ui]
     name: Package Build (${{ matrix.target }})
@@ -137,7 +140,7 @@ jobs:
           compression-level: 0
 
   portable-acceptance:
-    needs: [portable-candidate, windows-operator-ui, linux-operator-ui]
+    needs: [portable-candidate, windows-operator-ui, linux-operator-ui, windows-interaction-payload]
     name: Package Acceptance (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -290,19 +293,20 @@ jobs:
           node --env-file=test/test.env --import=./test/setup-test-environment.js --test test/security/t011-official-tunnel-native-read.test.mjs test/integration/official-tunnel-health.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Official tunnel transport or health acceptance failed' }
 
-      - name: Verify official Windows tunnel browser interaction and revocation (nonrelease)
+      - name: Verify packaged Windows interaction and official tunnel revocation (nonrelease)
+        id: packaged_interaction_acceptance
         if: matrix.target == 'win32-x64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           npm exec -- playwright-core install chromium
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Chromium installation failed' }
-          npm run test:browser:realhost
-          if ($LASTEXITCODE -ne 0) { throw 'Browser MCP acceptance failed' }
+          $env:JDC_BROWSER_ACCEPTANCE_CANDIDATE = Join-Path $env:RUNNER_TEMP 'jdc-candidate-roundtrip-win32-x64'
+          $runtime = Join-Path $env:JDC_BROWSER_ACCEPTANCE_CANDIDATE 'runtime/node.exe'
           $env:JDC_T011_OFFICIAL_TUNNEL_BIN = Join-Path (Join-Path $env:RUNNER_TEMP 'jdc-official-tunnel-client') 'tunnel-client.exe'
           $env:JDC_T011_OPENSSL_BIN = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
-          node --env-file=test/test.env --import=./test/setup-test-environment.js --test test/security/t011-interaction-lifecycle.test.mjs test/security/t011-official-tunnel-browser.test.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Official browser interaction lifecycle acceptance failed' }
+          & $runtime --env-file=test/test.env --import=./test/setup-test-environment.js --test --test-concurrency=1 test/integration/scoped-browser.test.mjs test/security/t011-interaction-lifecycle.test.mjs test/security/t011-official-tunnel-browser.test.mjs test/security/t011-interaction-enrollment.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged interaction lifecycle acceptance failed' }
 
       # Builds are non-release candidates. Release Please alone controls
       # release versions/tags; no workflow here may publish or sign artifacts.
@@ -319,6 +323,43 @@ jobs:
         with:
           name: UNPUBLISHED-jdc-operator-ui-linux-x64
           path: ${{ runner.temp }}/jdc-operator-ui-linux
+
+      - name: Require immutable native interaction artifact identity
+        id: interaction_payload_preflight
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        env:
+          PAYLOAD_ARTIFACT_ID: ${{ needs.windows-interaction-payload.outputs.artifact_id }}
+          PAYLOAD_MANIFEST_SHA256: ${{ needs.windows-interaction-payload.outputs.manifest_sha256 }}
+        run: |
+          if ($env:PAYLOAD_ARTIFACT_ID -notmatch '^[1-9][0-9]{0,19}$' -or
+              $env:PAYLOAD_MANIFEST_SHA256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Native interaction artifact identity unavailable' }
+
+      - name: Download immutable protected interaction payload
+        id: interaction_payload_download
+        if: matrix.target == 'win32-x64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.windows-interaction-payload.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/rdc-interaction-payload
+
+      - name: Verify exact protected interaction payload
+        id: interaction_payload_verify
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        env:
+          JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256: ${{ needs.windows-interaction-payload.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'rdc-interaction-payload'
+          if ($env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Native interaction digest unavailable' }
+          node scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256
+          if ($LASTEXITCODE -ne 0) { throw 'Native interaction payload rejected' }
+          $worker = Join-Path $stage 'interaction-worker/RDesktopCommander.InteractionWorker.exe'
+          "JDC_INTERACTION_PAYLOAD_SOURCE=$stage" >> $env:GITHUB_ENV
+          "JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256=$env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256" >> $env:GITHUB_ENV
+          "JDC_INTERACTION_WORKER_SHA256=$((Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash)" >> $env:GITHUB_ENV
 
       - name: Compile Inno Setup installer candidate
         if: matrix.target == 'win32-x64'
@@ -363,7 +404,7 @@ jobs:
           $version = (node -p "require('./package.json').version").Trim()
           pwsh -NoProfile -NonInteractive -File test/security/windows-installer-acceptance-runner.ps1 `
             -InstallerPath $setup -SourceCommit $env:JDC_CANDIDATE_SOURCE_SHA -Version $version `
-            -ProtectedInstallerPath $protectedSetup
+            -ProtectedInstallerPath $protectedSetup -InteractionWorkerSha256 $env:JDC_INTERACTION_WORKER_SHA256 -InteractionPayloadManifestSha256 $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256
           if ($LASTEXITCODE -ne 0) { throw 'E_INSTALLER_ISOLATED_ACCEPTANCE_FAILED' }
 
       - name: Build nFPM Debian installer candidate

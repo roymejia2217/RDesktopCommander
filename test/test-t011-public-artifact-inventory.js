@@ -29,7 +29,7 @@ function mustReject(title, mutate) {
   });
 }
 
-test('only the five explicitly reviewed public artifact upload surfaces are allowed', () => {
+test('only the six explicitly reviewed public artifact upload surfaces are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
     Object.entries(data.jobs).flatMap(([job, config]) =>
@@ -41,6 +41,7 @@ test('only the five explicitly reviewed public artifact upload surfaces are allo
     'distribution-candidate.yml/portable-candidate',
     'linux-operator-ui-bundle.yml/native-gui',
     't011-capability-feasibility.yml/native-probe',
+    'windows-interaction-payload.yml/payload',
     'windows-operator-ui-bundle.yml/native-gui',
   ]);
 });
@@ -322,4 +323,50 @@ mustReject('reject Linux GUI downloaded under unapproved artifact name', docs =>
 mustReject('reject Linux candidate that skips installed hash verification', docs => {
   acceptance(docs).steps.find(s => s.name === 'Verify Debian install and remove')
     .run = 'sudo dpkg -i candidate.deb && sudo dpkg -r r-desktop-commander';
+});
+
+const interactionJob = docs => docs['windows-interaction-payload.yml'].jobs.payload;
+const interactionUpload = docs => findUpload(interactionJob(docs));
+const interactionBuild = docs => interactionJob(docs).steps.find(s => s.id === 'native_interaction_build');
+const interactionDownload = docs => acceptance(docs).steps.find(s => s.id === 'interaction_payload_download');
+const interactionVerify = docs => acceptance(docs).steps.find(s => s.id === 'interaction_payload_verify');
+
+mustReject('rejects native interaction artifact exporting an arbitrary root', docs => {
+  interactionUpload(docs).with.path = '${{ runner.temp }}/';
+});
+mustReject('rejects native interaction upload overwrite or longer retention', docs => {
+  interactionUpload(docs).with.overwrite = true;
+});
+mustReject('rejects native interaction producer importing an uncontrolled source', docs => {
+  interactionJob(docs).steps.find(s => s.uses?.startsWith('actions/checkout@')).with.ref = 'main';
+});
+mustReject('rejects native interaction payload proof feature or staging of keys', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('--release --locked', '--release --locked --features scm-interaction-proof');
+});
+mustReject('rejects native interaction payload missing verification before upload', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('scripts/interaction-payload.mjs verify', 'scripts/interaction-payload.mjs create');
+});
+mustReject('rejects native interaction upload when producer masks failure', docs => {
+  interactionBuild(docs)['continue-on-error'] = true;
+});
+mustReject('rejects native interaction artifact cross-run or mutable download', docs => {
+  interactionDownload(docs).with['run-id'] = '123456';
+});
+mustReject('rejects native interaction download with unrelated artifact ID', docs => {
+  interactionDownload(docs).with['artifact-ids'] = '${{ needs.portable-candidate.outputs.win_artifact_id }}';
+});
+mustReject('rejects native interaction manifest substitution', docs => {
+  interactionVerify(docs).env.JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256 = '${{ env.UNTRUSTED_DIGEST }}';
+});
+mustReject('rejects native interaction verification after installer compilation', docs => {
+  const steps = acceptance(docs).steps;
+  const i = steps.indexOf(interactionVerify(docs));
+  const [step] = steps.splice(i,1);
+  steps.splice(steps.findIndex(s => s.name === 'Compile Inno Setup installer candidate') + 1,0,step);
+});
+mustReject('rejects native interaction producer exporting manifest identity from a different step', docs => {
+  interactionJob(docs).outputs.manifest_sha256 = '${{ steps.upload.outputs.artifact-id }}';
+});
+mustReject('rejects native interaction caller receiving inherited secrets', docs => {
+  docs['distribution-candidate.yml'].jobs['windows-interaction-payload'].secrets = 'inherit';
 });

@@ -37,6 +37,38 @@ test('the existing CI installer acceptance includes an unprivileged custody gate
   assert.match(child, /WINDOWS_PROTECTED_INSTALL_CUSTODY=PASS/);
 });
 
+test('protected installer requires privileged lifecycle inventory at refusal, installed and uninstalled checkpoints', () => {
+  assert.match(runner, /\$protectedLifecycleBefore = Get-ProtectedLifecycleSnapshot/);
+  for (const phase of ['REDIRECT_REFUSED', 'INSTALLED', 'ADOPTION_REFUSED', 'UNINSTALLED']) {
+    assert.ok(runner.includes('Assert-ProtectedLifecycleUnchanged $protectedLifecycleBefore ' + phase), phase);
+  }
+  assert.match(runner, /WINDOWS_PROTECTED_INSTALL_LIFECYCLE=PASS/);
+});
+
+test('privileged lifecycle observer rejects account, group, profile, service, task and live process drift without disclosing values', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const start = runner.indexOf('function Assert-ProtectedLifecycleUnchanged(');
+  const end = runner.indexOf('\n}', start);
+  assert.ok(start >= 0 && end > start);
+  const guard = runner.slice(start, end + 2);
+  for (const kind of ['Accounts', 'Groups', 'Profiles', 'Services', 'Tasks', 'Processes']) {
+    const cmd = [
+      "$ErrorActionPreference='Stop'",
+      "$baseline = [ordered]@{ Accounts='same'; Groups='same'; Profiles='same'; Services='same'; Tasks='same'; Processes='same' }",
+      '$current = [ordered]@{}; foreach ($key in $baseline.Keys) { $current[$key] = $baseline[$key] }',
+      "$current['" + kind + "'] = 'PRIVATE_CANARY'",
+      'function Get-ProtectedLifecycleSnapshot { return $current }',
+      guard, 'Assert-ProtectedLifecycleUnchanged $baseline UNINSTALLED',
+    ].join('\n');
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd],
+      { encoding: 'utf8', timeout: 12000 });
+    assertInstallerProbeExit(result, 1);
+    assert.match(result.stderr, /E_PROTECTED_INSTALL_LIFECYCLE_UNINSTALLED/);
+    assert.doesNotMatch(result.stderr, /PRIVATE_CANARY/);
+  }
+});
+
 test('failed custody never authorizes an elevated package uninstaller', () => {
   assert.match(runner, /\$custodyVerified = \$false/);
   assert.match(runner, /\$custodyVerified = \$true/);
@@ -112,4 +144,44 @@ test('Windows mutation probe preserves the primary error and skips unneeded clea
   assert.match(result.stdout, /MUTATION_CLEANUP_PRIMARY_PRESERVED/);
   assert.match(result.stderr, /E_PROTECTED_MUTATION_CLEANUP_AFTER_PRIMARY_FAILURE/);
   assert.doesNotMatch(result.stderr, /SYNTHETIC_CLEANUP_FAILURE/);
+});
+
+
+test('native interaction payload is installed only in the protected candidate and independently checked', () => {
+  const block = installer.match(/#ifdef JDC_PROTECTED_INSTALL\s*Source: "\{#InteractionPayloadDir\}\\RDesktopCommander\.InteractionLauncher\.exe";[\s\S]*?#endif/);
+  assert.ok(block);
+  for (const name of ['RDesktopCommander.InteractionHost.exe','interaction-host.bundle.mjs','RDesktopCommander.InteractionOperator.exe','RDesktopCommander.InteractionWorker.exe','RDesktopCommander.InteractionCommission.exe','interaction-payload-manifest.json']) assert.ok(block[0].includes(name), name);
+  assert.match(block[0], /Source: "\{#InputDir\}\\runtime\\node\.exe"; DestDir: "\{app\}\\interaction-host\\runtime"/);
+  assert.doesNotMatch(block[0], /server\.key|interaction-policy\.json|interaction-services\.receipt|scm-proof/);
+  assert.match(workflow, /-InteractionWorkerSha256/);
+  assert.match(workflow, /-InteractionPayloadManifestSha256/);
+  assert.match(runner, /E_PROTECTED_WORKER_DIGEST_MISMATCH/);
+  assert.match(runner, /E_PROTECTED_INTERACTION_PAYLOAD_INVALID/);
+  assert.match(child, /interaction-worker\\RDesktopCommander\.InteractionWorker\.exe/);
+  assert.match(child, /E_PROTECTED_WORKER_UNISSUED_START/);
+  assert.match(child, /E_PROTECTED_SERVICE_UNISSUED_START/);
+  assert.match(child, /E_PER_USER_WORKER_PRESENT/);
+});
+
+test('protected installer refuses SCM collisions and blocks removal until owned commissioning state is retired', () => {
+  assert.match(installer, /OpenSCManagerW/);
+  assert.match(installer, /OpenServiceW/);
+  assert.match(installer, /DLLGetLastError/);
+  assert.match(installer, /function InteractionServicesAbsent/);
+  assert.match(installer, /CreateMutexW/);
+  assert.match(installer, /function AcquireInteractionLock/);
+  assert.match(installer, /procedure DeinitializeUninstall/);
+  assert.match(runner, /E_PROTECTED_COMMISSIONING_LOCK_IGNORED/);
+  assert.match(installer, /function InitializeUninstall/);
+  assert.match(installer, /interaction-services\.receipt/);
+  assert.match(installer, /E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
+  assert.match(runner, /E_PROTECTED_COMMISSIONED_UNINSTALL_ACCEPTED/);
+});
+
+test('installed commission executable must reject noninteractive lifecycle commands under both privilege levels', () => {
+  assert.match(child, /E_PROTECTED_COMMISSION_NONINTERACTIVE_ACCEPTED/);
+  assert.match(child, /E_PROTECTED_COMMISSION_HELP_FAILED/);
+  assert.match(runner, /E_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_ACCEPTED/);
+  assert.match(child, /RedirectStandardInput/);
+  assert.match(runner, /RedirectStandardInput/);
 });

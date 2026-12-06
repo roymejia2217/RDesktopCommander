@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { connect } from 'node:net';
-import { startScopedInteractionMcpHttpsEndpoint } from '../../dist/server.js';
+import { resolveInteractionAcceptanceRuntime } from './support/interaction-acceptance-runtime.mjs';
 import { withOfficialTunnelSdk } from './support/t011-official-tunnel-read.mjs';
+
+const runtime = await resolveInteractionAcceptanceRuntime();
+const { startScopedInteractionMcpHttpsEndpoint } = await import(runtime.module('dist/server.js'));
 
 test('official tunnel owns the browser session and terminal revocation closes its endpoint', { timeout: 90000 }, async () => {
   const host = createServer((_req, res) => {

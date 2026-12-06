@@ -29,7 +29,7 @@ test('portable distribution excludes native authority and retains separate secur
     ['linux-x64', 'win32-x64']);
   assert.deepEqual(consumer.strategy.matrix, producer.strategy.matrix);
   assert.deepEqual(consumer.needs,
-    ['portable-candidate', 'windows-operator-ui', 'linux-operator-ui']);
+    ['portable-candidate', 'windows-operator-ui', 'linux-operator-ui', 'windows-interaction-payload']);
   const producerSteps = producer.steps;
   const stageIds = ['portable_stage', 'portable_stage_integrity', 'portable_smoke'];
   const indices = stageIds.map(id => position(producerSteps, id));
@@ -93,4 +93,43 @@ test('native security matrix checks API denial across supported Node versions', 
   assert.match(artifact.with.name, /^UNPUBLISHED-/);
   assert.equal(artifact.with['retention-days'], 1);
   assert.equal(artifact.with['if-no-files-found'], 'error');
+});
+
+
+test('interaction acceptance uses the verified portable runtime after archive roundtrip', () => {
+  const consumer = workflow('distribution-candidate.yml').jobs['portable-acceptance'];
+  const step = consumer.steps[position(consumer.steps, 'packaged_interaction_acceptance')];
+  assert.ok(position(consumer.steps, 'portable_roundtrip') < position(consumer.steps, 'packaged_interaction_acceptance'));
+  assert.equal(step.if, "matrix.target == 'win32-x64'");
+  assert.match(step.run, /JDC_BROWSER_ACCEPTANCE_CANDIDATE/);
+  assert.match(step.run, /runtime\/node\.exe/);
+  assert.match(step.run, /& \$runtime --env-file=test\/test\.env .*--test-concurrency=1/);
+  for (const file of ['test/integration/scoped-browser.test.mjs', 'test/security/t011-interaction-lifecycle.test.mjs', 'test/security/t011-official-tunnel-browser.test.mjs', 'test/security/t011-interaction-enrollment.test.mjs']) {
+    assert.ok(step.run.includes(file), file);
+  }
+  assert.doesNotMatch(step.run, /npm run test:browser:realhost/);
+});
+
+
+test('protected installer consumes exact native interaction artifact, without provisioning service or keys', () => {
+  const producer = workflow('windows-interaction-payload.yml');
+  const config = workflow('distribution-candidate.yml');
+  const consumer = config.jobs['portable-acceptance'];
+  assert.equal(config.jobs['windows-interaction-payload'].uses, './.github/workflows/windows-interaction-payload.yml');
+  assert.ok(consumer.needs.includes('windows-interaction-payload'));
+  const producerSteps = producer.jobs['payload'].steps;
+  const build = producerSteps[position(producerSteps, 'native_interaction_build')];
+  assert.match(build.run, /cargo \+1\.91\.1 build --release --locked/);
+  assert.doesNotMatch(build.run, /--features|scm-proof/);
+  assert.match(build.run, /node scripts\/build-interaction-host\.mjs/);
+  assert.match(build.run, /dotnet restore \$project --locked-mode/);
+  assert.match(build.run, /dotnet publish \$project -c Release --no-restore/);
+  for (const binary of ['rdc-interaction-launcher', 'rdc-interaction-host', 'rdc-interaction-operator', 'rdc-interaction-commission']) assert.ok(build.run.includes('--bin ' + binary));
+  const download = consumer.steps[position(consumer.steps, 'interaction_payload_download')];
+  const verify = consumer.steps[position(consumer.steps, 'interaction_payload_verify')];
+  assert.match(download.with['artifact-ids'], /needs\.windows-interaction-payload\.outputs\.artifact_id/);
+  assert.match(verify.run, /interaction-payload\.mjs verify/);
+  assert.match(verify.run, /JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256/);
+  assert.ok(position(consumer.steps, 'interaction_payload_download') < position(consumer.steps, 'interaction_payload_verify'));
+  assert.ok(position(consumer.steps, 'interaction_payload_verify') < consumer.steps.findIndex(s => s.name === 'Compile Inno Setup installer candidate'));
 });

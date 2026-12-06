@@ -10,7 +10,7 @@ fn parse_aces(bytes: &[u8], count: usize) -> Result<Vec<Vec<u8>>, IdentityDenied
     let header = bytes.get(..8).ok_or(IdentityDenied)?;
     let size = u16::from_le_bytes([header[2], header[3]]) as usize;
     let declared = u16::from_le_bytes([header[4], header[5]]) as usize;
-    if !(1..=4).contains(&count)
+    if !(1..=5).contains(&count)
         || declared != count
         || !matches!(header[0], 2 | 4)
         || size < bytes.len()
@@ -44,6 +44,19 @@ fn parse_aces(bytes: &[u8], count: usize) -> Result<Vec<Vec<u8>>, IdentityDenied
 /// Windows API call; `acl` is its DACL pointer. Both remain live and
 /// immutable throughout this call. No caller-controlled pointers are valid.
 pub unsafe fn copy_aces(
+    descriptor: *mut c_void,
+    acl: *mut ACL,
+) -> Result<Vec<Vec<u8>>, IdentityDenied> {
+    let entries = unsafe { copy_service_aces(descriptor, acl)? };
+    if entries.len() > 4 {
+        return Err(IdentityDenied);
+    }
+    Ok(entries)
+}
+
+/// # Safety
+/// The descriptor and ACL must satisfy the same contract as `copy_aces`.
+pub(super) unsafe fn copy_service_aces(
     descriptor: *mut c_void,
     acl: *mut ACL,
 ) -> Result<Vec<Vec<u8>>, IdentityDenied> {

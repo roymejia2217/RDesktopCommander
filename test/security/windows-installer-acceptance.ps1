@@ -334,6 +334,13 @@ public static class JdcInstallerAccessProbe {
   }
   foreach ($relative in @('runtime','dist','tools','tools\tunnel-client',
       'runtime\node.exe','dist\index.js','jdc-tunnel-operator-ui.exe',
+      'interaction-worker','interaction-worker\RDesktopCommander.InteractionWorker.exe',
+      'RDesktopCommander.InteractionLauncher.exe','interaction-payload-manifest.json',
+      'interaction-host','interaction-host\RDesktopCommander.InteractionHost.exe',
+      'interaction-host\dist','interaction-host\dist\interaction-host.bundle.mjs',
+      'interaction-host\runtime','interaction-host\runtime\node.exe',
+      'interaction-operator','interaction-operator\RDesktopCommander.InteractionOperator.exe',
+      'interaction-commission','interaction-commission\RDesktopCommander.InteractionCommission.exe',
       'tools\tunnel-client\tunnel-client.exe','operator-ui-manifest.json','unins000.exe','unins000.dat')) {
     $item = Get-Item -LiteralPath (Join-Path $expectedRoot $relative) -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -354,7 +361,7 @@ public static class JdcInstallerAccessProbe {
     }
   }
   Assert-ProtectedAccessDenied (Split-Path -Parent $expectedRoot) $deleteChildAccess
-  foreach ($relative in @('','runtime','dist','tools','tools\tunnel-client')) {
+  foreach ($relative in @('','runtime','dist','tools','tools\tunnel-client','interaction-worker','interaction-host','interaction-host\dist','interaction-host\runtime','interaction-operator','interaction-commission')) {
     $directory = if ($relative) { Join-Path $expectedRoot $relative } else { $expectedRoot }
     $item = Get-Item -LiteralPath $directory -Force
     if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -393,6 +400,57 @@ public static class JdcInstallerAccessProbe {
   $process = Start-Process -FilePath $operator -ArgumentList '--check-installation' `
     -WorkingDirectory $expectedRoot -PassThru -Wait
   if ($process.ExitCode -ne 0) { throw 'E_PROTECTED_INSTALL_BACKEND_FAILED' }
+  $worker = Join-Path $expectedRoot 'interaction-worker\RDesktopCommander.InteractionWorker.exe'
+  $workerProcess = Start-Process -FilePath $worker -WorkingDirectory (Split-Path -Parent $worker) -PassThru
+  try {
+    if (!$workerProcess.WaitForExit(15000)) {
+      $workerProcess.Kill()
+      $workerProcess.WaitForExit()
+      throw 'E_PROTECTED_WORKER_UNISSUED_TIMEOUT'
+    }
+    if ($workerProcess.ExitCode -ne 1) { throw 'E_PROTECTED_WORKER_UNISSUED_START' }
+  } finally { $workerProcess.Dispose() }
+  foreach ($relative in @('RDesktopCommander.InteractionLauncher.exe','interaction-host\RDesktopCommander.InteractionHost.exe')) {
+    $binary = Join-Path $expectedRoot $relative
+    $unissued = Start-Process -FilePath $binary -WorkingDirectory (Split-Path -Parent $binary) -PassThru
+    try {
+      if (!$unissued.WaitForExit(15000)) {
+        $unissued.Kill(); $unissued.WaitForExit()
+        throw 'E_PROTECTED_SERVICE_UNISSUED_TIMEOUT'
+      }
+      if ($unissued.ExitCode -ne 1) { throw 'E_PROTECTED_SERVICE_UNISSUED_START' }
+    } finally { $unissued.Dispose() }
+  }
+  # Exercise the installed administrative console without a terminal.
+  # A piped confirmation must never be treated as local operator consent.
+  $commission = Join-Path $expectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
+  foreach ($command in @('--help','check','register','remove-stopped')) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $commission
+    $info.Arguments = $command
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+      # EOF rather than simulated consent; no operation is authorized.
+      $process.StandardInput.Close()
+      if (!$process.WaitForExit(15000)) {
+        $process.Kill(); $process.WaitForExit()
+        throw 'E_PROTECTED_COMMISSION_NONINTERACTIVE_TIMEOUT'
+      }
+      if ($command -eq '--help') {
+        if ($process.ExitCode -ne 0 -or $process.StandardOutput.ReadToEnd() -notmatch 'remove-stopped') {
+          throw 'E_PROTECTED_COMMISSION_HELP_FAILED'
+        }
+      } elseif ($process.ExitCode -ne 3) {
+        throw 'E_PROTECTED_COMMISSION_NONINTERACTIVE_ACCEPTED'
+      }
+    } finally { $process.Dispose() }
+  }
+  Write-Output 'WINDOWS_PROTECTED_COMMISSION_NONINTERACTIVE_REFUSED=PASS'
   Write-Output 'WINDOWS_PROTECTED_INSTALL_CUSTODY=PASS'
   exit 0
 }
@@ -500,6 +558,9 @@ function Assert-InnoInstallerExitCode {
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_INSTALL'
 $result = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$target`"") -Wait -PassThru
 Assert-InnoInstallerExitCode -ExitCode $result.ExitCode
+foreach ($relative in @('interaction-worker','interaction-host','interaction-operator','interaction-commission','RDesktopCommander.InteractionLauncher.exe','interaction-payload-manifest.json','interaction-policy.json','interaction-services.receipt')) {
+  if (Test-Path -LiteralPath (Join-Path $target $relative)) { throw 'E_PER_USER_WORKER_PRESENT' }
+}
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_INSTALLED_ASSERTIONS'
 if (!(Test-Path $uninstallKey)) { throw 'Installed JDC uninstall registration missing' }
 $registered = Get-ItemProperty $uninstallKey
@@ -548,6 +609,9 @@ if (!$uninstall) { throw 'Expected Inno uninstall executable missing' }
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_UNINSTALL'
 $result = Start-Process -FilePath $uninstall.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
 Assert-InnoInstallerExitCode -ExitCode $result.ExitCode
+foreach ($relative in @('interaction-worker','interaction-host','interaction-operator','interaction-commission','RDesktopCommander.InteractionLauncher.exe','interaction-payload-manifest.json','interaction-policy.json','interaction-services.receipt')) {
+  if (Test-Path -LiteralPath (Join-Path $target $relative)) { throw 'E_PER_USER_WORKER_PRESENT' }
+}
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_UNINSTALLED_ASSERTIONS'
 if (Test-Path $uninstallKey) { throw 'JDC uninstall registration remains after uninstall' }
 if (Test-Path $launcher) { throw 'Windows launcher shortcut remains after uninstall' }

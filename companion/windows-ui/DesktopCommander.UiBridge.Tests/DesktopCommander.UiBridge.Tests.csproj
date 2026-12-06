@@ -19,5 +19,6 @@
     <PackageReference Include="MSTest.TestAdapter" Version="[4.5.1]" />
     <PackageReference Include="MSTest.TestFramework" Version="[4.5.1]" />
     <ProjectReference Include="../DesktopCommander.UiBridge/DesktopCommander.UiBridge.csproj" />
+    <Compile Include="../RDesktopCommander.InteractionFixture/ForegroundSelection.cs" Link="ForegroundSelection.cs" />
   </ItemGroup>
 </Project>
