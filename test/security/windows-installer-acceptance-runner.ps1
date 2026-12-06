@@ -356,7 +356,60 @@ try {
       throw 'E_PROTECTED_INSTALL_CUSTODY_WITNESS_MISSING'
     }
     Assert-InstalledWorkerDigest
+    # Even the elevated runner may not commission through redirected streams.
+    $commission = Join-Path $protectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
+    foreach ($command in @('register','remove-stopped')) {
+      $info = [Diagnostics.ProcessStartInfo]::new()
+      $info.FileName = $commission
+      $info.Arguments = $command
+      $info.UseShellExecute = $false
+      $info.CreateNoWindow = $true
+      $info.RedirectStandardInput = $true
+      $info.RedirectStandardOutput = $true
+      $info.RedirectStandardError = $true
+      $probe = [Diagnostics.Process]::Start($info)
+      try {
+        $probe.StandardInput.Close()
+        if (!$probe.WaitForExit(15000)) {
+          $probe.Kill(); $probe.WaitForExit()
+          throw 'E_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_TIMEOUT'
+        }
+        if ($probe.ExitCode -ne 3) { throw 'E_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_ACCEPTED' }
+      } finally { $probe.Dispose() }
+    }
+    Write-Output 'WINDOWS_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_REFUSED=PASS'
     $custodyVerified = $true
+    # A commissioning intent is not package-owned. The real uninstaller
+    # must refuse before deleting any application file. The fixture creates
+    # only this new disposable sentinel, never an actual service or key.
+    $receiptProbe = Join-Path $protectedRoot 'interaction-services.receipt'
+    $receiptStream = [IO.File]::Open($receiptProbe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $receiptStream.WriteByte(1); $receiptStream.Flush() } finally { $receiptStream.Dispose() }
+    try {
+      if ((Invoke-ProtectedInstaller $protectedUninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')) -eq 0 -or
+          !(Test-Path -LiteralPath $receiptProbe -PathType Leaf) -or
+          !(Test-Path -LiteralPath $protectedUninstaller -PathType Leaf) -or
+          (Get-FileHash -LiteralPath $entrypoint -Algorithm SHA256).Hash -cne $before) {
+        throw 'E_PROTECTED_COMMISSIONED_UNINSTALL_ACCEPTED'
+      }
+      Write-Output 'WINDOWS_PROTECTED_COMMISSIONED_UNINSTALL_REFUSED=PASS'
+    } finally {
+      Remove-Item -LiteralPath $receiptProbe -ErrorAction Stop
+    }
+    $createdLock = $false
+    $commissionLock = [Threading.Mutex]::new($true, 'Global\RDC-InteractionCommission-v1', [ref]$createdLock)
+    try {
+      if (!$createdLock) { throw 'E_PROTECTED_COMMISSIONING_LOCK_COLLISION' }
+      if ((Invoke-ProtectedInstaller $protectedUninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')) -eq 0 -or
+          !(Test-Path -LiteralPath $protectedUninstaller -PathType Leaf) -or
+          (Get-FileHash -LiteralPath $entrypoint -Algorithm SHA256).Hash -cne $before) {
+        throw 'E_PROTECTED_COMMISSIONING_LOCK_IGNORED'
+      }
+      Write-Output 'WINDOWS_PROTECTED_COMMISSIONING_LOCK_REFUSED=PASS'
+    } finally {
+      if ($createdLock) { $commissionLock.ReleaseMutex() }
+      $commissionLock.Dispose()
+    }
     Assert-ProtectedLifecycleUnchanged $protectedLifecycleBefore INSTALLED
     Assert-HostFirewallSnapshotUnchanged -Before $firewallBefore -Current (Get-FirewallSnapshot) -Phase INSTALLED
   } catch {

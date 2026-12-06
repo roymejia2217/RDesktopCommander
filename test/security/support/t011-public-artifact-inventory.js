@@ -187,7 +187,9 @@ function validateInteractionArtifactPolicy(doc, portable) {
       checkout.with?.['persist-credentials'] !== false || node.uses !== PINNED_NODE ||
       dotnet.uses !== allowed[2] || dotnet.with?.['global-json-file'] !== 'companion/windows-ui/global.json' ||
       build.id !== 'native_interaction_build' || build.shell !== 'pwsh' ||
-      !build.run?.includes('cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator') ||
+      !build.run?.includes('cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-commission') ||
+      !build.run.includes('WINDOWS_INTERACTION_REGISTRATION_ROLLBACK_PASS_NONRELEASE') ||
+      !build.run.includes('windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture') ||
       !build.run.includes('dotnet restore $project --locked-mode') ||
       !build.run.includes('dotnet publish $project -c Release --no-restore') ||
       !build.run.includes('scripts/interaction-payload.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA') ||

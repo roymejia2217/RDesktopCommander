@@ -82,6 +82,7 @@ Source: "{#InteractionPayloadDir}\interaction-host\dist\interaction-host.bundle.
 Source: "{#InputDir}\runtime\node.exe"; DestDir: "{app}\interaction-host\runtime"; Flags: ignoreversion
 Source: "{#InteractionPayloadDir}\interaction-operator\RDesktopCommander.InteractionOperator.exe"; DestDir: "{app}\interaction-operator"; Flags: ignoreversion
 Source: "{#InteractionPayloadDir}\interaction-worker\RDesktopCommander.InteractionWorker.exe"; DestDir: "{app}\interaction-worker"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-commission\RDesktopCommander.InteractionCommission.exe"; DestDir: "{app}\interaction-commission"; Flags: ignoreversion
 #endif
 
 [Icons]
@@ -96,6 +97,107 @@ Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc
 [Code]
 function GetFileAttributesW(lpFileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function OpenSCManagerW(lpMachineName, lpDatabaseName: String; dwDesiredAccess: LongWord): THandle;
+  external 'OpenSCManagerW@advapi32.dll stdcall';
+function OpenServiceW(hSCManager: THandle; lpServiceName: String; dwDesiredAccess: LongWord): THandle;
+  external 'OpenServiceW@advapi32.dll stdcall';
+function CloseServiceHandle(hSCObject: THandle): Boolean;
+  external 'CloseServiceHandle@advapi32.dll stdcall';
+
+function CreateMutexW(lpMutexAttributes: LongWord; bInitialOwner: LongWord; lpName: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function ReleaseMutex(hMutex: THandle): LongWord;
+  external 'ReleaseMutex@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): LongWord;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  InteractionLock: THandle;
+
+function AcquireInteractionLock: Boolean;
+var
+  ErrorCode: Integer;
+begin
+  if InteractionLock <> 0 then begin
+    Result := True;
+    exit;
+  end;
+  InteractionLock := CreateMutexW(0, 1, 'Global\RDC-InteractionCommission-v1');
+  ErrorCode := DLLGetLastError;
+  Result := (InteractionLock <> 0) and (ErrorCode <> 183);
+  if not Result then begin
+    if InteractionLock <> 0 then CloseHandle(InteractionLock);
+    InteractionLock := 0;
+  end;
+end;
+
+procedure ReleaseInteractionLock;
+begin
+  if InteractionLock <> 0 then begin
+    ReleaseMutex(InteractionLock);
+    CloseHandle(InteractionLock);
+    InteractionLock := 0;
+  end;
+end;
+
+procedure DeinitializeUninstall;
+begin
+  ReleaseInteractionLock;
+end;
+
+procedure DeinitializeSetup;
+begin
+  ReleaseInteractionLock;
+end;
+
+function ServiceAbsent(Manager: THandle; Name: String): Boolean;
+var
+  Service: THandle;
+  ErrorCode: Integer;
+begin
+  { Query status only. Access denied and marked-for-deletion are not absence. }
+  Service := OpenServiceW(Manager, Name, 4);
+  ErrorCode := DLLGetLastError;
+  Result := (Service = 0) and (ErrorCode = 1060);
+  if Service <> 0 then CloseServiceHandle(Service);
+end;
+
+function InteractionServicesAbsent: Boolean;
+var
+  Manager: THandle;
+begin
+  Result := False;
+  Manager := OpenSCManagerW('', 'ServicesActive', 1);
+  if Manager = 0 then exit;
+  try
+    Result := ServiceAbsent(Manager, 'RDesktopCommanderInteractionLauncher') and
+              ServiceAbsent(Manager, 'RDesktopCommanderInteractionHost');
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Attributes: LongWord;
+  ErrorCode: Integer;
+begin
+  Result := False;
+  if not AcquireInteractionLock then begin
+    Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    exit;
+  end;
+  { Package removal never removes a service or adopts an ownership receipt. }
+  Attributes := GetFileAttributesW(ExpandConstant('{app}\interaction-services.receipt'));
+  ErrorCode := DLLGetLastError;
+  Result := (Attributes = $FFFFFFFF) and (ErrorCode = 2) and InteractionServicesAbsent;
+  if not Result then begin
+    ReleaseInteractionLock;
+    Log('E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED');
+    SuppressibleMsgBox('Interaction services must be decommissioned before uninstall. Preserve the ownership receipt.', mbError, MB_OK, IDOK);
+  end;
+end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -118,6 +220,23 @@ begin
   end;
   { Only ERROR_FILE_NOT_FOUND permits clean creation. No upgrade or adoption. }
   if TargetError <> 2 then exit;
+  if not AcquireInteractionLock then begin
+    Result := 'E_PROTECTED_INTERACTION_COMMISSIONING_BUSY';
+    exit;
+  end;
+  { Revalidate after acquiring the lock; another setup may have finished. }
+  TargetAttributes := GetFileAttributesW(ExpandConstant('{app}'));
+  TargetError := DLLGetLastError;
+  if (TargetAttributes <> $FFFFFFFF) or (TargetError <> 2) then begin
+    ReleaseInteractionLock;
+    Result := 'E_PROTECTED_INSTALL_TARGET_EXISTS';
+    exit;
+  end;
+  if not InteractionServicesAbsent then begin
+    ReleaseInteractionLock;
+    Result := 'E_PROTECTED_INTERACTION_SERVICE_COLLISION';
+    exit;
+  end;
   Result := '';
 end;
 #endif

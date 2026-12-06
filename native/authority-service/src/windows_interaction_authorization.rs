@@ -107,7 +107,7 @@ struct PolicyWire {
     worker_sid: String,
 }
 
-fn exact_policy_acl(aces: &[Vec<u8>]) -> bool {
+pub(super) fn exact_policy_acl(aces: &[Vec<u8>]) -> bool {
     let mut expected = vec![SYSTEM, ADMINS];
     for ace in aces {
         if ace.len() < 16
@@ -125,7 +125,7 @@ fn exact_policy_acl(aces: &[Vec<u8>]) -> bool {
     expected.is_empty()
 }
 
-fn open_pinned(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
+pub(super) fn open_pinned(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -584,6 +584,17 @@ impl OperatorPolicy {
         crate::windows_token::require_interaction_launcher_identity()
             .map_err(|_| IdentityDenied)?;
         let image = std::env::current_exe().map_err(|_| IdentityDenied)?;
+        Self::load_at_image(&image)
+    }
+
+    pub(super) fn operator_sid(&self) -> &[u8] {
+        &self.operator
+    }
+    pub(super) fn worker_sid(&self) -> &[u8] {
+        &self.worker
+    }
+
+    pub(super) fn load_at_image(image: &Path) -> Result<Self, IdentityDenied> {
         let root = image.parent().ok_or(IdentityDenied)?;
         let program_files =
             std::path::PathBuf::from(std::env::var_os("ProgramFiles").ok_or(IdentityDenied)?);
@@ -603,7 +614,7 @@ impl OperatorPolicy {
             return Err(IdentityDenied);
         }
         let root_pin = open_pinned(root, true)?;
-        let image_pin = open_pinned(&image, false)?;
+        let image_pin = open_pinned(image, false)?;
         let policy_pin = open_pinned(&root.join("interaction-policy.json"), false)?;
         if !exact_policy_acl(&crate::windows_acl_snapshot::trusted_file_aces(
             &policy_pin,

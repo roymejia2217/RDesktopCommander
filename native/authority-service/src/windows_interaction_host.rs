@@ -108,7 +108,7 @@ fn verify_tree(
     Ok(root_pin)
 }
 
-struct HostPayload {
+pub(super) struct HostPayload {
     root: PathBuf,
     node: PathBuf,
     entry: PathBuf,
@@ -120,6 +120,14 @@ impl HostPayload {
         completed: impl FnMut(u32, bool) -> Result<(), IdentityDenied>,
     ) -> Result<Self, IdentityDenied> {
         let image = std::env::current_exe().map_err(|_| IdentityDenied)?;
+        Self::load_at_image(&image, sid, completed)
+    }
+
+    pub(super) fn load_at_image(
+        image: &Path,
+        sid: &[u8],
+        completed: impl FnMut(u32, bool) -> Result<(), IdentityDenied>,
+    ) -> Result<Self, IdentityDenied> {
         let root = image.parent().ok_or(IdentityDenied)?;
         let install = root.parent().ok_or(IdentityDenied)?;
         let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or(IdentityDenied)?);
@@ -142,7 +150,7 @@ impl HostPayload {
         let node = root.join("runtime/node.exe");
         let entry = root.join("dist/interaction-host.bundle.mjs");
         for file in [
-            &image,
+            image,
             &node,
             &entry,
             &root.join("pki/ca.pem"),

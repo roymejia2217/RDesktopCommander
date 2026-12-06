@@ -15,8 +15,9 @@ export const INTERACTION_PAYLOAD_FILES = Object.freeze([
   'interaction-host/dist/interaction-host.bundle.mjs',
   'interaction-operator/RDesktopCommander.InteractionOperator.exe',
   'interaction-worker/RDesktopCommander.InteractionWorker.exe',
+  'interaction-commission/RDesktopCommander.InteractionCommission.exe',
 ]);
-const directories = Object.freeze(['interaction-host', 'interaction-host/dist', 'interaction-operator', 'interaction-worker']);
+const directories = Object.freeze(['interaction-host', 'interaction-host/dist', 'interaction-operator', 'interaction-worker', 'interaction-commission']);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function rootPath(root, sourceCommit) {
@@ -66,7 +67,7 @@ async function inventory(root, {installed = false, hasManifest = false} = {}) {
     for (const entry of await readdir(directory, {withFileTypes:true})) {
       const path = prefix ? prefix + '/' + entry.name : entry.name;
       if (installed && !prefix && !expected.includes(path)) {
-        assert.ok(path !== 'interaction-policy.json' && !/^jdc-interaction-scm-proof/i.test(path),
+        assert.ok(path !== 'interaction-policy.json' && path !== 'interaction-services.receipt' && !/^jdc-interaction-scm-proof/i.test(path),
           'Uncommissioned installer must not contain policy or proof executable');
         continue;
       }

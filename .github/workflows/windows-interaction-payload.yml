@@ -40,8 +40,12 @@ jobs:
           rustup toolchain install 1.91.1 --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
           $manifest = 'native/authority-service/Cargo.toml'
-          cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator
+          cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-commission
           if ($LASTEXITCODE -ne 0) { throw 'Native interaction build failed' }
+          $registrationResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture)
+          $registrationCode = $LASTEXITCODE
+          $registrationResult | Write-Output
+          if ($registrationCode -ne 0 -or $registrationResult -notcontains 'WINDOWS_INTERACTION_REGISTRATION_ROLLBACK_PASS_NONRELEASE') { throw 'Native SCM registration acceptance failed' }
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Locked dependencies unavailable' }
           npm run build
@@ -51,13 +55,14 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'rdc-interaction-payload'
           if (Test-Path -LiteralPath $stage) { throw 'Existing payload root refused' }
           New-Item -ItemType Directory -Path $stage | Out-Null
-          foreach ($dir in @('interaction-host','interaction-host/dist','interaction-operator','interaction-worker')) {
+          foreach ($dir in @('interaction-host','interaction-host/dist','interaction-operator','interaction-worker','interaction-commission')) {
             New-Item -ItemType Directory -Path (Join-Path $stage $dir) | Out-Null
           }
           $native = 'native/authority-service/target/release'
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-launcher.exe') -Destination (Join-Path $stage 'RDesktopCommander.InteractionLauncher.exe')
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-host.exe') -Destination (Join-Path $stage 'interaction-host/RDesktopCommander.InteractionHost.exe')
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-operator.exe') -Destination (Join-Path $stage 'interaction-operator/RDesktopCommander.InteractionOperator.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-commission.exe') -Destination (Join-Path $stage 'interaction-commission/RDesktopCommander.InteractionCommission.exe')
           Copy-Item -LiteralPath 'dist/interaction-host.bundle.mjs' -Destination (Join-Path $stage 'interaction-host/dist/interaction-host.bundle.mjs')
           $workerOutput = Join-Path $env:RUNNER_TEMP 'rdc-worker-build'
           Push-Location 'companion/windows-ui'

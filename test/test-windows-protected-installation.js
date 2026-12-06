@@ -150,9 +150,9 @@ test('Windows mutation probe preserves the primary error and skips unneeded clea
 test('native interaction payload is installed only in the protected candidate and independently checked', () => {
   const block = installer.match(/#ifdef JDC_PROTECTED_INSTALL\s*Source: "\{#InteractionPayloadDir\}\\RDesktopCommander\.InteractionLauncher\.exe";[\s\S]*?#endif/);
   assert.ok(block);
-  for (const name of ['RDesktopCommander.InteractionHost.exe','interaction-host.bundle.mjs','RDesktopCommander.InteractionOperator.exe','RDesktopCommander.InteractionWorker.exe','interaction-payload-manifest.json']) assert.ok(block[0].includes(name), name);
+  for (const name of ['RDesktopCommander.InteractionHost.exe','interaction-host.bundle.mjs','RDesktopCommander.InteractionOperator.exe','RDesktopCommander.InteractionWorker.exe','RDesktopCommander.InteractionCommission.exe','interaction-payload-manifest.json']) assert.ok(block[0].includes(name), name);
   assert.match(block[0], /Source: "\{#InputDir\}\\runtime\\node\.exe"; DestDir: "\{app\}\\interaction-host\\runtime"/);
-  assert.doesNotMatch(block[0], /server\.key|interaction-policy\.json|scm-proof/);
+  assert.doesNotMatch(block[0], /server\.key|interaction-policy\.json|interaction-services\.receipt|scm-proof/);
   assert.match(workflow, /-InteractionWorkerSha256/);
   assert.match(workflow, /-InteractionPayloadManifestSha256/);
   assert.match(runner, /E_PROTECTED_WORKER_DIGEST_MISMATCH/);
@@ -161,4 +161,27 @@ test('native interaction payload is installed only in the protected candidate an
   assert.match(child, /E_PROTECTED_WORKER_UNISSUED_START/);
   assert.match(child, /E_PROTECTED_SERVICE_UNISSUED_START/);
   assert.match(child, /E_PER_USER_WORKER_PRESENT/);
+});
+
+test('protected installer refuses SCM collisions and blocks removal until owned commissioning state is retired', () => {
+  assert.match(installer, /OpenSCManagerW/);
+  assert.match(installer, /OpenServiceW/);
+  assert.match(installer, /DLLGetLastError/);
+  assert.match(installer, /function InteractionServicesAbsent/);
+  assert.match(installer, /CreateMutexW/);
+  assert.match(installer, /function AcquireInteractionLock/);
+  assert.match(installer, /procedure DeinitializeUninstall/);
+  assert.match(runner, /E_PROTECTED_COMMISSIONING_LOCK_IGNORED/);
+  assert.match(installer, /function InitializeUninstall/);
+  assert.match(installer, /interaction-services\.receipt/);
+  assert.match(installer, /E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
+  assert.match(runner, /E_PROTECTED_COMMISSIONED_UNINSTALL_ACCEPTED/);
+});
+
+test('installed commission executable must reject noninteractive lifecycle commands under both privilege levels', () => {
+  assert.match(child, /E_PROTECTED_COMMISSION_NONINTERACTIVE_ACCEPTED/);
+  assert.match(child, /E_PROTECTED_COMMISSION_HELP_FAILED/);
+  assert.match(runner, /E_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_ACCEPTED/);
+  assert.match(child, /RedirectStandardInput/);
+  assert.match(runner, /RedirectStandardInput/);
 });

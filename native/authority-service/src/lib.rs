@@ -108,6 +108,10 @@ mod windows_interaction_host_relay;
 #[cfg(windows)]
 mod windows_interaction_pipe;
 #[cfg(windows)]
+pub mod windows_interaction_service_registration;
+#[cfg(all(windows, test))]
+mod windows_interaction_service_registration_tests;
+#[cfg(windows)]
 mod windows_interaction_startup;
 
 #[cfg(windows)]

@@ -13,6 +13,7 @@ const paths = [
   'interaction-host/dist/interaction-host.bundle.mjs',
   'interaction-operator/RDesktopCommander.InteractionOperator.exe',
   'interaction-worker/RDesktopCommander.InteractionWorker.exe',
+  'interaction-commission/RDesktopCommander.InteractionCommission.exe',
 ];
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), 'rdc-interaction-payload-'));
@@ -72,6 +73,9 @@ test('payload rejects changed bytes or unauthorized additional files after manif
     await createInteractionPayloadManifest(options);
     await writeFile(join(options.root, 'interaction-policy.json'), '{}');
     await assert.rejects(verifyInteractionPayload(options));
+    await rm(join(options.root,'interaction-policy.json'));
+    await writeFile(join(options.root, 'interaction-services.receipt'), 'fixture');
+    await assert.rejects(verifyInteractionPayload(options));
   });
 });
 
@@ -87,7 +91,7 @@ test('installed overlay verifies independently pinned manifest and both runtime 
     }
     await writeFile(join(options.root,'ordinary-application-file.txt'),'fixture');
     const installed = {...options,installed:true,expectedManifestSha256};
-    assert.equal((await verifyInteractionPayload(installed)).files.length,5);
+    assert.equal((await verifyInteractionPayload(installed)).files.length,6);
     await assert.rejects(verifyInteractionPayload({...installed,expectedManifestSha256:undefined}));
     await assert.rejects(verifyInteractionPayload({...installed,expectedManifestSha256:'0'.repeat(64)}));
     const changed = Buffer.from(bytes); changed[200] = 1;
