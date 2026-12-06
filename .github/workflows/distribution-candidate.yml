@@ -325,6 +325,7 @@ jobs:
           path: ${{ runner.temp }}/jdc-operator-ui-linux
 
       - name: Require immutable native interaction artifact identity
+        id: interaction_payload_preflight
         if: matrix.target == 'win32-x64'
         shell: pwsh
         env:

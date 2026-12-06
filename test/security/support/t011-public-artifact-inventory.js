@@ -77,7 +77,7 @@ function validateOperatorUiArtifactPolicy(nativeUi, portable) {
   if (caller?.uses !== './.github/workflows/windows-operator-ui-bundle.yml' ||
       caller.with !== undefined ||
       JSON.stringify(candidateJob?.needs) !==
-        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui']) ||
+        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui', 'windows-interaction-payload']) ||
       download?.uses !== PINNED_DOWNLOAD ||
       download.if !== "matrix.target == 'win32-x64'" ||
       download.with?.name !== conf.name ||
@@ -158,6 +158,74 @@ function validateLinuxOperatorUiArtifactPolicy(nativeUi, portable) {
   }
 }
 
+// Restrict the native interaction overlay to the reviewed nonrelease producer.
+function validateInteractionArtifactPolicy(doc, portable) {
+  const stage = '${{ runner.temp }}/rdc-interaction-payload';
+  const id = '${{ needs.windows-interaction-payload.outputs.artifact_id }}';
+  const digest = '${{ needs.windows-interaction-payload.outputs.manifest_sha256 }}';
+  const job = doc.jobs?.payload;
+  const steps = job?.steps;
+  const call = doc.on?.workflow_call;
+  if (JSON.stringify(Object.keys(doc.on ?? {})) !== '["workflow_call"]' ||
+      JSON.stringify(doc.permissions) !== '{"contents":"read"}' ||
+      Object.keys(doc.jobs ?? {}).length !== 1 || !Array.isArray(steps) ||
+      job['runs-on'] !== 'windows-2025' || job.permissions !== undefined ||
+      job.if !== undefined || job.environment !== undefined || job['continue-on-error'] !== undefined ||
+      job.env?.JDC_CANDIDATE_SOURCE_SHA !== SOURCE_SHA ||
+      Object.keys(call ?? {}).some(key => key !== 'outputs') ||
+      call?.outputs?.artifact_id?.value !== '${{ jobs.payload.outputs.artifact_id }}' ||
+      call?.outputs?.manifest_sha256?.value !== '${{ jobs.payload.outputs.manifest_sha256 }}' ||
+      job.outputs?.artifact_id !== '${{ steps.upload.outputs.artifact-id }}' ||
+      job.outputs?.manifest_sha256 !== '${{ steps.native_interaction_build.outputs.manifest_sha256 }}') {
+    reject('native interaction producer identity or output authority changed');
+  }
+  const allowed = [PINNED_CHECKOUT, PINNED_NODE, 'actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68', PINNED_UPLOAD];
+  if (steps.length !== 5 || steps.some(s => s.if !== undefined || s['continue-on-error'] !== undefined ||
+      (s.uses !== undefined && !allowed.includes(s.uses)))) reject('unexpected native interaction producer step');
+  const [checkout, node, dotnet, build, upload] = steps;
+  if (checkout.uses !== PINNED_CHECKOUT || checkout.with?.ref !== SOURCE_SHA ||
+      checkout.with?.['persist-credentials'] !== false || node.uses !== PINNED_NODE ||
+      dotnet.uses !== allowed[2] || dotnet.with?.['global-json-file'] !== 'companion/windows-ui/global.json' ||
+      build.id !== 'native_interaction_build' || build.shell !== 'pwsh' ||
+      !build.run?.includes('cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator') ||
+      !build.run.includes('dotnet restore $project --locked-mode') ||
+      !build.run.includes('dotnet publish $project -c Release --no-restore') ||
+      !build.run.includes('scripts/interaction-payload.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA') ||
+      !build.run.includes('scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $digest') ||
+      !build.run.includes('"manifest_sha256=$digest" >> $env:GITHUB_OUTPUT') ||
+      /--features|scm-proof|server\.key|host\.key|interaction-policy\.json/.test(build.run)) {
+    reject('native interaction build must use fixed locked production binaries and verified inventory');
+  }
+  if (upload.id !== 'upload' || upload.uses !== PINNED_UPLOAD ||
+      JSON.stringify(upload.with) !== JSON.stringify({name:'UNPUBLISHED-rdc-interaction-payload-win32-x64',
+        path:stage+'/', 'if-no-files-found':'error', 'retention-days':1, 'compression-level':0})) {
+    reject('native interaction upload is not the exact one-day fixed overlay');
+  }
+  const caller = portable.jobs?.['windows-interaction-payload'];
+  const consumer = portable.jobs?.['portable-acceptance'];
+  if (JSON.stringify(caller) !== JSON.stringify({uses:'./.github/workflows/windows-interaction-payload.yml'})) {
+    reject('native interaction caller may not supply credentials or mutable inputs');
+  }
+  const consumerSteps = consumer?.steps ?? [];
+  const preflight = consumerSteps.find(s => s.id === 'interaction_payload_preflight');
+  const download = consumerSteps.find(s => s.id === 'interaction_payload_download');
+  const verify = consumerSteps.find(s => s.id === 'interaction_payload_verify');
+  const compile = consumerSteps.find(s => s.name === 'Compile Inno Setup installer candidate');
+  const install = consumerSteps.find(s => s.id === 'windows_installer_acceptance');
+  if ([preflight,download,verify,compile,install].some(s => !s || s.if !== "matrix.target == 'win32-x64'" ||
+      s['continue-on-error'] !== undefined) ||
+      ![preflight,download,verify,compile,install].every((s,i,a) => i === 0 || consumerSteps.indexOf(a[i-1]) < consumerSteps.indexOf(s)) ||
+      preflight.env?.PAYLOAD_ARTIFACT_ID !== id || preflight.env?.PAYLOAD_MANIFEST_SHA256 !== digest ||
+      !preflight.run?.includes("'^[1-9][0-9]{0,19}$'") || !preflight.run?.includes("'^[a-f0-9]{64}$'") ||
+      download.uses !== PINNED_DOWNLOAD || JSON.stringify(download.with) !== JSON.stringify({'artifact-ids':id,'merge-multiple':true,path:stage}) ||
+      verify.env?.JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256 !== digest ||
+      !verify.run?.includes('scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256') ||
+      !verify.run.includes("throw 'Native interaction payload rejected'") ||
+      !install.run?.includes('-InteractionPayloadManifestSha256 $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256')) {
+    reject('native interaction must use same-run artifact identity, digest and installed acceptance');
+  }
+}
+
 /** Restrict the known official upload-artifact action throughout all workflows. */
 export function validatePublicArtifactInventory(workflows) {
   if (!workflows || typeof workflows !== 'object' || Array.isArray(workflows)) {
@@ -167,7 +235,8 @@ export function validatePublicArtifactInventory(workflows) {
   const portable = workflows['distribution-candidate.yml'];
   const nativeUi = workflows['windows-operator-ui-bundle.yml'];
   const linuxUi = workflows['linux-operator-ui-bundle.yml'];
-  if (!native || !portable || !nativeUi || !linuxUi) {
+  const interaction = workflows['windows-interaction-payload.yml'];
+  if (!native || !portable || !nativeUi || !linuxUi || !interaction) {
     reject('mandatory reviewed workflows missing');
   }
   // Reuse the stronger dedicated, separately tested native artifact policy.
@@ -215,7 +284,9 @@ export function validatePublicArtifactInventory(workflows) {
   const linuxUiUploads = uploads.filter(entry =>
     entry.workflowName === 'linux-operator-ui-bundle.yml' &&
     entry.jobName === 'native-gui');
-  if (uploads.length !== 5 || nativeUploads.length !== 1 ||
+  const interactionUploads = uploads.filter(entry =>
+    entry.workflowName === 'windows-interaction-payload.yml' && entry.jobName === 'payload');
+  if (uploads.length !== 6 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
       portableProducerUploads.length !== 1 ||
       portableAcceptanceUploads.length !== 1 ||
       operatorUploads.length !== 1 || linuxUiUploads.length !== 1) {
@@ -251,7 +322,7 @@ export function validatePublicArtifactInventory(workflows) {
   if (JSON.stringify(producer?.needs) !==
         JSON.stringify(['windows-operator-ui', 'linux-operator-ui']) ||
       JSON.stringify(consumer?.needs) !==
-        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui']) ||
+        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui', 'windows-interaction-payload']) ||
       JSON.stringify(producer?.strategy?.matrix) !==
         JSON.stringify(consumer?.strategy?.matrix) ||
       producer?.env?.JDC_CANDIDATE_SOURCE_SHA !== SOURCE_SHA ||
@@ -340,5 +411,6 @@ export function validatePublicArtifactInventory(workflows) {
   }
   validateOperatorUiArtifactPolicy(nativeUi, portable);
   validateLinuxOperatorUiArtifactPolicy(linuxUi, portable);
+  validateInteractionArtifactPolicy(interaction, portable);
   return true;
 }

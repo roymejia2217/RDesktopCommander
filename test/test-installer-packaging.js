@@ -94,7 +94,7 @@ test('portable acceptance depends on completed matrix producers and exact immuta
   const producer = workflow.jobs['portable-candidate'];
   const consumer = workflow.jobs['portable-acceptance'];
   assert.ok(producer && consumer, 'separate build/upload and download/acceptance jobs are mandatory');
-  assert.deepEqual(consumer.needs, ['portable-candidate', 'windows-operator-ui', 'linux-operator-ui']);
+  assert.deepEqual(consumer.needs, ['portable-candidate', 'windows-operator-ui', 'linux-operator-ui', 'windows-interaction-payload']);
   assert.equal(producer.permissions, undefined, 'producer must inherit least-privilege token');
   assert.equal(consumer.permissions, undefined, 'consumer must not widen the token');
   assert.deepEqual(workflow.permissions, { contents: 'read' });
