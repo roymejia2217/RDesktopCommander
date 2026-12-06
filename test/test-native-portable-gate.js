@@ -104,7 +104,7 @@ test('interaction acceptance uses the verified portable runtime after archive ro
   assert.match(step.run, /JDC_BROWSER_ACCEPTANCE_CANDIDATE/);
   assert.match(step.run, /runtime\/node\.exe/);
   assert.match(step.run, /& \$runtime --env-file=test\/test\.env .*--test-concurrency=1/);
-  for (const file of ['test/integration/scoped-browser.test.mjs', 'test/security/t011-interaction-lifecycle.test.mjs', 'test/security/t011-official-tunnel-browser.test.mjs']) {
+  for (const file of ['test/integration/scoped-browser.test.mjs', 'test/security/t011-interaction-lifecycle.test.mjs', 'test/security/t011-official-tunnel-browser.test.mjs', 'test/security/t011-interaction-enrollment.test.mjs']) {
     assert.ok(step.run.includes(file), file);
   }
   assert.doesNotMatch(step.run, /npm run test:browser:realhost/);

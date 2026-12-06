@@ -1,5 +1,5 @@
 import path from 'path';
-import { createMcpHttpRequestHandler, createPinnedMcpHttpsServer, startManagedMcpListener, type ManagedMcpTls } from './security/managed-mcp-http.js';
+import { createMcpHttpRequestHandler, createPinnedMcpHttpsServer, startManagedMcpListener, validateInteractionTlsEnrollment, type ManagedMcpTls } from './security/managed-mcp-http.js';
 export { createMcpHttpRequestHandler, createPinnedMcpHttpsServer, startManagedMcpListener };
 import { readIssuedNativeBytes, createIssuedNativeReadOperation, readIssuedDomainBytes, createIssuedDomainReadOperation, createIssuedNativeMutationOperation, createIssuedPersistentDomainOperations, type IssuedChannel } from './security/issued-native-channel.js';
 export { readIssuedNativeBytes, createIssuedNativeReadOperation, createIssuedNativeMutationOperation };
@@ -2131,12 +2131,13 @@ export async function startScopedInteractionMcpHttpsEndpoint(
     try {
         effectiveGrant.throwIfAborted();
         if (!computer && !browserOptions) throw new Error('E_INTERACTION_AUTHORITY_UNAVAILABLE');
+        const enrolledPki = validateInteractionTlsEnrollment(pki);
         if (browserOptions) {
             const { startOwnedBrowserSession } = await import('./security/owned-browser-session.js');
             browser = await startOwnedBrowserSession(browserOptions);
         }
         effectiveGrant.throwIfAborted();
-        listener = await startManagedMcpListener(createManagedMcpHttpsEndpoint(pki, {
+        listener = await startManagedMcpListener(createManagedMcpHttpsEndpoint(enrolledPki, {
             managedComputer: computer ? (request, signal) => closing || effectiveGrant.aborted
                 ? Promise.resolve({ status: 'denied' }) : computer.execute(request, AbortSignal.any([signal, effectiveGrant, lifetime.signal])) : undefined,
             managedBrowser: browser ? (request, signal) => closing || effectiveGrant.aborted

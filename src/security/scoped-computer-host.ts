@@ -9,7 +9,7 @@ import {
 } from '../handlers/scoped-computer.js';
 import {
     createMcpHttpRequestHandler, createPinnedMcpHttpsServer,
-    startManagedMcpListener, type ManagedMcpTls,
+    startManagedMcpListener, validateInteractionTlsEnrollment, type ManagedMcpTls,
 } from './managed-mcp-http.js';
 
 /** Computer-only composition. No legacy initializer, resources, telemetry,
@@ -62,10 +62,11 @@ export async function startScopedComputerMcpHttpsEndpoint(pki: ManagedMcpTls, co
     };
     try {
         effectiveGrant.throwIfAborted();
+        const enrolledPki = validateInteractionTlsEnrollment(pki);
         const factory = createScopedComputerServerFactory((request, signal) => closing || effectiveGrant.aborted
             ? Promise.resolve({ status: 'denied' })
             : computer.execute(request, AbortSignal.any([signal, effectiveGrant, lifetime.signal])));
-        listener = await startManagedMcpListener(createPinnedMcpHttpsServer(pki, createMcpHttpRequestHandler(factory)), port, effectiveGrant);
+        listener = await startManagedMcpListener(createPinnedMcpHttpsServer(enrolledPki, createMcpHttpRequestHandler(factory)), port, effectiveGrant);
         subscription = addAbortListener(effectiveGrant, () => { void close().catch(() => {}); });
         effectiveGrant.throwIfAborted();
         return Object.freeze({ port: listener.port, close, closed });
