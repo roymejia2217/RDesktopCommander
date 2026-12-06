@@ -1106,7 +1106,7 @@ enum WorkerTokenSelection {
 fn worker_token_selection(
     kind: windows_sys::Win32::Security::TOKEN_ELEVATION_TYPE,
     elevated: u32,
-) -> Result<WorkerTokenSelection, TokenUnverifiable> {
+) -> Result<WorkerTokenSelection, InteractiveTokenFailure> {
     use windows_sys::Win32::Security::{
         TokenElevationTypeDefault, TokenElevationTypeFull, TokenElevationTypeLimited,
     };
@@ -1114,9 +1114,21 @@ fn worker_token_selection(
         Ok(WorkerTokenSelection::Direct)
     } else if elevated == 1 && kind == TokenElevationTypeFull {
         Ok(WorkerTokenSelection::LinkedLimited)
+    } else if elevated == 1 && kind == TokenElevationTypeDefault {
+        Err(InteractiveTokenFailure::ElevatedUnsplit)
     } else {
-        Err(TokenUnverifiable)
+        Err(InteractiveTokenFailure::ElevationSelection)
     }
+}
+
+fn worker_elevation(source: HANDLE) -> Result<WorkerTokenSelection, InteractiveTokenFailure> {
+    use windows_sys::Win32::Security::{TokenElevation, TokenElevationType, TOKEN_ELEVATION_TYPE};
+    use InteractiveTokenFailure as F;
+    let elevation_type: TOKEN_ELEVATION_TYPE = query(source, TokenElevationType)
+        .and_then(|info| info.fixed())
+        .map_err(|_| F::ElevationTypeQuery)?;
+    let elevation = query_worker_flag(source, TokenElevation).map_err(|_| F::ElevationFlagQuery)?;
+    worker_token_selection(elevation_type, elevation)
 }
 
 // GetTokenInformation transfers ownership of a successful linked-token handle.
@@ -1153,8 +1165,7 @@ fn select_interactive_worker_token(
     session: u32,
 ) -> Result<(Handle, InteractiveTokenStamp), InteractiveTokenFailure> {
     use windows_sys::Win32::Security::{
-        TokenElevation, TokenElevationType, TokenElevationTypeLimited, TokenSessionId,
-        TOKEN_ELEVATION_TYPE,
+        TokenElevationType, TokenElevationTypeLimited, TokenSessionId, TOKEN_ELEVATION_TYPE,
     };
     use InteractiveTokenFailure as F;
     let kind: TOKEN_TYPE = query(source.0, TokenType)
@@ -1166,14 +1177,7 @@ fn select_interactive_worker_token(
     if session == 0 || session == u32::MAX || kind != TokenPrimary || observed_session != session {
         return Err(F::SourceIdentity);
     }
-    let elevation_type: TOKEN_ELEVATION_TYPE = query(source.0, TokenElevationType)
-        .and_then(|info| info.fixed())
-        .map_err(|_| F::ElevationSelection)?;
-    let elevation =
-        query_worker_flag(source.0, TokenElevation).map_err(|_| F::ElevationSelection)?;
-    let token = match worker_token_selection(elevation_type, elevation)
-        .map_err(|_| F::ElevationSelection)?
-    {
+    let token = match worker_elevation(source.0)? {
         WorkerTokenSelection::Direct => source,
         WorkerTokenSelection::LinkedLimited => {
             // A full split token is never admitted. Only its OS-provided
@@ -1228,6 +1232,9 @@ enum InteractiveTokenFailure {
     TokenGroups = 131,
     TokenPrivileges = 132,
     TokenLogon = 133,
+    ElevationTypeQuery = 134,
+    ElevationFlagQuery = 135,
+    ElevatedUnsplit = 136,
 }
 
 impl InteractiveWorkerToken {
@@ -1387,6 +1394,36 @@ mod interactive_worker_token_tests {
         assert!(!CrossSessionInteractionWorker::exact_image_acl(
             &aces, &worker
         ));
+    }
+
+    #[test]
+    fn worker_elevation_rejection_identifies_unsplit_admin_and_invalid_observations() {
+        use windows_sys::Win32::Security::{
+            TokenElevationTypeDefault, TokenElevationTypeFull, TokenElevationTypeLimited,
+        };
+        use InteractiveTokenFailure as F;
+        assert_eq!(
+            worker_token_selection(TokenElevationTypeDefault, 1),
+            Err(F::ElevatedUnsplit)
+        );
+        for (kind, flag) in [
+            (TokenElevationTypeFull, 0),
+            (TokenElevationTypeLimited, 1),
+            (TokenElevationTypeFull, 2),
+            (0, 0),
+        ] {
+            assert_eq!(
+                worker_token_selection(kind, flag),
+                Err(F::ElevationSelection)
+            );
+        }
+        assert_eq!(
+            worker_elevation(ptr::null_mut()),
+            Err(F::ElevationTypeQuery)
+        );
+        assert_eq!(F::ElevationTypeQuery as u32, 134);
+        assert_eq!(F::ElevationFlagQuery as u32, 135);
+        assert_eq!(F::ElevatedUnsplit as u32, 136);
     }
 
     #[test]

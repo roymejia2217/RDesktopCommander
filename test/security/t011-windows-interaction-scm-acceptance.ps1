@@ -188,7 +188,15 @@ try {
     $info = Get-ScheduledTaskInfo -TaskName $taskName
     $uac = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     Write-Output ('INTERACTION_ACTION_FAILURE serviceState={0} win32Exit={1} specificExit={2} taskState={3} taskResult={4} enableLUA={5}' -f $state.State,$state.ExitCode,$state.ServiceSpecificExitCode,$task.State,$info.LastTaskResult,$uac.EnableLUA)
-    throw 'E_INTERACTION_REAL_BUTTON_NOT_INVOKED'
+    # Distinguish an unavailable or ineligible OS-issued token from a worker
+    # action failure. Every classification remains a hard acceptance failure.
+    switch ([uint32]$state.ServiceSpecificExitCode) {
+      126 { throw 'E_INTERACTION_TOKEN_ELEVATION_INCONSISTENT' }
+      134 { throw 'E_INTERACTION_TOKEN_ELEVATION_TYPE_QUERY' }
+      135 { throw 'E_INTERACTION_TOKEN_ELEVATION_FLAG_QUERY' }
+      136 { throw 'E_INTERACTION_TOKEN_ELEVATED_WITHOUT_SPLIT' }
+      default { throw 'E_INTERACTION_REAL_BUTTON_NOT_INVOKED' }
+    }
   }
   if (!$applied.WaitOne([TimeSpan]::FromSeconds(10))) { throw 'E_INTERACTION_SERVICE_APPLIED_WITNESS_MISSING' }
   Invoke-Sc @('stop',$name)

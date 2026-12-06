@@ -29,3 +29,15 @@ Allocate a single-use Windows x64 VM, with a fresh eligible interactive session 
 The fixture uses ordinary shell activation of its verified test window and requires the real foreground HWND. A dedicated uncontended desktop is intended to remove interference from unrelated applications; if Windows does not activate it, the job fails. Local composed acceptance without manual input has been demonstrated; the separate private CI lab itself still requires a real execution. Existing hosted-runner graphical acceptance remains mandatory and unchanged; no release gate consumes these results automatically.
 
 No dedicated lab has been provisioned or executed as of this change.
+
+## Hosted token rejection triage
+
+The native SCM proof reports only fixed non-sensitive failure classifications.
+Exit 126 means inconsistent or unsupported elevation observations; 134 and
+135 identify failure to query the elevation type or flag respectively; 136
+identifies an elevated token without an OS-provided split counterpart. Earlier
+builds used 126 for all four cases. None authorizes a worker or converts the
+effect test into a skip. The two positive effect and cleanup markers remain
+mandatory. Do not manufacture a lower-privilege token or change UAC to make
+the hosted proof pass. Use the real eligible desktop and independently issued
+limited token required by the existing composed lab contract.

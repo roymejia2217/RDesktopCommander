@@ -300,6 +300,9 @@ enum PreparationFailure {
     TokenGroups = 131,
     TokenPrivileges = 132,
     TokenLogon = 133,
+    TokenElevationTypeQuery = 134,
+    TokenElevationFlagQuery = 135,
+    TokenElevatedUnsplit = 136,
 }
 
 fn prepare(
@@ -330,6 +333,9 @@ fn prepare(
         131 => F::TokenGroups,
         132 => F::TokenPrivileges,
         133 => F::TokenLogon,
+        134 => F::TokenElevationTypeQuery,
+        135 => F::TokenElevationFlagQuery,
+        136 => F::TokenElevatedUnsplit,
         _ => F::TokenPolicy,
     })?;
     let image = std::env::current_exe().map_err(|_| F::StagePath)?;
