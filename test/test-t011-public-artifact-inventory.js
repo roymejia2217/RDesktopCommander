@@ -352,6 +352,18 @@ mustReject('rejects native interaction payload without the real host custody tes
 mustReject('rejects native interaction payload without the mandatory host custody verdict', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace("$custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE'", '$false');
 });
+mustReject('rejects native interaction payload without real enrollment staging acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without enrollment staging verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction producer without mandatory cryptographic enrollment', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'", "$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '0'");
+});
+mustReject('rejects native interaction producer masking cryptographic enrollment failures', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("if ($LASTEXITCODE -ne 0) { throw 'Native cryptographic enrollment acceptance failed' }", '');
+});
 mustReject('rejects native interaction upload when producer masks failure', docs => {
   interactionBuild(docs)['continue-on-error'] = true;
 });

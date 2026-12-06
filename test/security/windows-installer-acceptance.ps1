@@ -424,7 +424,7 @@ public static class JdcInstallerAccessProbe {
   # Exercise the installed administrative console without a terminal.
   # A piped confirmation must never be treated as local operator consent.
   $commission = Join-Path $expectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
-  foreach ($command in @('--help','check','register','remove-stopped')) {
+  foreach ($command in @('--help','check','register','remove-stopped','import-enrollment','discard-enrollment')) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $commission
     $info.Arguments = $command

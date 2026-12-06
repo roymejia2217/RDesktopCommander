@@ -50,12 +50,21 @@ jobs:
           $custodyCode = $LASTEXITCODE
           $custodyResult | Write-Output
           if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE') { throw 'Native host custody acceptance failed' }
+          $enrollmentResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture)
+          $enrollmentCode = $LASTEXITCODE
+          $enrollmentResult | Write-Output
+          if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE') { throw 'Native enrollment staging acceptance failed' }
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Locked dependencies unavailable' }
           npm run build
           if ($LASTEXITCODE -ne 0) { throw 'TypeScript build failed' }
           node scripts/build-interaction-host.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Isolated host bundle build failed' }
+          $env:JDC_T011_OPENSSL_BIN = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path -LiteralPath $env:JDC_T011_OPENSSL_BIN -PathType Leaf)) { throw 'OpenSSL executable unavailable' }
+          $env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'
+          node --test test/security/t011-staged-enrollment.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Native cryptographic enrollment acceptance failed' }
           $stage = Join-Path $env:RUNNER_TEMP 'rdc-interaction-payload'
           if (Test-Path -LiteralPath $stage) { throw 'Existing payload root refused' }
           New-Item -ItemType Directory -Path $stage | Out-Null

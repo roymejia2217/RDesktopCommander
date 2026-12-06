@@ -3,9 +3,11 @@
 // launching this process. This is never an ordinary CLI or MCP command.
 import { open } from 'node:fs/promises';
 import { startInheritedInteractionHost } from './security/inherited-interaction-host.js';
+import { validateInteractionTlsEnrollment } from './security/managed-mcp-http.js';
 
-async function read(name: string, limit: number): Promise<Buffer> {
-    const file = await open(new URL('../pki/' + name, import.meta.url), 'r');
+type EnrollmentFolder = 'pki' | 'pki.pending';
+async function read(folder: EnrollmentFolder, name: string, limit: number): Promise<Buffer> {
+    const file = await open(new URL('../' + folder + '/' + name, import.meta.url), 'r');
     try {
         const info = await file.stat();
         if (!info.isFile() || info.size < 1 || info.size > limit) throw Error('E_INTERACTION_PKI');
@@ -15,18 +17,29 @@ async function read(name: string, limit: number): Promise<Buffer> {
     } finally { await file.close(); }
 }
 
-async function main(): Promise<void> {
-    if (process.platform !== 'win32' || process.argv.length !== 2) throw Error('E_INTERACTION_STARTUP');
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await read('port.txt', 5));
+async function readEnrollment(folder: EnrollmentFolder) {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await read(folder, 'port.txt', 5));
     const port = Number(text);
     if (!Number.isInteger(port) || port < 1024 || port > 65535 || String(port) !== text) {
         throw Error('E_INTERACTION_STARTUP');
     }
-    const pki = {
-        ca: await read('ca.pem', 65536),
-        server: { cert: await read('server.pem', 65536), key: await read('server.key', 65536) },
-        host: { cert: await read('host.pem', 65536) },
-    };
+    const pki = validateInteractionTlsEnrollment({
+        ca: await read(folder, 'ca.pem', 65536),
+        server: { cert: await read(folder, 'server.pem', 65536), key: await read(folder, 'server.key', 65536) },
+        host: { cert: await read(folder, 'host.pem', 65536) },
+    });
+    return { port, pki };
+}
+
+async function main(): Promise<void> {
+    // The administrative registrar validates only the fixed staging folder.
+    // This branch has no inherited-channel, listener or grant authority.
+    if (process.argv.length === 3 && process.argv[2] === '--validate-enrollment') {
+        await readEnrollment('pki.pending');
+        return;
+    }
+    if (process.platform !== 'win32' || process.argv.length !== 2) throw Error('E_INTERACTION_STARTUP');
+    const { port, pki } = await readEnrollment('pki');
     const grant = new AbortController();
     const owner = await startInheritedInteractionHost(pki, port, grant.signal);
     try { await owner.closed; }

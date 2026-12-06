@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const allowedModules = Object.freeze([
-  'dist/server.js', 'dist/security/owned-browser-session.js',
+  'dist/server.js', 'dist/security/owned-browser-session.js', 'dist/interaction-host.bundle.mjs',
   'dist/handlers/scoped-computer.js', 'dist/security/scoped-computer-host.js',
 ]);
 const sourceRoot = fileURLToPath(new URL('../../../', import.meta.url));

@@ -9,7 +9,7 @@ none of these. Installation does not register, start, or authorize a service.
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
 a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-`check`, `register`, or `remove-stopped`; `--help` is nonmutating. The `check`
+`import-enrollment`, `discard-enrollment`, `check`, `register`, or `remove-stopped`; `--help` is nonmutating. The `check`
 command requires an interactive console but no confirmation because it creates
 no service or ownership receipt. No command starts a service or authorizes a
 window.
@@ -23,9 +23,34 @@ to the actual restricted service SID only after creating the disabled service.
 It rejects a foreign trustee, reparse point, hardlink or additional file,
 including the CA key or remote client private key. Credentials are not included
 in the installer or artifact manifest. The registrar does not create accounts,
-issue certificates, import keys, configure a tunnel, or grant remote ingress.
+issue certificates, configure a tunnel, or grant remote ingress.
 Do not use fixture credentials or proof executables as production enrollment.
 This is not yet an end-to-end commissioning solution.
+
+## Independent enrollment import and retirement
+
+After preparing the protected operator policy and host payload ACLs, an
+administrator places exactly five independently issued files under the fixed
+administrator/SYSTEM-only protected `interaction-commission/enrollment-inbox`:
+`ca.pem`, `server.pem`, `server.key`, `host.pem` and `port.txt`.
+The final file contains a canonical decimal port from 1024 through 65535.
+Neither CA nor remote-client private keys belong in this directory.
+
+Run the installed registrar's `import-enrollment` command in an interactive
+administrative console. It refuses existing services, a receipt, an existing
+enrollment or a pending directory. It creates exclusively owned staging files,
+retains read pins, validates the certificate roles, key match and trust chain
+using the fixed bundled Node runtime without starting an endpoint, and renames
+the protected directory without replacing any existing target. A failure leaves
+a protected pending directory for explicit recovery, never a silent retry.
+The input inbox remains independently owned.
+
+After stopping and removing receipt-owned services and externally revoking
+credentials, use `discard-enrollment` to remove only the exact admin-owned
+imported/pending files. This is logical filesystem deletion, not secure media
+erasure. The administrator must retire the issuer's inbox separately. The
+uninstaller refuses while any of these three directories exist. Installation
+still does not create accounts or provision identity ACLs automatically.
 
 ## Pre-registration diagnostics
 

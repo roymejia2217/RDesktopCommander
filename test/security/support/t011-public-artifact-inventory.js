@@ -192,6 +192,11 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes('windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture') ||
       !build.run.includes('windows_interaction_service_registration_tests::real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE')") ||
+      !build.run.includes("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'") ||
+      !build.run.includes('node --test test/security/t011-staged-enrollment.test.mjs') ||
+      !build.run.includes("if ($LASTEXITCODE -ne 0) { throw 'Native cryptographic enrollment acceptance failed' }") ||
       !build.run.includes('dotnet restore $project --locked-mode') ||
       !build.run.includes('dotnet publish $project -c Release --no-restore') ||
       !build.run.includes('scripts/interaction-payload.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA') ||

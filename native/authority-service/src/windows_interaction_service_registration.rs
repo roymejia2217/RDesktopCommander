@@ -50,6 +50,10 @@ use windows_sys::Win32::{
     },
 };
 
+#[path = "windows_interaction_enrollment.rs"]
+mod enrollment;
+pub use enrollment::{discard_enrollment, import_enrollment};
+
 const LAUNCHER: &str = "RDesktopCommanderInteractionLauncher";
 const HOST: &str = "RDesktopCommanderInteractionHost";
 const RECEIPT: &str = "interaction-services.receipt";

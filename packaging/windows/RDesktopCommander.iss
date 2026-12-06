@@ -178,24 +178,33 @@ begin
   end;
 end;
 
-function InitializeUninstall: Boolean;
+function CommissioningObjectAbsent(Path: String): Boolean;
 var
   Attributes: LongWord;
   ErrorCode: Integer;
+begin
+  Attributes := GetFileAttributesW(Path);
+  ErrorCode := DLLGetLastError;
+  Result := (Attributes = $FFFFFFFF) and (ErrorCode = 2);
+end;
+
+function InitializeUninstall: Boolean;
 begin
   Result := False;
   if not AcquireInteractionLock then begin
     Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
     exit;
   end;
-  { Package removal never removes a service or adopts an ownership receipt. }
-  Attributes := GetFileAttributesW(ExpandConstant('{app}\interaction-services.receipt'));
-  ErrorCode := DLLGetLastError;
-  Result := (Attributes = $FFFFFFFF) and (ErrorCode = 2) and InteractionServicesAbsent;
+  { Never abandon or silently remove independently owned enrollment state. }
+  Result := CommissioningObjectAbsent(ExpandConstant('{app}\interaction-services.receipt')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki.pending')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-commission\enrollment-inbox')) and
+            InteractionServicesAbsent;
   if not Result then begin
     ReleaseInteractionLock;
     Log('E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED');
-    SuppressibleMsgBox('Interaction services must be decommissioned before uninstall. Preserve the ownership receipt.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Retire interaction services and enrollment material before uninstall. Preserve any ownership receipt.', mbError, MB_OK, IDOK);
   end;
 end;
 
