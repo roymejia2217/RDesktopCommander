@@ -44,6 +44,7 @@ fn actual_relay_refuses_unattested_origin_and_never_replays() {
         let mut pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
         pipe.bind_revocation(revocation.clone());
         let request = br#"{"method":"inspect","maxDepth":4,"maxElements":50}"#;
+        let (closed_tx, closed_rx) = std::sync::mpsc::sync_channel(1);
         let child = thread::spawn(move || {
             let mut client = OpenOptions::new()
                 .read(true)
@@ -54,8 +55,15 @@ fn actual_relay_refuses_unattested_origin_and_never_replays() {
             client
                 .write_all(&(request.len() as u32).to_be_bytes())
                 .unwrap();
-            client.write_all(request).unwrap();
-            if authorized {
+            if !authorized {
+                // Attestation occurs after the header read, before the body.
+                // Force the previously racy schedule: peer denied and closed
+                // before the next write. No semantic exchange may occur.
+                closed_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                let error = client.write_all(request).unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            } else {
+                client.write_all(request).unwrap();
                 let mut header = [0; 4];
                 client.read_exact(&mut header).unwrap();
                 let mut reply = vec![0; u32::from_be_bytes(header) as usize];
@@ -92,6 +100,9 @@ fn actual_relay_refuses_unattested_origin_and_never_replays() {
         assert_eq!(result.is_ok(), authorized);
         assert_eq!(count, usize::from(authorized));
         drop(pipe);
+        if !authorized {
+            closed_tx.send(()).unwrap();
+        }
         child.join().unwrap();
     }
 }
