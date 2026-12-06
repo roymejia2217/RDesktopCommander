@@ -6,19 +6,25 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("rdc-interaction-commission import-enrollment | discard-enrollment | check | register | remove-stopped");
+        println!("rdc-interaction-commission prepare-identities <operator SID> <worker SID> | discard-identities | import-enrollment | discard-enrollment | check | register | remove-stopped");
         println!(
             "Check reports prerequisites only; it does not enroll identities or start services."
         );
         println!("Registration and removal require a locally prepared protected installation and administrative consent.");
         return ExitCode::SUCCESS;
     }
-    if args.len() != 1
-        || (args[0] != "check"
-            && args[0] != "register"
-            && args[0] != "remove-stopped"
-            && args[0] != "import-enrollment"
-            && args[0] != "discard-enrollment")
+    let prepare = args.len() == 3
+        && args[0] == "prepare-identities"
+        && args[1].to_str().is_some()
+        && args[2].to_str().is_some();
+    if !prepare
+        && (args.len() != 1
+            || (args[0] != "check"
+                && args[0] != "register"
+                && args[0] != "remove-stopped"
+                && args[0] != "import-enrollment"
+                && args[0] != "discard-enrollment"
+                && args[0] != "discard-identities"))
     {
         return ExitCode::from(2);
     }
@@ -48,10 +54,15 @@ fn main() -> std::process::ExitCode {
     let remove = args[0] == "remove-stopped";
     let import = args[0] == "import-enrollment";
     let discard = args[0] == "discard-enrollment";
+    let retire_identities = args[0] == "discard-identities";
     println!(
         "{}",
         if remove {
             "Remove only receipt-owned stopped interaction services?"
+        } else if prepare {
+            "Bind two existing, distinct local Windows identities with protected read-only executable custody?"
+        } else if retire_identities {
+            "Retire local identity policy after revoking services and enrollment?"
         } else if import {
             "Import and validate independent certificates and server key from the protected enrollment-inbox?"
         } else if discard {
@@ -77,6 +88,12 @@ fn main() -> std::process::ExitCode {
     }
     let result = if remove {
         registration::remove_stopped_services().map_err(|_| "E_INTERACTION_COMMISSION_INCOMPLETE")
+    } else if prepare {
+        registration::prepare_identities(args[1].to_str().unwrap(), args[2].to_str().unwrap())
+            .map_err(|_| "E_INTERACTION_IDENTITY_PREPARATION_INCOMPLETE")
+    } else if retire_identities {
+        registration::discard_identities()
+            .map_err(|_| "E_INTERACTION_IDENTITY_RETIREMENT_INCOMPLETE")
     } else if import {
         registration::import_enrollment().map_err(|_| "E_INTERACTION_ENROLLMENT_IMPORT_INCOMPLETE")
     } else if discard {

@@ -54,6 +54,10 @@ use windows_sys::Win32::{
 mod enrollment;
 pub use enrollment::{discard_enrollment, import_enrollment};
 
+#[path = "windows_interaction_identity.rs"]
+mod identity;
+pub use identity::{discard_identities, prepare_identities};
+
 const LAUNCHER: &str = "RDesktopCommanderInteractionLauncher";
 const HOST: &str = "RDesktopCommanderInteractionHost";
 const RECEIPT: &str = "interaction-services.receipt";
@@ -1079,6 +1083,8 @@ impl PreparedRegistration {
         let policy =
             OperatorPolicy::load_at_image(&root.join("RDesktopCommander.InteractionLauncher.exe"))
                 .map_err(|_| F::Policy)?;
+        identity::validate_existing_policy(policy.operator_sid(), policy.worker_sid())
+            .map_err(|_| F::Policy)?;
         let worker_dir = root.join("interaction-worker");
         let operator_dir = root.join("interaction-operator");
         let worker_dir_pin =
@@ -1117,6 +1123,11 @@ impl PreparedRegistration {
         let instance = random_instance().map_err(|_| F::Installation)?;
         let plan = RegistrationPlan::fixed(&root, &instance).map_err(|_| F::Installation)?;
         ensure_absent(&manager, &plan).map_err(|_| F::ServiceCollisionOrUnavailable)?;
+        // A fresh registration may only grant the host service SID from
+        // exact administrator/SYSTEM-only custody. A pre-enrolled SID
+        // without its ownership receipt is a collision, never adopted.
+        HostCustodyTransition::prepare(plan.host.image.parent().ok_or(F::HostEnrollment)?, None)
+            .map_err(|_| F::HostEnrollment)?;
         Ok(Self {
             _lock: lock,
             root,

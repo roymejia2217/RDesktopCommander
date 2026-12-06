@@ -50,6 +50,24 @@ jobs:
           $custodyCode = $LASTEXITCODE
           $custodyResult | Write-Output
           if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE') { throw 'Native host custody acceptance failed' }
+          $identityResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_identity_policy_is_recoverable_and_uses_minimum_roles -- --ignored --exact --nocapture)
+          $identityCode = $LASTEXITCODE
+          $identityResult | Write-Output
+          if ($identityCode -ne 0 -or $identityResult -notcontains 'WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE') { throw 'Native independent identity policy acceptance failed' }
+          $bootstrapResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers -- --ignored --exact --nocapture)
+          $bootstrapCode = $LASTEXITCODE
+          $bootstrapResult | Write-Output
+          if ($bootstrapCode -ne 0 -or $bootstrapResult -notcontains 'WINDOWS_INTERACTION_INSTALLER_ACL_HARDENING_PASS_NONRELEASE') { throw 'Native installer ACL bootstrap acceptance failed' }
+          $programFilesResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl -- --ignored --exact --nocapture)
+          $programFilesCode = $LASTEXITCODE
+          $programFilesResult | Write-Output
+          if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE') { throw 'Native real Program Files inheritance acceptance failed' }
+          $env:RDC_TEST_LOCAL_WORKER_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $workerSidResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture)
+          $workerSidCode = $LASTEXITCODE
+          $workerSidResult | Write-Output
+          Remove-Item Env:RDC_TEST_LOCAL_WORKER_SID -ErrorAction SilentlyContinue
+          if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE') { throw 'Native real worker SAM admission acceptance failed' }
           $enrollmentResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture)
           $enrollmentCode = $LASTEXITCODE
           $enrollmentResult | Write-Output

@@ -352,6 +352,21 @@ mustReject('rejects native interaction payload without the real host custody tes
 mustReject('rejects native interaction payload without the mandatory host custody verdict', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace("$custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE'", '$false');
 });
+mustReject('rejects native interaction payload without real identity policy acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_identity_policy_is_recoverable_and_uses_minimum_roles', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without mandatory identity policy verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$identityResult -notcontains 'WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction payload without real installer ACL bootstrap', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without real Program Files ACL acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without real worker SAM acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_local_worker_account_sid_is_verified_against_windows_sam', 'unrelated_test');
+});
 mustReject('rejects native interaction payload without real enrollment staging acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites', 'unrelated_test');
 });

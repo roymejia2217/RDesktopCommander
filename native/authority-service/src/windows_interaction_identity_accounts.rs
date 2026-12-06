@@ -1,0 +1,248 @@
+//! Local SAM admission using standard Windows account and NetAPI interfaces.
+//! Never accepts a group, service account, remote domain or disabled user.
+use super::*;
+use windows_sys::Win32::{
+    Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER},
+    NetworkManagement::NetManagement::{
+        NetApiBufferFree, NetUserGetInfo, NetUserGetLocalGroups, LG_INCLUDE_INDIRECT,
+        LOCALGROUP_USERS_INFO_0, UF_ACCOUNTDISABLE, UF_LOCKOUT, UF_NORMAL_ACCOUNT,
+        UF_PASSWD_NOTREQD, USER_INFO_4, USER_PRIV_ADMIN, USER_PRIV_USER,
+    },
+    Security::{
+        EqualSid, IsValidSid, IsWellKnownSid, LookupAccountNameW, LookupAccountSidW, SidTypeUser,
+        WinBuiltinAdministratorsSid,
+    },
+    System::SystemInformation::{ComputerNameNetBIOS, GetComputerNameExW},
+};
+struct NetBuffer(*mut u8);
+impl Drop for NetBuffer {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                NetApiBufferFree(self.0.cast());
+            }
+        }
+    }
+}
+fn wide_name(pointer: *const u16, max: usize) -> Result<Vec<u16>, IdentityDenied> {
+    if pointer.is_null() {
+        return Err(IdentityDenied);
+    }
+    let mut name = Vec::with_capacity(max + 1);
+    for i in 0..=max {
+        let value = unsafe { *pointer.add(i) };
+        if value == 0 {
+            if name.is_empty() {
+                return Err(IdentityDenied);
+            }
+            name.push(0);
+            return Ok(name);
+        }
+        if i == max {
+            return Err(IdentityDenied);
+        }
+        name.push(value);
+    }
+    Err(IdentityDenied)
+}
+fn account_name(sid: &[u8]) -> Result<Vec<u16>, IdentityDenied> {
+    if unsafe { IsValidSid(sid.as_ptr().cast_mut().cast()) } == 0 {
+        return Err(IdentityDenied);
+    }
+    let (mut name_len, mut domain_len, mut kind) = (0u32, 0u32, 0i32);
+    let first = unsafe {
+        LookupAccountSidW(
+            ptr::null(),
+            sid.as_ptr().cast_mut().cast(),
+            ptr::null_mut(),
+            &mut name_len,
+            ptr::null_mut(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    if first != 0
+        || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+        || !(2..=257).contains(&name_len)
+        || !(2..=257).contains(&domain_len)
+    {
+        return Err(IdentityDenied);
+    }
+    let mut name = vec![0u16; name_len as usize];
+    let mut domain = vec![0u16; domain_len as usize];
+    if unsafe {
+        LookupAccountSidW(
+            ptr::null(),
+            sid.as_ptr().cast_mut().cast(),
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    } == 0
+        || kind != SidTypeUser
+        || name_len == 0
+        || domain_len == 0
+        || name[name_len as usize] != 0
+        || domain[domain_len as usize] != 0
+    {
+        return Err(IdentityDenied);
+    }
+    let mut computer = [0u16; 256];
+    let mut length = computer.len() as u32;
+    if unsafe { GetComputerNameExW(ComputerNameNetBIOS, computer.as_mut_ptr(), &mut length) } == 0
+        || length == 0
+        || length >= computer.len() as u32
+    {
+        return Err(IdentityDenied);
+    }
+    let computer = String::from_utf16(&computer[..length as usize]).map_err(|_| IdentityDenied)?;
+    let domain = String::from_utf16(&domain[..domain_len as usize]).map_err(|_| IdentityDenied)?;
+    if !domain.eq_ignore_ascii_case(&computer) {
+        return Err(IdentityDenied);
+    }
+    name.truncate(name_len as usize + 1);
+    Ok(name)
+}
+fn admin_alias(name: &[u16]) -> Result<bool, IdentityDenied> {
+    let (mut sid_size, mut domain_size, mut usage) = (0u32, 0u32, 0i32);
+    let result = unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            name.as_ptr(),
+            ptr::null_mut(),
+            &mut sid_size,
+            ptr::null_mut(),
+            &mut domain_size,
+            &mut usage,
+        )
+    };
+    if result != 0
+        || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+        || !(12..=128).contains(&sid_size)
+        || domain_size > 257
+    {
+        return Err(IdentityDenied);
+    }
+    let mut sid = vec![0u8; sid_size as usize];
+    let mut domain = vec![0u16; domain_size as usize];
+    if unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            name.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_size,
+            domain.as_mut_ptr(),
+            &mut domain_size,
+            &mut usage,
+        )
+    } == 0
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(unsafe { IsWellKnownSid(sid.as_mut_ptr().cast(), WinBuiltinAdministratorsSid) } != 0)
+}
+fn role_allows_privilege(value: u32, require_standard: bool) -> bool {
+    value == USER_PRIV_USER || (!require_standard && value == USER_PRIV_ADMIN)
+}
+
+pub(super) fn validate_local_user(
+    sid: &[u8],
+    require_standard: bool,
+) -> Result<(), IdentityDenied> {
+    let name = account_name(sid)?;
+    let mut raw = ptr::null_mut();
+    let status = unsafe { NetUserGetInfo(ptr::null(), name.as_ptr(), 4, &mut raw) };
+    let user = NetBuffer(raw);
+    if status != 0 || user.0.is_null() {
+        return Err(IdentityDenied);
+    }
+    let info = unsafe { &*user.0.cast::<USER_INFO_4>() };
+    if info.usri4_user_sid.is_null()
+        || unsafe { EqualSid(info.usri4_user_sid, sid.as_ptr().cast_mut().cast()) } == 0
+        || info.usri4_flags & UF_NORMAL_ACCOUNT == 0
+        || info.usri4_flags & (UF_ACCOUNTDISABLE | UF_LOCKOUT) != 0
+        || (require_standard && info.usri4_flags & UF_PASSWD_NOTREQD != 0)
+        || !role_allows_privilege(info.usri4_priv, require_standard)
+    {
+        return Err(IdentityDenied);
+    }
+    // Check indirect local-group membership; an administrator cannot become
+    // the independently authenticated low-privilege operator.
+    if require_standard {
+        let (mut raw, mut read, mut total) = (ptr::null_mut(), 0u32, 0u32);
+        let status = unsafe {
+            NetUserGetLocalGroups(
+                ptr::null(),
+                name.as_ptr(),
+                0,
+                LG_INCLUDE_INDIRECT,
+                &mut raw,
+                65536,
+                &mut read,
+                &mut total,
+            )
+        };
+        let groups = NetBuffer(raw);
+        if status != 0 || read > 64 || total != read || (read != 0 && groups.0.is_null()) {
+            return Err(IdentityDenied);
+        }
+        for index in 0..read as usize {
+            let item = unsafe { &*groups.0.cast::<LOCALGROUP_USERS_INFO_0>().add(index) };
+            let group = wide_name(item.lgrui0_name, 256)?;
+            if admin_alias(&group)? {
+                return Err(IdentityDenied);
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "reads only the real local interactive worker account supplied by the acceptance harness"]
+    fn real_local_worker_account_sid_is_verified_against_windows_sam() {
+        let worker = std::env::var("RDC_TEST_LOCAL_WORKER_SID").unwrap();
+        let bytes = crate::windows_interaction_authorization::parse_account_sid(&worker).unwrap();
+        validate_local_user(&bytes, false).unwrap();
+        println!("WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE");
+    }
+
+    #[test]
+    #[ignore = "requires disposable, independently created local standard account and real worker SID"]
+    fn real_local_operator_and_worker_accounts_are_independently_admitted() {
+        let operator = std::env::var("RDC_TEST_LOCAL_OPERATOR_SID").unwrap();
+        let worker = std::env::var("RDC_TEST_LOCAL_WORKER_SID").unwrap();
+        let pair = IdentityPair::from_text(&operator, &worker).unwrap();
+        super::super::validate_selected_identities(&pair).unwrap();
+        assert!(validate_local_user(&pair.operator, false).is_ok());
+        assert!(validate_local_user(&pair.operator, true).is_ok());
+        assert!(validate_local_user(&pair.worker, false).is_ok());
+        println!("WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE");
+    }
+
+    #[test]
+    fn only_worker_role_may_bind_an_administrative_local_user_identity() {
+        use windows_sys::Win32::NetworkManagement::NetManagement::USER_PRIV_GUEST;
+        assert!(role_allows_privilege(USER_PRIV_USER, true));
+        assert!(role_allows_privilege(USER_PRIV_USER, false));
+        assert!(!role_allows_privilege(USER_PRIV_ADMIN, true));
+        assert!(role_allows_privilege(USER_PRIV_ADMIN, false));
+        assert!(!role_allows_privilege(USER_PRIV_GUEST, true));
+        assert!(!role_allows_privilege(USER_PRIV_GUEST, false));
+    }
+
+    #[test]
+    fn unknown_or_non_user_sid_cannot_be_admitted_to_local_identity_policy() {
+        let missing = super::super::IdentityPair::from_text(
+            "S-1-5-21-10-20-30-1001",
+            "S-1-5-21-10-20-30-1002",
+        )
+        .unwrap();
+        assert!(validate_local_user(&missing.operator, true).is_err());
+        assert!(validate_local_user(&missing.worker, false).is_err());
+    }
+}

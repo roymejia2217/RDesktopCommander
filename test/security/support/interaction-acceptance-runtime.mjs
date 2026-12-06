@@ -6,10 +6,14 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const allowedModules = Object.freeze([
-  'dist/server.js', 'dist/security/owned-browser-session.js', 'dist/interaction-host.bundle.mjs',
+// The isolated interaction-host bundle is shipped only in the separately
+// inventoried protected installer. It must never become a portable candidate
+// dependency or be accepted from an unrelated portable manifest.
+const portableModules = Object.freeze([
+  'dist/server.js', 'dist/security/owned-browser-session.js',
   'dist/handlers/scoped-computer.js', 'dist/security/scoped-computer-host.js',
 ]);
+const sourceOnlyModules = Object.freeze(['dist/interaction-host.bundle.mjs']);
 const sourceRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 export async function resolveInteractionAcceptanceRuntime({
@@ -34,7 +38,7 @@ export async function resolveInteractionAcceptanceRuntime({
     assert.equal(manifest.entrypoint, 'dist/index.js');
     assert.equal(manifest.runtimeExecutable, expectedExecutable);
     assert.equal(await realpath(executable), await realpath(join(root, expectedExecutable)), 'Use the packaged Node runtime');
-    for (const path of allowedModules) {
+    for (const path of portableModules) {
       const matches = manifest.files.filter(record => record.path === path);
       assert.equal(matches.length, 1, 'Missing or ambiguous candidate module: ' + path);
       const bytes = await readFile(join(root, path));
@@ -43,7 +47,9 @@ export async function resolveInteractionAcceptanceRuntime({
     }
   }
   return Object.freeze({ root, module(path) {
-    assert.ok(allowedModules.includes(path), 'Unexpected interaction module');
+    assert.ok(portableModules.includes(path) ||
+      (candidateRoot === undefined && sourceOnlyModules.includes(path)),
+    'Unexpected interaction module (not a portable candidate module)');
     return pathToFileURL(join(root, path));
   } });
 }

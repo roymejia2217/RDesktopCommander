@@ -1,0 +1,484 @@
+//! Administrator-only enrollment of two distinct, pre-existing Windows users.
+//! The policy and authorization ACLs are committed as a recoverable transaction.
+use super::*;
+#[path = "windows_interaction_identity_accounts.rs"]
+mod accounts;
+#[path = "windows_interaction_installer_acl.rs"]
+mod installer_acl;
+fn validate_selected_identities(pair: &IdentityPair) -> Result<(), IdentityDenied> {
+    validate_existing_policy(&pair.operator, &pair.worker)
+}
+pub(super) fn validate_existing_policy(
+    operator: &[u8],
+    worker: &[u8],
+) -> Result<(), IdentityDenied> {
+    if operator == worker {
+        return Err(IdentityDenied);
+    }
+    accounts::validate_local_user(operator, true)?;
+    accounts::validate_local_user(worker, false)
+}
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+#[derive(Clone)]
+struct IdentityPair {
+    operator: Vec<u8>,
+    worker: Vec<u8>,
+    operator_text: String,
+    worker_text: String,
+}
+impl IdentityPair {
+    fn from_text(operator: &str, worker: &str) -> Result<Self, IdentityDenied> {
+        use crate::windows_interaction_authorization::parse_account_sid;
+        let operator_sid = parse_account_sid(operator)?;
+        let worker_sid = parse_account_sid(worker)?;
+        if operator_sid == worker_sid {
+            return Err(IdentityDenied);
+        }
+        Ok(Self {
+            operator: operator_sid,
+            worker: worker_sid,
+            operator_text: operator.into(),
+            worker_text: worker.into(),
+        })
+    }
+    fn bytes(&self) -> Result<Vec<u8>, IdentityDenied> {
+        let wire = serde_json::json!({
+            "version":1, "operatorSid":self.operator_text,
+            "workerSid":self.worker_text,
+        });
+        let bytes = serde_json::to_vec(&wire).map_err(|_| IdentityDenied)?;
+        if bytes.is_empty() || bytes.len() > 2048 {
+            return Err(IdentityDenied);
+        }
+        Ok(bytes)
+    }
+}
+fn policy_objects(root: &Path) -> Vec<(PathBuf, bool)> {
+    vec![
+        (root.into(), true),
+        (
+            root.join("RDesktopCommander.InteractionLauncher.exe"),
+            false,
+        ),
+        (root.join("interaction-worker"), true),
+        (
+            root.join("interaction-worker/RDesktopCommander.InteractionWorker.exe"),
+            false,
+        ),
+        (root.join("interaction-operator"), true),
+        (
+            root.join("interaction-operator/RDesktopCommander.InteractionOperator.exe"),
+            false,
+        ),
+    ]
+}
+fn role_acl(pair: &IdentityPair, index: usize) -> Result<Descriptor, IdentityDenied> {
+    let role = if index < 4 {
+        &pair.worker_text
+    } else {
+        &pair.operator_text
+    };
+    Descriptor::parse(&format!("{RECEIPT_ACL}(A;;0x1200a9;;;{role})"))
+}
+fn policy_pin(path: &Path) -> Result<(File, IdentityPair), IdentityDenied> {
+    let file = enrollment::admin_pin(path, false)?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(2049)
+        .read_to_end(&mut bytes)
+        .map_err(|_| IdentityDenied)?;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Wire {
+        version: u8,
+        operator_sid: String,
+        worker_sid: String,
+    }
+    let wire: Wire = serde_json::from_slice(&bytes).map_err(|_| IdentityDenied)?;
+    if wire.version != 1 {
+        return Err(IdentityDenied);
+    }
+    let pair = IdentityPair::from_text(&wire.operator_sid, &wire.worker_sid)?;
+    if pair.bytes()? != bytes {
+        return Err(IdentityDenied);
+    }
+    Ok((file, pair))
+}
+fn inventory_role_directory(
+    root: &Path,
+    role: &str,
+    executable: &str,
+) -> Result<(), IdentityDenied> {
+    let folder = root.join(role);
+    let mut entries = fs::read_dir(&folder).map_err(|_| IdentityDenied)?;
+    let entry = entries
+        .next()
+        .ok_or(IdentityDenied)?
+        .map_err(|_| IdentityDenied)?;
+    if entry.file_name() != OsStr::new(executable) || entries.next().is_some() {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+struct RolePin {
+    file: File,
+    admin: bool,
+    role: Descriptor,
+}
+fn pin_roles(
+    root: &Path,
+    pair: &IdentityPair,
+    allow_partial: bool,
+) -> Result<Vec<RolePin>, IdentityDenied> {
+    inventory_role_directory(
+        root,
+        "interaction-worker",
+        "RDesktopCommander.InteractionWorker.exe",
+    )?;
+    inventory_role_directory(
+        root,
+        "interaction-operator",
+        "RDesktopCommander.InteractionOperator.exe",
+    )?;
+    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    let mut objects = Vec::with_capacity(6);
+    for (index, (path, directory)) in policy_objects(root).iter().enumerate() {
+        let file = open_host_acl_object(path, *directory)?;
+        if !directory && file.metadata().map_err(|_| IdentityDenied)?.len() == 0 {
+            return Err(IdentityDenied);
+        }
+        let role = role_acl(pair, index)?;
+        let admin_only = file_has_acl(&file, &admin).unwrap_or(false);
+        let enrolled = file_has_acl(&file, &role).unwrap_or(false);
+        if enrolled && !allow_partial {
+            return Err(IdentityDenied);
+        }
+        if !admin_only && !enrolled {
+            // A clean installer may inherit the standard read-only
+            // Program Files ACL. Reject unknown trustees or any other
+            // nonadministrative write access before changing one object.
+            installer_acl::trusted_baseline(&file)?;
+        }
+        objects.push(RolePin {
+            file,
+            admin: !enrolled,
+            role,
+        });
+    }
+    Ok(objects)
+}
+fn restore_admin(objects: &[RolePin]) -> Result<(), IdentityDenied> {
+    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    let mut failed = false;
+    for object in objects.iter().rev() {
+        if !file_has_acl(&object.file, &admin).unwrap_or(false)
+            && set_file_dacl(&object.file, &admin).is_err()
+        {
+            failed = true;
+        }
+    }
+    if failed
+        || objects
+            .iter()
+            .any(|object| !file_has_acl(&object.file, &admin).unwrap_or(false))
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+fn stage_policy_at(
+    root: &Path,
+    pair: &IdentityPair,
+    after_grant: impl FnOnce() -> Result<(), IdentityDenied>,
+) -> Result<(), IdentityDenied> {
+    let final_file = root.join("interaction-policy.json");
+    let pending = root.join("interaction-policy.pending");
+    enrollment::absent(&final_file)?;
+    let pending_present = fs::symlink_metadata(&pending).is_ok();
+    if pending_present {
+        let (_pin, previous) = policy_pin(&pending)?;
+        if previous.bytes()? != pair.bytes()? {
+            return Err(IdentityDenied);
+        }
+    } else {
+        enrollment::absent(&pending)?;
+    }
+    let objects = pin_roles(root, pair, pending_present)?;
+    if !pending_present {
+        enrollment::new_file(&pending, &pair.bytes()?)?;
+    }
+    let result = (|| {
+        for object in &objects {
+            if object.admin {
+                set_file_dacl(&object.file, &object.role)?;
+            }
+        }
+        for object in &objects {
+            if !file_has_acl(&object.file, &object.role)? {
+                return Err(IdentityDenied);
+            }
+        }
+        after_grant()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // The pending file is the durable retry witness. No active policy.
+        restore_admin(&objects)?;
+        return result;
+    }
+    drop(objects);
+    let (_pin, current) = policy_pin(&pending)?;
+    if current.bytes()? != pair.bytes()? {
+        return Err(IdentityDenied);
+    }
+    drop(_pin);
+    if unsafe {
+        MoveFileExW(
+            enrollment::path_wide(&pending).as_ptr(),
+            enrollment::path_wide(&final_file).as_ptr(),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        let objects = pin_roles(root, pair, true)?;
+        restore_admin(&objects)?;
+        return Err(IdentityDenied);
+    }
+    let (_pin, saved) = policy_pin(&final_file)?;
+    if saved.bytes()? != pair.bytes()? {
+        return Err(IdentityDenied);
+    }
+    let objects = pin_roles(root, pair, true)?;
+    if objects
+        .iter()
+        .any(|o| !file_has_acl(&o.file, &o.role).unwrap_or(false))
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+fn discard_policy_at(root: &Path) -> Result<(), IdentityDenied> {
+    let policy = root.join("interaction-policy.json");
+    let pending = root.join("interaction-policy.pending");
+    let final_exists = enrollment::absent(&policy).is_err();
+    let stage_exists = enrollment::absent(&pending).is_err();
+    if final_exists && stage_exists {
+        return Err(IdentityDenied);
+    }
+    let source = if final_exists {
+        &policy
+    } else if stage_exists {
+        &pending
+    } else {
+        return Err(IdentityDenied);
+    };
+    let (file, pair) = policy_pin(source)?;
+    let objects = pin_roles(root, &pair, true)?;
+    restore_admin(&objects)?;
+    drop(objects);
+    drop(file);
+    let delete = enrollment::delete_pin(source, false)?;
+    delete_receipt(delete)?;
+    enrollment::absent(source)?;
+    Ok(())
+}
+pub fn prepare_identities(operator: &str, worker: &str) -> Result<(), IdentityDenied> {
+    let pair = IdentityPair::from_text(operator, worker)?;
+    validate_selected_identities(&pair)?;
+    let _lock = CommissionLock::acquire()?;
+    let root = fixed_root()?;
+    enrollment::absent(&root.join(RECEIPT))?;
+    let manager = manager()?;
+    ensure_absent(
+        &manager,
+        &RegistrationPlan::fixed(&root, &random_instance()?)?,
+    )?;
+    stage_policy_at(&root, &pair, || Ok(()))
+}
+pub fn discard_identities() -> Result<(), IdentityDenied> {
+    let _lock = CommissionLock::acquire()?;
+    let root = fixed_root()?;
+    enrollment::absent(&root.join(RECEIPT))?;
+    enrollment::absent(&root.join("interaction-host/pki"))?;
+    enrollment::absent(&root.join("interaction-host/pki.pending"))?;
+    enrollment::absent(&root.join("interaction-commission/enrollment-inbox"))?;
+    let manager = manager()?;
+    ensure_absent(
+        &manager,
+        &RegistrationPlan::fixed(&root, &random_instance()?)?,
+    )?;
+    discard_policy_at(&root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn identity_roles_reject_same_account_and_noncanonical_sid() {
+        let operator = "S-1-5-21-10-20-30-1001";
+        let worker = "S-1-5-21-10-20-30-1002";
+        assert!(IdentityPair::from_text(operator, operator).is_err());
+        assert!(IdentityPair::from_text("S-1-5-21-01-20-30-1001", worker).is_err());
+        assert!(IdentityPair::from_text(operator, "S-1-5-18").is_err());
+        assert!(IdentityPair::from_text(operator, worker).is_ok());
+    }
+
+    #[test]
+    #[ignore = "inspects a disposable real Program Files inheritance; requires admin"]
+    fn real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join(format!(
+            "RDC-Installer-Baseline-{}",
+            random_instance().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let cleanup = Cleanup(root.clone());
+        let file = root.join("fixture.exe");
+        fs::write(&file, b"fixture").unwrap();
+        let dir_handle = open_host_acl_object(&root, true).unwrap();
+        let file_handle = open_host_acl_object(&file, false).unwrap();
+        installer_acl::trusted_baseline(&dir_handle).unwrap();
+        installer_acl::trusted_baseline(&file_handle).unwrap();
+        drop(file_handle);
+        drop(dir_handle);
+        drop(cleanup);
+        assert!(!root.exists());
+        println!("WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE");
+    }
+
+    #[test]
+    #[ignore = "disposable real Win32 ACL bootstrap; requires explicit administrative acceptance"]
+    fn real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers() {
+        use windows_sys::Win32::{
+            Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+            Security::SECURITY_ATTRIBUTES,
+            Storage::FileSystem::{
+                CreateDirectoryW, CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+            },
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("protected-parent");
+        enrollment::new_dir(&parent).unwrap();
+        let root = parent.join("installed");
+        let safe = Descriptor::parse(
+            "O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)(A;ID;0x1200a9;;;AC)(A;ID;0x1200a9;;;S-1-15-2-2)").unwrap();
+        let unsafe_acl =
+            Descriptor::parse("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;BU)").unwrap();
+        let attributes = |acl: &Descriptor| SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: acl.0,
+            bInheritHandle: 0,
+        };
+        let create_dir = |path: &Path, acl: &Descriptor| {
+            assert_ne!(
+                unsafe { CreateDirectoryW(enrollment::path_wide(path).as_ptr(), &attributes(acl)) },
+                0
+            );
+        };
+        let create_file = |path: &Path, acl: &Descriptor| {
+            let raw = unsafe {
+                CreateFileW(
+                    enrollment::path_wide(path).as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    &attributes(acl),
+                    CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    ptr::null_mut(),
+                )
+            };
+            assert_ne!(raw, INVALID_HANDLE_VALUE);
+            let mut file = unsafe { File::from_raw_handle(raw) };
+            file.write_all(b"fixture").unwrap();
+            file.sync_all().unwrap();
+        };
+        create_dir(&root, &safe);
+        for name in ["interaction-worker", "interaction-operator"] {
+            create_dir(&root.join(name), &safe);
+        }
+        for name in [
+            "RDesktopCommander.InteractionLauncher.exe",
+            "interaction-worker/RDesktopCommander.InteractionWorker.exe",
+            "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+        ] {
+            create_file(&root.join(name), &safe);
+        }
+        let pair =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
+        assert!(stage_policy_at(&root, &pair, || Ok(())).is_ok());
+        assert!(root.join("interaction-policy.json").is_file());
+        discard_policy_at(&root).unwrap();
+        let bad = parent.join("untrusted");
+        create_dir(&bad, &unsafe_acl);
+        for name in ["interaction-worker", "interaction-operator"] {
+            create_dir(&bad.join(name), &safe);
+        }
+        for name in [
+            "RDesktopCommander.InteractionLauncher.exe",
+            "interaction-worker/RDesktopCommander.InteractionWorker.exe",
+            "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+        ] {
+            create_file(&bad.join(name), &safe);
+        }
+        assert!(stage_policy_at(&bad, &pair, || Ok(())).is_err());
+        assert!(!bad.join("interaction-policy.pending").exists());
+        println!("WINDOWS_INTERACTION_INSTALLER_ACL_HARDENING_PASS_NONRELEASE");
+    }
+
+    #[test]
+    #[ignore = "creates disposable protected NTFS objects; explicit admin acceptance"]
+    fn real_identity_policy_is_recoverable_and_uses_minimum_roles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("RDC identity test");
+        enrollment::new_dir(&root).unwrap();
+        for name in ["interaction-worker", "interaction-operator"] {
+            enrollment::new_dir(&root.join(name)).unwrap();
+        }
+        for name in [
+            "RDesktopCommander.InteractionLauncher.exe",
+            "interaction-worker/RDesktopCommander.InteractionWorker.exe",
+            "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+        ] {
+            enrollment::new_file(&root.join(name), b"fixture").unwrap();
+        }
+        let pair =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
+        assert!(stage_policy_at(&root, &pair, || Err(IdentityDenied)).is_err());
+        assert!(root.join("interaction-policy.pending").is_file());
+        assert!(!root.join("interaction-policy.json").exists());
+        // A second principal may never claim another principal's durable
+        // witness, even when the service has not been registered.
+        let unrelated =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1003", "S-1-5-21-10-20-30-1002").unwrap();
+        assert!(stage_policy_at(&root, &unrelated, || Ok(())).is_err());
+        // Simulate abrupt interruption after exactly one DACL was updated
+        // rather than an ordinary failure path that restored all DACLs.
+        let partial = pin_roles(&root, &pair, true).unwrap();
+        set_file_dacl(&partial[0].file, &partial[0].role).unwrap();
+        drop(partial);
+        stage_policy_at(&root, &pair, || Ok(())).unwrap();
+        assert!(root.join("interaction-policy.json").is_file());
+        assert!(stage_policy_at(&root, &pair, || Ok(())).is_err());
+        let admin = Descriptor::parse(RECEIPT_ACL).unwrap();
+        assert!(file_has_acl(
+            &open_host_acl_object(&root.join("interaction-policy.json"), false).unwrap(),
+            &admin
+        )
+        .unwrap());
+        discard_policy_at(&root).unwrap();
+        assert!(!root.join("interaction-policy.json").exists());
+        assert!(!root.join("interaction-policy.pending").exists());
+        for (path, directory) in policy_objects(&root) {
+            let file = open_host_acl_object(&path, directory).unwrap();
+            assert!(file_has_acl(&file, &admin).unwrap());
+        }
+        println!("WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE");
+    }
+}

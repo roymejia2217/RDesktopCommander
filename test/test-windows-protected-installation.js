@@ -174,6 +174,9 @@ test('protected installer refuses SCM collisions and blocks removal until owned 
   assert.match(runner, /E_PROTECTED_COMMISSIONING_LOCK_IGNORED/);
   assert.match(installer, /function InitializeUninstall/);
   assert.match(installer, /interaction-services\.receipt/);
+  assert.match(installer, /interaction-policy\.json/);
+  assert.match(installer, /interaction-policy\.pending/);
+  assert.match(runner, /E_PROTECTED_ENROLLMENT_UNINSTALL_ACCEPTED/);
   assert.match(installer, /E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
   assert.match(runner, /E_PROTECTED_COMMISSIONED_UNINSTALL_ACCEPTED/);
 });

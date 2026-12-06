@@ -192,6 +192,14 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes('windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture') ||
       !build.run.includes('windows_interaction_service_registration_tests::real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_identity_policy_is_recoverable_and_uses_minimum_roles -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($identityCode -ne 0 -or $identityResult -notcontains 'WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($bootstrapCode -ne 0 -or $bootstrapResult -notcontains 'WINDOWS_INTERACTION_INSTALLER_ACL_HARDENING_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE')") ||
       !build.run.includes("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'") ||

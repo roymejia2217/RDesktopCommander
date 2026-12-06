@@ -197,6 +197,8 @@ begin
   end;
   { Never abandon or silently remove independently owned enrollment state. }
   Result := CommissioningObjectAbsent(ExpandConstant('{app}\interaction-services.receipt')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.json')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.pending')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki.pending')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-commission\enrollment-inbox')) and

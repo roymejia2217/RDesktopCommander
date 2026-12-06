@@ -21,7 +21,7 @@ const FILES: [(&str, u64); 5] = [
     ("port.txt", 5),
 ];
 
-fn absent(path: &Path) -> Result<(), IdentityDenied> {
+pub(super) fn absent(path: &Path) -> Result<(), IdentityDenied> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err(IdentityDenied),
@@ -49,7 +49,7 @@ fn inventory(path: &Path, expected: &[&str], partial: bool) -> Result<(), Identi
     Ok(())
 }
 
-fn admin_pin(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
+pub(super) fn admin_pin(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
     let file = open_pinned(path, directory)?;
     if !exact_policy_acl(&crate::windows_acl_snapshot::trusted_file_aces(&file)?) {
         return Err(IdentityDenied);
@@ -57,11 +57,11 @@ fn admin_pin(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
     Ok(file)
 }
 
-fn path_wide(path: &Path) -> Vec<u16> {
+pub(super) fn path_wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
-fn new_dir(path: &Path) -> Result<(), IdentityDenied> {
+pub(super) fn new_dir(path: &Path) -> Result<(), IdentityDenied> {
     let descriptor = Descriptor::parse(RECEIPT_ACL)?;
     let attrs = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -75,7 +75,7 @@ fn new_dir(path: &Path) -> Result<(), IdentityDenied> {
     Ok(())
 }
 
-fn new_file(path: &Path, bytes: &[u8]) -> Result<(), IdentityDenied> {
+pub(super) fn new_file(path: &Path, bytes: &[u8]) -> Result<(), IdentityDenied> {
     let descriptor = Descriptor::parse(RECEIPT_ACL)?;
     let attrs = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -276,7 +276,7 @@ fn stage_and_publish(
     Ok(())
 }
 
-fn delete_pin(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
+pub(super) fn delete_pin(path: &Path, directory: bool) -> Result<File, IdentityDenied> {
     let file = OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ)
@@ -336,23 +336,27 @@ fn discard_owned(host: &Path) -> Result<(), IdentityDenied> {
 }
 
 fn with_unregistered_installation(
-    action: impl FnOnce(&Path) -> Result<(), IdentityDenied>,
+    action: impl FnOnce(&Path, &OperatorPolicy) -> Result<(), IdentityDenied>,
 ) -> Result<(), IdentityDenied> {
     let _lock = CommissionLock::acquire()?;
     let root = fixed_root()?;
-    let _policy =
+    let policy =
         OperatorPolicy::load_at_image(&root.join("RDesktopCommander.InteractionLauncher.exe"))?;
     absent(&root.join(RECEIPT))?;
     let manager = manager()?;
     let plan = RegistrationPlan::fixed(&root, &random_instance()?)?;
     ensure_absent(&manager, &plan)?;
-    action(&root)
+    action(&root, &policy)
 }
 
 /// Import the independently issued fixed inbox. Only the public CA and
 /// client certificate and host's own key are copied. Never starts SCM.
 pub fn import_enrollment() -> Result<(), IdentityDenied> {
-    with_unregistered_installation(|root| {
+    with_unregistered_installation(|root, policy| {
+        // New credentials require currently enabled and independently
+        // admitted accounts. Retirement below must remain possible even
+        // after either account has been disabled or revoked.
+        super::identity::validate_existing_policy(policy.operator_sid(), policy.worker_sid())?;
         let commission = root.join("interaction-commission");
         let _commission_pin = admin_pin(&commission, true)?;
         stage_and_publish(
@@ -367,7 +371,7 @@ pub fn import_enrollment() -> Result<(), IdentityDenied> {
 /// Existing service records and receipts must be retired first. The inbox
 /// belongs to the independent issuer and is never deleted by this command.
 pub fn discard_enrollment() -> Result<(), IdentityDenied> {
-    with_unregistered_installation(|root| discard_owned(&root.join("interaction-host")))
+    with_unregistered_installation(|root, _policy| discard_owned(&root.join("interaction-host")))
 }
 
 #[cfg(test)]

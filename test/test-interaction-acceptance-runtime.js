@@ -38,6 +38,7 @@ test('interaction acceptance selects only exact verified candidate modules', asy
     for (const path of modules) assert.ok(runtime.module(path).href.endsWith('/' + path));
     assert.equal(runtime.root.toLowerCase(), root.toLowerCase());
     assert.throws(() => runtime.module('../outside.js'));
+    assert.throws(() => runtime.module('dist/interaction-host.bundle.mjs'), /not a portable candidate module/);
   });
 });
 
@@ -56,5 +57,6 @@ test('interaction acceptance rejects wrong source, ambient Node, wrong target an
 test('ordinary source tests retain source module selection without accepting arbitrary modules', async () => {
   const runtime = await resolveInteractionAcceptanceRuntime({ candidateRoot: undefined });
   assert.ok(runtime.module('dist/server.js').href.endsWith('/dist/server.js'));
+  assert.ok(runtime.module('dist/interaction-host.bundle.mjs').href.endsWith('/dist/interaction-host.bundle.mjs'));
   assert.throws(() => runtime.module('dist/index.js'));
 });

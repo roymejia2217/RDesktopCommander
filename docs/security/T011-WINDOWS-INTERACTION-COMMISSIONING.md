@@ -9,23 +9,65 @@ none of these. Installation does not register, start, or authorize a service.
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
 a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-`import-enrollment`, `discard-enrollment`, `check`, `register`, or `remove-stopped`; `--help` is nonmutating. The `check`
+`prepare-identities`, `discard-identities`, `import-enrollment`, `discard-enrollment`, `check`, `register`, or `remove-stopped`; `--help` is nonmutating. The `check`
 command requires an interactive console but no confirmation because it creates
 no service or ownership receipt. No command starts a service or authorizes a
 window.
 
-The protected root, operator/worker identity policy, exact ACLs, independently
-issued PKI and fixed host payload must already pass native custody checks.
+The clean protected installer provides the fixed native payload and no
+identities or certificates. Before service registration, use the native
+`prepare-identities` command to bind two independently existing local Windows
+accounts and secure the role-specific executable custody; then import the
+separately issued PKI. Each transition is fenced by the commissioning lock.
+Exact custody is verified again before service registration.
 The host tree must contain exactly its three directories, fixed executable,
 Node executable, isolated bundle and five enrollment files. It may initially
 have administrator/SYSTEM-only protected ACLs. The registrar grants read/execute
 to the actual restricted service SID only after creating the disabled service.
 It rejects a foreign trustee, reparse point, hardlink or additional file,
 including the CA key or remote client private key. Credentials are not included
-in the installer or artifact manifest. The registrar does not create accounts,
-issue certificates, configure a tunnel, or grant remote ingress.
+in the installer or artifact manifest. The registrar does not create accounts, issue certificates, configure a tunnel,
+or grant remote ingress.
 Do not use fixture credentials or proof executables as production enrollment.
 This is not yet an end-to-end commissioning solution.
+
+## Independent local identity preparation and retirement
+
+The administrator selects two distinct, existing, enabled local SAM users:
+one nonadministrative operator and one interactive worker. The registrar
+accepts canonical local account SIDs only, verifies actual SID-to-SAM
+ownership using Windows and NetAPI, rejects service/builtin/domain identities,
+disabled accounts, passwordless/locked accounts, and direct or indirect
+membership of the operator in the local Administrators alias. The worker
+may be the interactive machine owner, but runtime WTS token selection must
+still prove the limited identity; an elevated unsplit token is never admitted.
+
+Run `RDesktopCommander.InteractionCommission.exe prepare-identities` with
+the operator SID followed by the worker SID in a local administrative console.
+After explicit consent and absence of registered services, the registrar
+checks the six fixed root, launcher, worker and operator file/directory
+objects. It accepts a clean admin/SYSTEM-only protected ACL or a bounded
+Windows Program Files installer inheritance with only enumerated,
+read-only nonadministrative trustees, a trusted administrative owner,
+no reparse point or linked executable, and no additional executable
+in either role directory. Unknown trustees or write-capable inherited
+permissions are refused before any ACL mutation.
+
+The registrar writes an administrator/SYSTEM-only
+`interaction-policy.pending` witness, grants read/execute only to the
+role's exact account SID on each owned object, verifies those ACLs and
+atomically publishes `interaction-policy.json`. A crash leaves a
+protected pending witness; repeating the same exact SID selection
+completes the transaction, while a different selection is refused.
+Failures restore administrator-only custody where possible, without
+discarding the witness. No Windows account or password is created.
+
+After independently revoking and removing the owned services and
+discarding PKI enrollment, the administrative `discard-identities`
+command restores the exact administrator/SYSTEM-only ACLs and deletes
+only the owned policy or pending witness. It does not delete OS users,
+change their passwords or loosen a system security policy. The
+uninstaller refuses while either identity policy file remains.
 
 ## Independent enrollment import and retirement
 

@@ -358,7 +358,8 @@ try {
     Assert-InstalledWorkerDigest
     # Even the elevated runner may not commission through redirected streams.
     $commission = Join-Path $protectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
-    foreach ($command in @('check','register','remove-stopped','import-enrollment','discard-enrollment')) {
+    foreach ($command in @('check','register','remove-stopped','import-enrollment','discard-enrollment','discard-identities',
+      'prepare-identities S-1-5-21-10-20-30-1001 S-1-5-21-10-20-30-1002')) {
       $info = [Diagnostics.ProcessStartInfo]::new()
       $info.FileName = $commission
       $info.Arguments = $command
@@ -396,13 +397,16 @@ try {
     } finally {
       Remove-Item -LiteralPath $receiptProbe -ErrorAction Stop
     }
-    foreach ($relative in @('interaction-host\pki','interaction-host\pki.pending','interaction-commission\enrollment-inbox')) {
+    foreach ($relative in @('interaction-host\pki','interaction-host\pki.pending','interaction-commission\enrollment-inbox',
+        'interaction-policy.json','interaction-policy.pending')) {
       $probeDirectory = Join-Path $protectedRoot $relative
       if (Test-Path -LiteralPath $probeDirectory) { throw 'E_PROTECTED_ENROLLMENT_PROBE_COLLISION' }
-      New-Item -ItemType Directory -Path $probeDirectory | Out-Null
+      if ($relative -like 'interaction-policy.*') {
+        [IO.File]::WriteAllText($probeDirectory,'fixture')
+      } else { New-Item -ItemType Directory -Path $probeDirectory | Out-Null }
       try {
         if ((Invoke-ProtectedInstaller $protectedUninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')) -eq 0 -or
-            !(Test-Path -LiteralPath $probeDirectory -PathType Container) -or
+            !(Test-Path -LiteralPath $probeDirectory) -or
             !(Test-Path -LiteralPath $protectedUninstaller -PathType Leaf) -or
             (Get-FileHash -LiteralPath $entrypoint -Algorithm SHA256).Hash -cne $before) {
           throw 'E_PROTECTED_ENROLLMENT_UNINSTALL_ACCEPTED'
