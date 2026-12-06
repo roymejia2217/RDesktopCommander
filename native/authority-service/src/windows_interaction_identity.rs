@@ -7,6 +7,9 @@ mod accounts;
 mod host_bootstrap;
 #[path = "windows_interaction_installer_acl.rs"]
 mod installer_acl;
+pub(super) fn verify_installer_acl(file: &File) -> Result<(), IdentityDenied> {
+    installer_acl::trusted_baseline(file)
+}
 use host_bootstrap::bootstrap_host_at;
 #[cfg(test)]
 use host_bootstrap::host_pre_enrollment_objects;
@@ -433,12 +436,21 @@ mod tests {
         prepare_fixed_installed_at(root, &pair).unwrap();
         let commission = root.join("interaction-commission");
         enrollment::new_dir(&commission).unwrap();
+        enrollment::new_file(
+            &commission.join("RDesktopCommander.InteractionCommission.exe"),
+            b"fixture",
+        )
+        .unwrap();
+        enrollment::prepare_inbox_at(root).unwrap();
         let inbox = commission.join("enrollment-inbox");
-        enrollment::new_dir(&inbox).unwrap();
+        let issuer = tempfile::tempdir().unwrap();
+        let issued = issuer.path().join("independent");
+        enrollment::new_dir(&issued).unwrap();
         for name in ["ca.pem", "server.pem", "server.key", "host.pem", "port.txt"] {
-            enrollment::new_file(&inbox.join(name), &fs::read(fixture.join(name)).unwrap())
+            enrollment::new_file(&issued.join(name), &fs::read(fixture.join(name)).unwrap())
                 .unwrap();
         }
+        enrollment::stage_issuer_at(root, &issued).unwrap();
         enrollment::stage_and_publish(&host, &inbox, enrollment::validate_staged).unwrap();
         assert!(crate::windows_interaction_host::HostPayload::check_required_layout(&host).is_ok());
         assert_eq!(
@@ -450,9 +462,11 @@ mod tests {
         assert!(!host.join("pki/ca.key").exists());
         assert!(!host.join("pki/host.key").exists());
         enrollment::discard_owned(&host).unwrap();
-        // The external issuer retains its inbox until explicitly retired.
+        // The protected local staging copy and externally issued source have
+        // distinct ownership and separate explicit retirement operations.
         assert!(inbox.join("server.key").is_file());
-        fs::remove_dir_all(&inbox).unwrap();
+        enrollment::discard_inbox_at(root).unwrap();
+        assert!(issued.join("server.key").is_file());
         discard_policy_at(root).unwrap();
         assert!(!root.join("interaction-policy.json").exists());
         assert!(!host.join("pki").exists());

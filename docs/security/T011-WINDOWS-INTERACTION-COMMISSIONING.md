@@ -9,7 +9,7 @@ none of these. Installation does not register, start, or authorize a service.
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
 a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-`prepare-identities`, `discard-identities`, `import-enrollment`, `discard-enrollment`, `check`, `register`, or `remove-stopped`; `--help` is nonmutating. The `check`
+`prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `register`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. The `check`
 command requires an interactive console but no confirmation because it creates
 no service or ownership receipt. No command starts a service or authorizes a
 window.
@@ -81,9 +81,23 @@ uninstaller refuses while either identity policy file remains.
 
 ## Independent enrollment import and retirement
 
-After preparing the protected operator policy and host payload ACLs, an
-administrator places exactly five independently issued files under the fixed
-administrator/SYSTEM-only protected `interaction-commission/enrollment-inbox`:
+After preparing the protected operator policy and host payload ACLs, run the
+native `prepare-inbox` command, which verifies the sole registrar executable
+and exact safe read-only Windows installer ACLs, hardens the registrar
+directory and executable to administrator/SYSTEM-only access, and creates
+one empty administrator/SYSTEM-owned `interaction-commission/enrollment-inbox`.
+The action is idempotent only while the inbox is empty; unexpected DLLs, files,
+keys, or ACLs are refused before authorizing any existing credential.
+
+The independent certificate issuer keeps exactly five issued files in a
+separate administrator/SYSTEM-only protected directory outside the installed
+product. Run the native interactive `stage-inbox <issuer-directory>` command
+to copy these bounded files by pinned handles into the empty owned inbox,
+with no issuer CA or client private key, no symlink, no hardlink, no foreign
+trustee and no overwrite. The native registrar refuses additional files and
+requires an explicit `discard-inbox` to recover a partial transfer; it never
+modifies or retires the external issuer's originals. The five files are:
+
 `ca.pem`, `server.pem`, `server.key`, `host.pem` and `port.txt`.
 The final file contains a canonical decimal port from 1024 through 65535.
 Neither CA nor remote-client private keys belong in this directory.
@@ -103,8 +117,11 @@ inbox retention, and explicit removal of imported and policy material.
 After stopping and removing receipt-owned services and externally revoking
 credentials, use `discard-enrollment` to remove only the exact admin-owned
 imported/pending files. This is logical filesystem deletion, not secure media
-erasure. The administrator must retire the issuer's inbox separately. The
-uninstaller refuses while any of these three directories exist. Installation
+erasure. The administrator must explicitly retire the local issuer inbox with
+`discard-inbox` after the services, imported credentials and external trust
+have been revoked. This second local command refuses any foreign file, link,
+trustee or unrecognized content and never deletes the issuer's external source
+files. The uninstaller refuses while any of these three directories exist. Installation
 still does not create accounts or provision identity ACLs automatically.
 
 ## Pre-registration diagnostics

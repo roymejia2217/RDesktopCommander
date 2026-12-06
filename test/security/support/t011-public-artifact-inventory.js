@@ -204,6 +204,8 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes("if ($hostBootstrapCode -ne 0 -or $hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::identity::tests::real_clean_install_prepares_host_and_identities_in_one_transaction -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($cleanInstallCode -ne 0 -or $cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($issuerInboxCode -ne 0 -or $issuerInboxResult -notcontains 'WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE')") ||
       !build.run.includes("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'") ||

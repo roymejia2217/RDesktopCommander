@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import './t011-staged-enrollment.test.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeFixturePki } from './support/t011-pinned-mcp-https.mjs';

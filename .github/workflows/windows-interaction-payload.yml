@@ -76,6 +76,10 @@ jobs:
           $cleanInstallCode = $LASTEXITCODE
           $cleanInstallResult | Write-Output
           if ($cleanInstallCode -ne 0 -or $cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE') { throw 'Clean-install combined identity and host acceptance failed' }
+          $issuerInboxResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::enrollment::tests::real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent -- --ignored --exact --nocapture)
+          $issuerInboxCode = $LASTEXITCODE
+          $issuerInboxResult | Write-Output
+          if ($issuerInboxCode -ne 0 -or $issuerInboxResult -notcontains 'WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE') { throw 'Native issuer inbox lifecycle acceptance failed' }
           $enrollmentResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture)
           $enrollmentCode = $LASTEXITCODE
           $enrollmentResult | Write-Output

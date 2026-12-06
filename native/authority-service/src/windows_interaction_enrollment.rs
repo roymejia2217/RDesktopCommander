@@ -374,9 +374,269 @@ pub fn discard_enrollment() -> Result<(), IdentityDenied> {
     with_unregistered_installation(|root, _policy| discard_owned(&root.join("interaction-host")))
 }
 
+// The fixed registrar executable and its parent form one closed installed
+// identity. The issuer's inbox is the only permitted additional child.
+const COMMISSION_EXE: &str = "RDesktopCommander.InteractionCommission.exe";
+const INBOX: &str = "enrollment-inbox";
+fn inspect_commission(root: &Path, expect_inbox: bool) -> Result<(File, File), IdentityDenied> {
+    let commission = root.join("interaction-commission");
+    inventory(
+        &commission,
+        if expect_inbox {
+            &[COMMISSION_EXE, INBOX]
+        } else {
+            &[COMMISSION_EXE]
+        },
+        false,
+    )?;
+    let directory = open_host_acl_object(&commission, true)?;
+    let executable = open_host_acl_object(&commission.join(COMMISSION_EXE), false)?;
+    if executable.metadata().map_err(|_| IdentityDenied)?.len() == 0 {
+        return Err(IdentityDenied);
+    }
+    Ok((directory, executable))
+}
+fn admin_or_trusted_installer(file: &File, admin: &Descriptor) -> Result<bool, IdentityDenied> {
+    if file_has_acl(file, admin).unwrap_or(false) {
+        return Ok(true);
+    }
+    super::identity::verify_installer_acl(file)?;
+    Ok(false)
+}
+/// Prepare only an empty local administrator-only inbox. No issuer credentials
+/// are created, imported, opened or adopted by this operation.
+pub(super) fn prepare_inbox_at(root: &Path) -> Result<(), IdentityDenied> {
+    let commission = root.join("interaction-commission");
+    let inbox = commission.join(INBOX);
+    let existing = absent(&inbox).is_err();
+    let (directory, executable) = inspect_commission(root, existing)?;
+    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    // An existing inbox is accepted only when it is exactly empty and already
+    // administrator-owned; do not silently adopt any preinstalled credential.
+    let _existing_pin = if existing {
+        let file = admin_pin(&inbox, true)?;
+        inventory(&inbox, &[], false)?;
+        Some(file)
+    } else {
+        None
+    };
+    let dir_admin = admin_or_trusted_installer(&directory, &admin)?;
+    let exe_admin = admin_or_trusted_installer(&executable, &admin)?;
+    if !dir_admin {
+        set_file_dacl(&directory, &admin)?;
+    }
+    if !exe_admin {
+        set_file_dacl(&executable, &admin)?;
+    }
+    if !existing {
+        new_dir(&inbox)?;
+    }
+    for file in [&directory, &executable] {
+        if !file_has_acl(file, &admin)? {
+            return Err(IdentityDenied);
+        }
+    }
+    admin_pin(&inbox, true)?;
+    inventory(&inbox, &[], false)?;
+    inventory(&commission, &[COMMISSION_EXE, INBOX], false)?;
+    Ok(())
+}
+/// Explicit post-revocation retirement. Only exact owned files are deleted;
+/// the independently issued CA and remote-client keys never enter this path.
+pub(super) fn discard_inbox_at(root: &Path) -> Result<(), IdentityDenied> {
+    let commission = root.join("interaction-commission");
+    let inbox = commission.join(INBOX);
+    let (parent, exe) = inspect_commission(root, true)?;
+    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    for file in [&parent, &exe] {
+        if !file_has_acl(file, &admin)? {
+            return Err(IdentityDenied);
+        }
+    }
+    let _inbox_pin = admin_pin(&inbox, true)?;
+    inventory(&inbox, &FILES.map(|(name, _)| name), true)?;
+    let mut files = Vec::new();
+    for (name, _) in FILES {
+        let path = inbox.join(name);
+        if absent(&path).is_err() {
+            files.push(delete_pin(&path, false)?);
+        }
+    }
+    // Inspect all objects before deleting anything. Foreign file names,
+    // links, trustees, or open handles preserve every existing file.
+    inventory(&inbox, &FILES.map(|(name, _)| name), true)?;
+    drop(_inbox_pin);
+    for file in files {
+        delete_receipt(file)?;
+    }
+    let dir = delete_pin(&inbox, true)?;
+    delete_receipt(dir)?;
+    absent(&inbox)?;
+    Ok(())
+}
+/// Transfer only the five bounded files from a separate, pre-protected local
+/// issuer directory into the already prepared fixed inbox. An interruption
+/// leaves a visible, protected partial inbox; it can only be discarded by
+/// explicit administrative action. This does not validate trust or start TLS:
+/// the separate import-enrollment operation must still validate all keys.
+pub(super) fn stage_issuer_at(root: &Path, source: &Path) -> Result<(), IdentityDenied> {
+    if !source.is_absolute() {
+        return Err(IdentityDenied);
+    }
+    let issuer = fs::canonicalize(source).map_err(|_| IdentityDenied)?;
+    let protected = fs::canonicalize(root).map_err(|_| IdentityDenied)?;
+    if issuer.starts_with(&protected) {
+        return Err(IdentityDenied);
+    }
+    let _issuer_pin = admin_pin(&issuer, true)?;
+    let issued = read_inputs(&issuer)?;
+    let commission = root.join("interaction-commission");
+    let (directory, executable) = inspect_commission(root, true)?;
+    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    for file in [&directory, &executable] {
+        if !file_has_acl(file, &admin)? {
+            return Err(IdentityDenied);
+        }
+    }
+    let inbox = commission.join(INBOX);
+    let _inbox_pin = admin_pin(&inbox, true)?;
+    inventory(&inbox, &[], false)?;
+    for ((name, _), (_, bytes)) in FILES.iter().zip(&issued) {
+        new_file(&inbox.join(name), bytes)?;
+    }
+    let transferred = read_inputs(&inbox)?;
+    if !issued.iter().zip(&transferred).all(|(a, b)| a.1 == b.1) {
+        return Err(IdentityDenied);
+    }
+    inventory(&issuer, &FILES.map(|(name, _)| name), false)?;
+    Ok(())
+}
+/// The issuer source must contain exactly five administrator-owned files.
+/// No other file name, signing key, client key or mutable directory is read.
+pub fn stage_external_issuer(source: &Path) -> Result<(), IdentityDenied> {
+    with_unregistered_installation(|root, policy| {
+        super::identity::validate_existing_policy(policy.operator_sid(), policy.worker_sid())?;
+        absent(&root.join("interaction-host/pki"))?;
+        absent(&root.join("interaction-host/pki.pending"))?;
+        stage_issuer_at(root, source)
+    })
+}
+
+/// Under a single admin confirmation and the existing global commission lock,
+/// prepare the dedicated issuer inbox after installing the independent policy.
+pub fn prepare_enrollment_inbox() -> Result<(), IdentityDenied> {
+    with_unregistered_installation(|root, policy| {
+        super::identity::validate_existing_policy(policy.operator_sid(), policy.worker_sid())?;
+        absent(&root.join("interaction-host/pki"))?;
+        absent(&root.join("interaction-host/pki.pending"))?;
+        prepare_inbox_at(root)
+    })
+}
+/// In this explicit operation only, delete the local issuer staging copies.
+/// No external CA/server/client secret or actual issuer material is touched.
+pub fn discard_enrollment_inbox() -> Result<(), IdentityDenied> {
+    with_unregistered_installation(|root, _policy| {
+        absent(&root.join("interaction-host/pki"))?;
+        absent(&root.join("interaction-host/pki.pending"))?;
+        discard_inbox_at(root)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "disposable Program Files registrar custody; explicit admin acceptance"]
+    fn real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent() {
+        let root = tempfile::Builder::new()
+            .prefix("RDC-Inbox-Bootstrap-")
+            .tempdir_in(std::env::var_os("ProgramFiles").unwrap())
+            .unwrap();
+        let commission = root.path().join("interaction-commission");
+        fs::create_dir(&commission).unwrap();
+        fs::write(
+            commission.join("RDesktopCommander.InteractionCommission.exe"),
+            b"fixture",
+        )
+        .unwrap();
+        let extra = commission.join("unapproved.dll");
+        fs::write(&extra, b"foreign").unwrap();
+        assert!(prepare_inbox_at(root.path()).is_err());
+        assert!(!commission.join("enrollment-inbox").exists());
+        fs::remove_file(extra).unwrap();
+        prepare_inbox_at(root.path()).unwrap();
+        prepare_inbox_at(root.path()).unwrap();
+        let admin = Descriptor::parse(RECEIPT_ACL).unwrap();
+        for (path, directory) in [
+            (commission.clone(), true),
+            (
+                commission.join("RDesktopCommander.InteractionCommission.exe"),
+                false,
+            ),
+            (commission.join("enrollment-inbox"), true),
+        ] {
+            assert!(
+                file_has_acl(&open_host_acl_object(&path, directory).unwrap(), &admin).unwrap()
+            );
+        }
+        let inbox = commission.join("enrollment-inbox");
+        let extra = inbox.join("ca.key");
+        new_file(&extra, b"must never leave").unwrap();
+        assert!(discard_inbox_at(root.path()).is_err());
+        assert!(extra.is_file());
+        fs::remove_file(extra).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let issuer = other.path().join("issued");
+        new_dir(&issuer).unwrap();
+        for (name, _) in FILES {
+            new_file(
+                &issuer.join(name),
+                if name == "port.txt" {
+                    b"44321"
+                } else {
+                    b"fixture"
+                },
+            )
+            .unwrap();
+        }
+        new_file(&issuer.join("ca.key"), b"foreign issuer signing key").unwrap();
+        assert!(stage_issuer_at(root.path(), &issuer).is_err());
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+        fs::remove_file(issuer.join("ca.key")).unwrap();
+        // A subdirectory of the installed product cannot masquerade as a
+        // separate issuer, even with the exact five protected files.
+        let embedded = root.path().join("embedded-issuer");
+        new_dir(&embedded).unwrap();
+        for (name, _) in FILES {
+            new_file(
+                &embedded.join(name),
+                if name == "port.txt" {
+                    b"44321"
+                } else {
+                    b"fixture"
+                },
+            )
+            .unwrap();
+        }
+        assert!(stage_issuer_at(root.path(), &embedded).is_err());
+        fs::remove_dir_all(embedded).unwrap();
+        stage_issuer_at(root.path(), &issuer).unwrap();
+        assert!(stage_issuer_at(root.path(), &issuer).is_err());
+        for (name, _) in FILES {
+            assert_eq!(
+                fs::read(inbox.join(name)).unwrap(),
+                fs::read(issuer.join(name)).unwrap()
+            );
+        }
+        assert!(prepare_inbox_at(root.path()).is_err());
+        discard_inbox_at(root.path()).unwrap();
+        assert!(!inbox.exists());
+        assert!(commission
+            .join("RDesktopCommander.InteractionCommission.exe")
+            .is_file());
+        println!("WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE");
+    }
 
     #[test]
     #[ignore = "creates disposable administrator-owned NTFS enrollment; requires explicit administrative acceptance"]

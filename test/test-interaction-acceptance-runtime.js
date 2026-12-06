@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { resolveInteractionAcceptanceRuntime } from './security/support/interaction-acceptance-runtime.mjs';
@@ -31,6 +31,13 @@ async function fixture(run) {
     await run({ root, executable, manifest, save, options: { candidateRoot: root, expectedSource: source, executable } });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+test('portable enrollment acceptance never imports protected host-only staging', async () => {
+  const portable = await readFile(new URL('./security/t011-interaction-enrollment.test.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(portable, /(?:^|\n)\s*import\s+['"]\.\/t011-staged-enrollment\.test\.mjs['"]/u);
+  const host = await readFile(new URL('../.github/workflows/windows-interaction-payload.yml', import.meta.url), 'utf8');
+  assert.match(host, /node --test test\/security\/t011-staged-enrollment\.test\.mjs/);
+});
 
 test('interaction acceptance selects only exact verified candidate modules', async () => {
   await fixture(async ({ root, options }) => {

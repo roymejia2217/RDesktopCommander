@@ -52,7 +52,10 @@ use windows_sys::Win32::{
 
 #[path = "windows_interaction_enrollment.rs"]
 mod enrollment;
-pub use enrollment::{discard_enrollment, import_enrollment};
+pub use enrollment::{
+    discard_enrollment, discard_enrollment_inbox, import_enrollment, prepare_enrollment_inbox,
+    stage_external_issuer,
+};
 
 #[path = "windows_interaction_identity.rs"]
 mod identity;

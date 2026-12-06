@@ -394,6 +394,14 @@ mustReject('rejects native interaction producer bypassing combined bootstrap ver
   interactionBuild(docs).run = interactionBuild(docs).run.replace(
     "$cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE'", '$false');
 });
+mustReject('rejects native interaction payload without real issuer inbox custody acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent', 'unrelated_test');
+});
+mustReject('rejects native interaction payload bypassing issuer inbox lifecycle verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$issuerInboxResult -notcontains 'WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE'", '$false');
+});
 mustReject('rejects native interaction payload without real enrollment staging acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites', 'unrelated_test');
 });

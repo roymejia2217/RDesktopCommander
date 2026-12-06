@@ -6,7 +6,7 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("rdc-interaction-commission prepare-identities <operator SID> <worker SID> | discard-identities | import-enrollment | discard-enrollment | check | register | remove-stopped");
+        println!("rdc-interaction-commission prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | remove-stopped");
         println!(
             "Check reports prerequisites only; it does not enroll identities or start services."
         );
@@ -17,13 +17,17 @@ fn main() -> std::process::ExitCode {
         && args[0] == "prepare-identities"
         && args[1].to_str().is_some()
         && args[2].to_str().is_some();
+    let stage_issuer = args.len() == 2 && args[0] == "stage-inbox";
     if !prepare
+        && !stage_issuer
         && (args.len() != 1
             || (args[0] != "check"
                 && args[0] != "register"
                 && args[0] != "remove-stopped"
                 && args[0] != "import-enrollment"
                 && args[0] != "discard-enrollment"
+                && args[0] != "prepare-inbox"
+                && args[0] != "discard-inbox"
                 && args[0] != "discard-identities"))
     {
         return ExitCode::from(2);
@@ -52,6 +56,8 @@ fn main() -> std::process::ExitCode {
         };
     }
     let remove = args[0] == "remove-stopped";
+    let create_inbox = args[0] == "prepare-inbox";
+    let retire_inbox = args[0] == "discard-inbox";
     let import = args[0] == "import-enrollment";
     let discard = args[0] == "discard-enrollment";
     let retire_identities = args[0] == "discard-identities";
@@ -63,6 +69,12 @@ fn main() -> std::process::ExitCode {
             "Bind two existing, distinct local Windows identities with protected read-only executable custody?"
         } else if retire_identities {
             "Retire local identity policy after revoking services and enrollment?"
+        } else if create_inbox {
+            "Prepare an empty restricted administrator-only issuer inbox without creating any credentials?"
+        } else if retire_inbox {
+            "Delete only the administrator-owned local issuer inbox after retiring services and imported credentials?"
+        } else if stage_issuer {
+            "Transfer exactly five administrator-protected local issuer files into the empty owned inbox without starting TLS?"
         } else if import {
             "Import and validate independent certificates and server key from the protected enrollment-inbox?"
         } else if discard {
@@ -94,6 +106,15 @@ fn main() -> std::process::ExitCode {
     } else if retire_identities {
         registration::discard_identities()
             .map_err(|_| "E_INTERACTION_IDENTITY_RETIREMENT_INCOMPLETE")
+    } else if create_inbox {
+        registration::prepare_enrollment_inbox()
+            .map_err(|_| "E_INTERACTION_ENROLLMENT_INBOX_PREPARATION_INCOMPLETE")
+    } else if stage_issuer {
+        registration::stage_external_issuer(std::path::Path::new(args[1].as_os_str()))
+            .map_err(|_| "E_INTERACTION_ISSUER_STAGING_INCOMPLETE")
+    } else if retire_inbox {
+        registration::discard_enrollment_inbox()
+            .map_err(|_| "E_INTERACTION_ENROLLMENT_INBOX_RETIREMENT_INCOMPLETE")
     } else if import {
         registration::import_enrollment().map_err(|_| "E_INTERACTION_ENROLLMENT_IMPORT_INCOMPLETE")
     } else if discard {
