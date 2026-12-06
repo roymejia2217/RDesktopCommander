@@ -200,6 +200,10 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes("if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_installed_host_bootstrap_hardens_only_exact_safe_files -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($hostBootstrapCode -ne 0 -or $hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_clean_install_prepares_host_and_identities_in_one_transaction -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($cleanInstallCode -ne 0 -or $cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE')") ||
       !build.run.includes("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'") ||

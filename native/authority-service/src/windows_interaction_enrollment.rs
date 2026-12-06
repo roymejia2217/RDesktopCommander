@@ -128,7 +128,7 @@ fn read_inputs(inbox: &Path) -> Result<Vec<(File, Vec<u8>)>, IdentityDenied> {
 
 // Pin the independently prepared, administrator-only fixed host tree before
 // copying or launching anything. No extra code, modules, credentials or DLLs.
-fn pin_unenrolled_host(host: &Path) -> Result<Vec<File>, IdentityDenied> {
+pub(super) fn pin_unenrolled_host(host: &Path) -> Result<Vec<File>, IdentityDenied> {
     // The retained root denies deletion/rename but must allow the filesystem
     // to open it for creating and renaming children. Only SYSTEM and admins
     // have mutation rights, verified on this same handle.
@@ -169,7 +169,7 @@ fn pin_unenrolled_host(host: &Path) -> Result<Vec<File>, IdentityDenied> {
     Ok(pins)
 }
 
-fn validate_staged(host: &Path) -> Result<(), IdentityDenied> {
+pub(super) fn validate_staged(host: &Path) -> Result<(), IdentityDenied> {
     // Resolve the real system directory through the OS, not an inherited
     // environment variable supplied by an unelevated launcher.
     let mut windows = [0u16; 260];
@@ -227,7 +227,7 @@ fn validate_staged(host: &Path) -> Result<(), IdentityDenied> {
     Ok(())
 }
 
-fn stage_and_publish(
+pub(super) fn stage_and_publish(
     host: &Path,
     inbox: &Path,
     validate: impl FnOnce(&Path) -> Result<(), IdentityDenied>,
@@ -303,7 +303,7 @@ pub(super) fn delete_pin(path: &Path, directory: bool) -> Result<File, IdentityD
     Ok(file)
 }
 
-fn discard_owned(host: &Path) -> Result<(), IdentityDenied> {
+pub(super) fn discard_owned(host: &Path) -> Result<(), IdentityDenied> {
     let _host_pin = admin_pin(host, true)?;
     let mut dirs = Vec::new();
     for name in ["pki.pending", "pki"] {

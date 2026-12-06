@@ -29,6 +29,17 @@ function mustReject(title, mutate) {
   });
 }
 
+test('native acceptance cannot omit the clean-install TLS issuance and retirement fixture', () => {
+  const source = fs.readFileSync(path.join(root, 'test/security/t011-staged-enrollment.test.mjs'), 'utf8');
+  assert.match(source, /real clean-installed host and identities import and retire independently issued TLS credentials/);
+  assert.match(source, /real_clean_install_to_independent_crypto_enrollment_and_retirement/);
+  assert.match(source, /WINDOWS_INTERACTION_CLEAN_INSTALL_CRYPTO_RETIREMENT_PASS_NONRELEASE/);
+  assert.match(source, /RDC_NATIVE_ENROLLMENT_ACCEPTANCE/);
+  const build = originals['windows-interaction-payload.yml'].jobs.payload.steps.find(s => s.id === 'native_interaction_build');
+  assert.match(build.run, /node --test test\/security\/t011-staged-enrollment\.test\.mjs/);
+  assert.match(build.run, /\$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'/);
+});
+
 test('only the six explicitly reviewed public artifact upload surfaces are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
@@ -366,6 +377,22 @@ mustReject('rejects native interaction payload without real Program Files ACL ac
 });
 mustReject('rejects native interaction payload without real worker SAM acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_local_worker_account_sid_is_verified_against_windows_sam', 'unrelated_test');
+});
+mustReject('rejects native interaction producer without actual clean-install host bootstrap', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_installed_host_bootstrap_hardens_only_exact_safe_files', 'unrelated_test');
+});
+mustReject('rejects native interaction producer bypassing host bootstrap verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction producer without combined clean-install bootstrap', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_clean_install_prepares_host_and_identities_in_one_transaction', 'unrelated_test');
+});
+mustReject('rejects native interaction producer bypassing combined bootstrap verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE'", '$false');
 });
 mustReject('rejects native interaction payload without real enrollment staging acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites', 'unrelated_test');

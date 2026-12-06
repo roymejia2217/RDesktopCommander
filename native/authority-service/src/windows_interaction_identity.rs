@@ -3,8 +3,13 @@
 use super::*;
 #[path = "windows_interaction_identity_accounts.rs"]
 mod accounts;
+#[path = "windows_interaction_host_bootstrap.rs"]
+mod host_bootstrap;
 #[path = "windows_interaction_installer_acl.rs"]
 mod installer_acl;
+use host_bootstrap::bootstrap_host_at;
+#[cfg(test)]
+use host_bootstrap::host_pre_enrollment_objects;
 fn validate_selected_identities(pair: &IdentityPair) -> Result<(), IdentityDenied> {
     validate_existing_policy(&pair.operator, &pair.worker)
 }
@@ -283,6 +288,13 @@ fn discard_policy_at(root: &Path) -> Result<(), IdentityDenied> {
     enrollment::absent(source)?;
     Ok(())
 }
+// One deterministic clean-install transition: harden host executable custody
+// first, then publish the role-specific identity policy. An interrupted host
+// hardening step is safely idempotent and never creates a usable policy.
+fn prepare_fixed_installed_at(root: &Path, pair: &IdentityPair) -> Result<(), IdentityDenied> {
+    bootstrap_host_at(&root.join("interaction-host"))?;
+    stage_policy_at(root, pair, || Ok(()))
+}
 pub fn prepare_identities(operator: &str, worker: &str) -> Result<(), IdentityDenied> {
     let pair = IdentityPair::from_text(operator, worker)?;
     validate_selected_identities(&pair)?;
@@ -294,7 +306,7 @@ pub fn prepare_identities(operator: &str, worker: &str) -> Result<(), IdentityDe
         &manager,
         &RegistrationPlan::fixed(&root, &random_instance()?)?,
     )?;
-    stage_policy_at(&root, &pair, || Ok(()))
+    prepare_fixed_installed_at(&root, &pair)
 }
 pub fn discard_identities() -> Result<(), IdentityDenied> {
     let _lock = CommissionLock::acquire()?;
@@ -322,6 +334,177 @@ mod tests {
         assert!(IdentityPair::from_text("S-1-5-21-01-20-30-1001", worker).is_err());
         assert!(IdentityPair::from_text(operator, "S-1-5-18").is_err());
         assert!(IdentityPair::from_text(operator, worker).is_ok());
+    }
+
+    #[test]
+    #[ignore = "actual clean Program Files native layout and ACLs, no system service"]
+    fn real_clean_install_prepares_host_and_identities_in_one_transaction() {
+        let root = tempfile::Builder::new()
+            .prefix("RDC-Full-Identity-")
+            .tempdir_in(std::env::var_os("ProgramFiles").unwrap())
+            .unwrap();
+        for path in [
+            "interaction-host",
+            "interaction-host/runtime",
+            "interaction-host/dist",
+            "interaction-worker",
+            "interaction-operator",
+        ] {
+            fs::create_dir(root.path().join(path)).unwrap();
+        }
+        for path in [
+            "RDesktopCommander.InteractionLauncher.exe",
+            "interaction-worker/RDesktopCommander.InteractionWorker.exe",
+            "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-host/RDesktopCommander.InteractionHost.exe",
+            "interaction-host/runtime/node.exe",
+            "interaction-host/dist/interaction-host.bundle.mjs",
+        ] {
+            fs::write(root.path().join(path), b"fixture").unwrap();
+        }
+        let pair =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
+        let extra = root.path().join("interaction-host/dist/unapproved.js");
+        fs::write(&extra, b"unapproved").unwrap();
+        assert!(prepare_fixed_installed_at(root.path(), &pair).is_err());
+        assert!(enrollment::absent(&root.path().join("interaction-policy.pending")).is_ok());
+        fs::remove_file(extra).unwrap();
+        prepare_fixed_installed_at(root.path(), &pair).unwrap();
+        let admin = Descriptor::parse(RECEIPT_ACL).unwrap();
+        for (path, directory) in host_pre_enrollment_objects(&root.path().join("interaction-host"))
+        {
+            assert!(
+                file_has_acl(&open_host_acl_object(&path, directory).unwrap(), &admin).unwrap()
+            );
+        }
+        assert!(enrollment::pin_unenrolled_host(&root.path().join("interaction-host")).is_ok());
+        let (_policy, persisted) =
+            policy_pin(&root.path().join("interaction-policy.json")).unwrap();
+        assert_eq!(persisted.bytes().unwrap(), pair.bytes().unwrap());
+        let roles = pin_roles(root.path(), &pair, true).unwrap();
+        assert!(roles
+            .iter()
+            .all(|role| file_has_acl(&role.file, &role.role).unwrap()));
+        drop(roles);
+        drop(_policy);
+        discard_policy_at(root.path()).unwrap();
+        assert!(enrollment::absent(&root.path().join("interaction-policy.json")).is_ok());
+        println!("WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE");
+    }
+
+    #[test]
+    #[ignore = "actual clean Program Files ACL, fixed Node validation and disposable test PKI"]
+    fn real_clean_install_to_independent_crypto_enrollment_and_retirement() {
+        let fixture = PathBuf::from(std::env::var_os("RDC_TEST_ENROLLMENT_FIXTURE").unwrap());
+        let node = PathBuf::from(std::env::var_os("RDC_TEST_ENROLLMENT_NODE").unwrap());
+        let bundle = PathBuf::from(std::env::var_os("RDC_TEST_ENROLLMENT_BUNDLE").unwrap());
+        assert!(fixture.is_absolute() && node.is_absolute() && bundle.is_absolute());
+        let temp = tempfile::Builder::new()
+            .prefix("RDC-Full-Enrollment-")
+            .tempdir_in(std::env::var_os("ProgramFiles").unwrap())
+            .unwrap();
+        let root = temp.path();
+        let host = root.join("interaction-host");
+        for path in [
+            "interaction-host",
+            "interaction-host/dist",
+            "interaction-host/runtime",
+            "interaction-operator",
+            "interaction-worker",
+        ] {
+            fs::create_dir(root.join(path)).unwrap();
+        }
+        for path in [
+            "RDesktopCommander.InteractionLauncher.exe",
+            "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-worker/RDesktopCommander.InteractionWorker.exe",
+            "interaction-host/RDesktopCommander.InteractionHost.exe",
+        ] {
+            fs::write(root.join(path), b"fixture").unwrap();
+        }
+        fs::write(host.join("runtime/node.exe"), fs::read(node).unwrap()).unwrap();
+        fs::write(
+            host.join("dist/interaction-host.bundle.mjs"),
+            fs::read(bundle).unwrap(),
+        )
+        .unwrap();
+        let pair =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
+        prepare_fixed_installed_at(root, &pair).unwrap();
+        let commission = root.join("interaction-commission");
+        enrollment::new_dir(&commission).unwrap();
+        let inbox = commission.join("enrollment-inbox");
+        enrollment::new_dir(&inbox).unwrap();
+        for name in ["ca.pem", "server.pem", "server.key", "host.pem", "port.txt"] {
+            enrollment::new_file(&inbox.join(name), &fs::read(fixture.join(name)).unwrap())
+                .unwrap();
+        }
+        enrollment::stage_and_publish(&host, &inbox, enrollment::validate_staged).unwrap();
+        assert!(crate::windows_interaction_host::HostPayload::check_required_layout(&host).is_ok());
+        assert_eq!(
+            crate::windows_interaction_host::host_custody_inventory(&host)
+                .unwrap()
+                .len(),
+            12
+        );
+        assert!(!host.join("pki/ca.key").exists());
+        assert!(!host.join("pki/host.key").exists());
+        enrollment::discard_owned(&host).unwrap();
+        // The external issuer retains its inbox until explicitly retired.
+        assert!(inbox.join("server.key").is_file());
+        fs::remove_dir_all(&inbox).unwrap();
+        discard_policy_at(root).unwrap();
+        assert!(!root.join("interaction-policy.json").exists());
+        assert!(!host.join("pki").exists());
+        assert!(!inbox.exists());
+        println!("WINDOWS_INTERACTION_CLEAN_INSTALL_CRYPTO_RETIREMENT_PASS_NONRELEASE");
+    }
+
+    #[test]
+    #[ignore = "disposable actual Program Files host tree and ACL changes; explicit admin acceptance"]
+    fn real_installed_host_bootstrap_hardens_only_exact_safe_files() {
+        let program_files = PathBuf::from(std::env::var_os("ProgramFiles").unwrap());
+        let dir = tempfile::Builder::new()
+            .prefix("RDC-Host-Bootstrap-")
+            .tempdir_in(&program_files)
+            .unwrap();
+        let host = dir.path().join("interaction-host");
+        fs::create_dir(&host).unwrap();
+        fs::create_dir(host.join("runtime")).unwrap();
+        fs::create_dir(host.join("dist")).unwrap();
+        for name in [
+            "RDesktopCommander.InteractionHost.exe",
+            "runtime/node.exe",
+            "dist/interaction-host.bundle.mjs",
+        ] {
+            fs::write(host.join(name), b"fixture").unwrap();
+        }
+        let admin = Descriptor::parse(RECEIPT_ACL).unwrap();
+        let host_root = open_host_acl_object(&host, true).unwrap();
+        assert!(!file_has_acl(&host_root, &admin).unwrap_or(false));
+        drop(host_root);
+        let extra = host.join("dist/extra.js");
+        fs::write(&extra, b"unapproved").unwrap();
+        assert!(bootstrap_host_at(&host).is_err());
+        assert!(
+            !file_has_acl(&open_host_acl_object(&host, true).unwrap(), &admin).unwrap_or(false)
+        );
+        fs::remove_file(&extra).unwrap();
+        // A crash after protecting only one original installer object must
+        // not prevent identical retry from protecting the other five.
+        let partial = open_host_acl_object(&host.join("runtime/node.exe"), false).unwrap();
+        set_file_dacl(&partial, &admin).unwrap();
+        drop(partial);
+        bootstrap_host_at(&host).unwrap();
+        bootstrap_host_at(&host).unwrap();
+        for (path, directory) in host_pre_enrollment_objects(&host) {
+            assert!(
+                file_has_acl(&open_host_acl_object(&path, directory).unwrap(), &admin).unwrap()
+            );
+        }
+        assert!(enrollment::pin_unenrolled_host(&host).is_ok());
+        assert!(!host.join("pki").is_dir());
+        println!("WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE");
     }
 
     #[test]
@@ -368,9 +551,10 @@ mod tests {
         enrollment::new_dir(&parent).unwrap();
         let root = parent.join("installed");
         let safe = Descriptor::parse(
-            "O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)(A;ID;0x1200a9;;;AC)(A;ID;0x1200a9;;;S-1-15-2-2)").unwrap();
+            "O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;S-1-5-32-545)(A;ID;0x1200a9;;;AC)(A;ID;0x1200a9;;;S-1-15-2-2)").unwrap();
         let unsafe_acl =
-            Descriptor::parse("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;BU)").unwrap();
+            Descriptor::parse("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;S-1-5-32-545)")
+                .unwrap();
         let attributes = |acl: &Descriptor| SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: acl.0,

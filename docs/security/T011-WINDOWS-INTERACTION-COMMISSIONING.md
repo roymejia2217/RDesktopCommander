@@ -44,6 +44,16 @@ still prove the limited identity; an elevated unsplit token is never admitted.
 
 Run `RDesktopCommander.InteractionCommission.exe prepare-identities` with
 the operator SID followed by the worker SID in a local administrative console.
+Before writing the identity policy, the registrar hardens the six exact
+pre-enrollment host objects (host directory, executable, Node runtime
+directory/file, bundle directory/file). It validates inherited
+Program Files read-only ACLs, refuses any extra module or credential and
+restricts every host object to administrators/SYSTEM only. This operation
+only decreases available filesystem access, is idempotent and can be
+safely retried if interrupted; it never publishes a partial key.
+A real Program Files fixture exercises this complete transition and confirms
+that the identity policy cannot appear while the host inventory is unsafe.
+
 After explicit consent and absence of registered services, the registrar
 checks the six fixed root, launcher, worker and operator file/directory
 objects. It accepts a clean admin/SYSTEM-only protected ACL or a bounded
@@ -85,7 +95,10 @@ retains read pins, validates the certificate roles, key match and trust chain
 using the fixed bundled Node runtime without starting an endpoint, and renames
 the protected directory without replacing any existing target. A failure leaves
 a protected pending directory for explicit recovery, never a silent retry.
-The input inbox remains independently owned.
+The input inbox remains independently owned. A native and Node.js acceptance
+test proves the complete clean Program Files sequence: host hardening, distinct
+role ACLs, validated TLS key import, exact protected host inventory, issuer
+inbox retention, and explicit removal of imported and policy material.
 
 After stopping and removing receipt-owned services and externally revoking
 credentials, use `discard-enrollment` to remove only the exact admin-owned

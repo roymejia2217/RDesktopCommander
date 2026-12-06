@@ -56,6 +56,29 @@ test('fixed staged enrollment validates genuine PKI without starting an endpoint
   });
 });
 
+
+test('real clean-installed host and identities import and retire independently issued TLS credentials', {
+  skip: process.platform !== 'win32' || process.env.RDC_NATIVE_ENROLLMENT_ACCEPTANCE !== '1',
+}, async () => {
+  await fixture(async (_pki, dir) => {
+    await writeFile(join(dir, 'port.txt'), '44321');
+    const result = spawnSync('cargo', [
+      '+1.91.1', 'test', '--locked', '--manifest-path', 'native/authority-service/Cargo.toml',
+      '--lib', 'windows_interaction_service_registration::identity::tests::real_clean_install_to_independent_crypto_enrollment_and_retirement',
+      '--', '--ignored', '--exact', '--nocapture',
+    ], {
+      cwd: runtime.root,
+      env: { ...process.env, RDC_TEST_ENROLLMENT_FIXTURE: dir,
+        RDC_TEST_ENROLLMENT_NODE: process.execPath,
+        RDC_TEST_ENROLLMENT_BUNDLE: fileURLToPath(runtime.module('dist/interaction-host.bundle.mjs')) },
+      encoding: 'utf8', timeout: 180000, windowsHide: true,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /^WINDOWS_INTERACTION_CLEAN_INSTALL_CRYPTO_RETIREMENT_PASS_NONRELEASE\r?$/m);
+  });
+});
+
 test('native registrar publishes only genuine independently issued enrollment', {
   skip: process.platform !== 'win32' || process.env.RDC_NATIVE_ENROLLMENT_ACCEPTANCE !== '1',
 }, async () => {
