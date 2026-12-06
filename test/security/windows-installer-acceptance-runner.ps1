@@ -7,7 +7,8 @@ param(
   [Parameter(Mandatory)][string]$SourceCommit,
   [Parameter(Mandatory)][string]$Version,
   [Parameter(Mandatory)][string]$ProtectedInstallerPath,
-  [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$InteractionWorkerSha256
+  [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$InteractionWorkerSha256,
+  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$InteractionPayloadManifestSha256
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -199,6 +200,7 @@ try {
   foreach ($relative in @(
     'scripts/windows-registry-snapshot.ps1',
     'scripts/operator-ui-bundle.mjs',
+    'scripts/interaction-payload.mjs',
     'test/security/windows-installer-acceptance.ps1',
     'test/security/test-windows-installer-registry-snapshot.ps1',
     'test/security/test-windows-installer-registry-drift-evidence.ps1'
@@ -326,6 +328,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_INSTALL_OVERLAY_INVALID' }
     $worker = Join-Path $protectedRoot 'interaction-worker\RDesktopCommander.InteractionWorker.exe'
     function Assert-InstalledWorkerDigest {
+      & $node (Join-Path $stage 'scripts/interaction-payload.mjs') verify-installed $protectedRoot $SourceCommit $InteractionPayloadManifestSha256
+      if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_INTERACTION_PAYLOAD_INVALID' }
       if (!(Test-Path -LiteralPath $worker -PathType Leaf) -or
           (Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash -ine $InteractionWorkerSha256) {
         throw 'E_PROTECTED_WORKER_DIGEST_MISMATCH'

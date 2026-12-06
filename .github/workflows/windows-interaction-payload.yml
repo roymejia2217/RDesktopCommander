@@ -1,0 +1,86 @@
+name: Windows Interaction Payload (nonrelease)
+on:
+  workflow_call:
+    outputs:
+      artifact_id:
+        value: ${{ jobs.payload.outputs.artifact_id }}
+      manifest_sha256:
+        value: ${{ jobs.payload.outputs.manifest_sha256 }}
+permissions:
+  contents: read
+jobs:
+  payload:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.native_interaction_build.outputs.manifest_sha256 }}
+    env:
+      JDC_CANDIDATE_SOURCE_SHA: ${{ github.sha }}
+      HUSKY: '0'
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          global-json-file: companion/windows-ui/global.json
+      - name: Build fixed protected interaction payload
+        id: native_interaction_build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:JDC_CANDIDATE_SOURCE_SHA) { throw 'Interaction source SHA mismatch' }
+          rustup toolchain install 1.91.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
+          $manifest = 'native/authority-service/Cargo.toml'
+          cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator
+          if ($LASTEXITCODE -ne 0) { throw 'Native interaction build failed' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Locked dependencies unavailable' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'TypeScript build failed' }
+          node scripts/build-interaction-host.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated host bundle build failed' }
+          $stage = Join-Path $env:RUNNER_TEMP 'rdc-interaction-payload'
+          if (Test-Path -LiteralPath $stage) { throw 'Existing payload root refused' }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          foreach ($dir in @('interaction-host','interaction-host/dist','interaction-operator','interaction-worker')) {
+            New-Item -ItemType Directory -Path (Join-Path $stage $dir) | Out-Null
+          }
+          $native = 'native/authority-service/target/release'
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-launcher.exe') -Destination (Join-Path $stage 'RDesktopCommander.InteractionLauncher.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-host.exe') -Destination (Join-Path $stage 'interaction-host/RDesktopCommander.InteractionHost.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-operator.exe') -Destination (Join-Path $stage 'interaction-operator/RDesktopCommander.InteractionOperator.exe')
+          Copy-Item -LiteralPath 'dist/interaction-host.bundle.mjs' -Destination (Join-Path $stage 'interaction-host/dist/interaction-host.bundle.mjs')
+          $workerOutput = Join-Path $env:RUNNER_TEMP 'rdc-worker-build'
+          Push-Location 'companion/windows-ui'
+          try {
+            $project = 'RDesktopCommander.InteractionWorker/RDesktopCommander.InteractionWorker.csproj'
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'Worker restore failed' }
+            dotnet publish $project -c Release --no-restore -o $workerOutput
+            if ($LASTEXITCODE -ne 0) { throw 'Worker publish failed' }
+          } finally { Pop-Location }
+          Copy-Item -LiteralPath (Join-Path $workerOutput 'RDesktopCommander.InteractionWorker.exe') -Destination (Join-Path $stage 'interaction-worker/RDesktopCommander.InteractionWorker.exe')
+          node scripts/interaction-payload.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Interaction payload inventory rejected' }
+          $digest = (Get-FileHash -LiteralPath (Join-Path $stage 'interaction-payload-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          node scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $digest
+          if ($LASTEXITCODE -ne 0) { throw 'Interaction payload integrity rejected' }
+          "manifest_sha256=$digest" >> $env:GITHUB_OUTPUT
+      - name: Retain immutable nonrelease payload
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UNPUBLISHED-rdc-interaction-payload-win32-x64
+          path: ${{ runner.temp }}/rdc-interaction-payload/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

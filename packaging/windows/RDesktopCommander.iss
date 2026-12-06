@@ -19,9 +19,9 @@
   #error JDC_OPERATOR_UI_SOURCE requires a validated native UI overlay
 #endif
 #ifdef JDC_PROTECTED_INSTALL
-#define InteractionWorkerDir GetEnv("JDC_INTERACTION_WORKER_SOURCE")
-#if InteractionWorkerDir == ""
-  #error JDC_INTERACTION_WORKER_SOURCE requires the locked published worker
+#define InteractionPayloadDir GetEnv("JDC_INTERACTION_PAYLOAD_SOURCE")
+#if InteractionPayloadDir == ""
+  #error JDC_INTERACTION_PAYLOAD_SOURCE requires the verified native interaction overlay
 #endif
 #endif
 [Setup]
@@ -75,7 +75,13 @@ Source: "{#OperatorUiDir}\operator-ui-manifest.json"; DestDir: "{app}"; Flags: i
 Source: "{#OperatorUiDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 #ifdef JDC_PROTECTED_INSTALL
-Source: "{#InteractionWorkerDir}\RDesktopCommander.InteractionWorker.exe"; DestDir: "{app}\interaction-worker"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\RDesktopCommander.InteractionLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-payload-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-host\RDesktopCommander.InteractionHost.exe"; DestDir: "{app}\interaction-host"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-host\dist\interaction-host.bundle.mjs"; DestDir: "{app}\interaction-host\dist"; Flags: ignoreversion
+Source: "{#InputDir}\runtime\node.exe"; DestDir: "{app}\interaction-host\runtime"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-operator\RDesktopCommander.InteractionOperator.exe"; DestDir: "{app}\interaction-operator"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-worker\RDesktopCommander.InteractionWorker.exe"; DestDir: "{app}\interaction-worker"; Flags: ignoreversion
 #endif
 
 [Icons]

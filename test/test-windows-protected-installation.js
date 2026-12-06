@@ -147,12 +147,18 @@ test('Windows mutation probe preserves the primary error and skips unneeded clea
 });
 
 
-test('dedicated interaction worker is installed only in the protected candidate and independently checked', () => {
-  assert.match(installer, /#ifdef JDC_PROTECTED_INSTALL\s*Source: "\{#InteractionWorkerDir\}\\RDesktopCommander\.InteractionWorker\.exe"; DestDir: "\{app\}\\interaction-worker"; Flags: ignoreversion\s*#endif/);
-  assert.match(workflow, /dotnet restore \$project --locked-mode/);
+test('native interaction payload is installed only in the protected candidate and independently checked', () => {
+  const block = installer.match(/#ifdef JDC_PROTECTED_INSTALL\s*Source: "\{#InteractionPayloadDir\}\\RDesktopCommander\.InteractionLauncher\.exe";[\s\S]*?#endif/);
+  assert.ok(block);
+  for (const name of ['RDesktopCommander.InteractionHost.exe','interaction-host.bundle.mjs','RDesktopCommander.InteractionOperator.exe','RDesktopCommander.InteractionWorker.exe','interaction-payload-manifest.json']) assert.ok(block[0].includes(name), name);
+  assert.match(block[0], /Source: "\{#InputDir\}\\runtime\\node\.exe"; DestDir: "\{app\}\\interaction-host\\runtime"/);
+  assert.doesNotMatch(block[0], /server\.key|interaction-policy\.json|scm-proof/);
   assert.match(workflow, /-InteractionWorkerSha256/);
+  assert.match(workflow, /-InteractionPayloadManifestSha256/);
   assert.match(runner, /E_PROTECTED_WORKER_DIGEST_MISMATCH/);
+  assert.match(runner, /E_PROTECTED_INTERACTION_PAYLOAD_INVALID/);
   assert.match(child, /interaction-worker\\RDesktopCommander\.InteractionWorker\.exe/);
   assert.match(child, /E_PROTECTED_WORKER_UNISSUED_START/);
+  assert.match(child, /E_PROTECTED_SERVICE_UNISSUED_START/);
   assert.match(child, /E_PER_USER_WORKER_PRESENT/);
 });
