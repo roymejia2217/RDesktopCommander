@@ -108,6 +108,23 @@ fn verify_tree(
     Ok(root_pin)
 }
 
+const HOST_IMAGE: &str = "RDesktopCommander.InteractionHost.exe";
+const HOST_NODE: &str = "runtime/node.exe";
+const HOST_ENTRY: &str = "dist/interaction-host.bundle.mjs";
+const ENROLLMENT_FILES: [(&str, u64); 5] = [
+    ("pki/ca.pem", 65536),
+    ("pki/server.pem", 65536),
+    ("pki/server.key", 65536),
+    ("pki/host.pem", 65536),
+    ("pki/port.txt", 5),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostLayoutFailure {
+    Payload,
+    Enrollment,
+}
+
 pub(super) struct HostPayload {
     root: PathBuf,
     node: PathBuf,
@@ -115,6 +132,41 @@ pub(super) struct HostPayload {
     _pins: Vec<File>,
 }
 impl HostPayload {
+    /// Non-authoritative, read-only structural preflight before any SCM effect.
+    /// Actual registration still verifies exact custody using the real host SID;
+    /// the restricted endpoint independently validates the TLS identities.
+    pub(super) fn check_required_layout(root: &Path) -> Result<(), HostLayoutFailure> {
+        fn ordinary(path: &Path, directory: bool, max: u64) -> bool {
+            fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                    && if directory {
+                        meta.is_dir()
+                    } else {
+                        meta.is_file() && (1..=max).contains(&meta.len())
+                    }
+            })
+        }
+        for dir in [root.to_path_buf(), root.join("runtime"), root.join("dist")] {
+            if !ordinary(&dir, true, 0) {
+                return Err(HostLayoutFailure::Payload);
+            }
+        }
+        for name in [HOST_IMAGE, HOST_NODE, HOST_ENTRY] {
+            if !ordinary(&root.join(name), false, u64::MAX) {
+                return Err(HostLayoutFailure::Payload);
+            }
+        }
+        if !ordinary(&root.join("pki"), true, 0) {
+            return Err(HostLayoutFailure::Enrollment);
+        }
+        for (name, max) in ENROLLMENT_FILES {
+            if !ordinary(&root.join(name), false, max) {
+                return Err(HostLayoutFailure::Enrollment);
+            }
+        }
+        Ok(())
+    }
+
     fn installed(
         sid: &[u8],
         completed: impl FnMut(u32, bool) -> Result<(), IdentityDenied>,
@@ -132,7 +184,7 @@ impl HostPayload {
         let install = root.parent().ok_or(IdentityDenied)?;
         let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or(IdentityDenied)?);
         if root.file_name() != Some(OsStr::new("interaction-host"))
-            || image.file_name() != Some(OsStr::new("RDesktopCommander.InteractionHost.exe"))
+            || image.file_name() != Some(OsStr::new(HOST_IMAGE))
             || install.parent() != Some(program_files.as_path())
             || !matches!(
                 install.file_name().and_then(OsStr::to_str),
@@ -147,20 +199,18 @@ impl HostPayload {
             return Err(IdentityDenied);
         }
         let mut pins = vec![verify_tree(root, sid, completed)?];
-        let node = root.join("runtime/node.exe");
-        let entry = root.join("dist/interaction-host.bundle.mjs");
-        for file in [
-            image,
-            &node,
-            &entry,
-            &root.join("pki/ca.pem"),
-            &root.join("pki/server.pem"),
-            &root.join("pki/server.key"),
-            &root.join("pki/host.pem"),
-            &root.join("pki/port.txt"),
-        ] {
+        let node = root.join(HOST_NODE);
+        let entry = root.join(HOST_ENTRY);
+        for file in [image, &node, &entry] {
             pins.push(CrossSessionInteractionWorker::open_payload(
                 file, false, sid,
+            )?);
+        }
+        for (name, _) in ENROLLMENT_FILES {
+            pins.push(CrossSessionInteractionWorker::open_payload(
+                &root.join(name),
+                false,
+                sid,
             )?);
         }
         Ok(Self {

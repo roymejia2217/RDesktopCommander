@@ -9,8 +9,10 @@ none of these. Installation does not register, start, or authorize a service.
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
 a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-only `register` or `remove-stopped`; `--help` is nonmutating. Neither command
-starts a service or authorizes a window.
+`check`, `register`, or `remove-stopped`; `--help` is nonmutating. The `check`
+command requires an interactive console but no confirmation because it creates
+no service or ownership receipt. No command starts a service or authorizes a
+window.
 
 The protected root, operator/worker identity policy, exact ACLs, independently
 issued PKI and fixed host payload must already pass native custody checks.
@@ -18,6 +20,18 @@ Credentials are not included in the installer or artifact manifest. The
 registrar does not create accounts, issue certificates, configure a tunnel, or
 grant remote ingress. Do not use fixture credentials or proof executables as
 production enrollment. This is not yet an end-to-end commissioning solution.
+
+## Pre-registration diagnostics
+
+Run `RDesktopCommander.InteractionCommission.exe check` from a local interactive
+administrative console. Registration uses the same prerequisites under the
+commissioning lock. Missing or structurally invalid host enrollment files are
+refused before SCM mutation or creation of the ownership receipt. A successful
+check does not prove cryptographic enrollment, host ACL custody, or admission.
+The host SID and exact custody are verified during registration; TLS is verified
+at endpoint startup. Fixed diagnostic codes identify the failing stage without
+printing credentials, SIDs, or installation paths. A conflicting receipt must
+be resolved through the existing recovery procedure, not overwritten.
 
 ## Ownership and recovery
 

@@ -6,11 +6,16 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("rdc-interaction-commission register | remove-stopped");
-        println!("Requires a locally prepared protected installation and administrative consent. Does not start services.");
+        println!("rdc-interaction-commission check | register | remove-stopped");
+        println!(
+            "Check reports prerequisites only; it does not enroll identities or start services."
+        );
+        println!("Registration and removal require a locally prepared protected installation and administrative consent.");
         return ExitCode::SUCCESS;
     }
-    if args.len() != 1 || (args[0] != "register" && args[0] != "remove-stopped") {
+    if args.len() != 1
+        || (args[0] != "check" && args[0] != "register" && args[0] != "remove-stopped")
+    {
         return ExitCode::from(2);
     }
     let input = io::stdin();
@@ -23,6 +28,18 @@ fn main() -> std::process::ExitCode {
     let mut session = 0;
     if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 || session == 0 {
         return ExitCode::from(3);
+    }
+    if args[0] == "check" {
+        return match registration::check_prepared_installation() {
+            Ok(()) => {
+                println!("PREREQUISITES_PRESENT: no service or session started. Host custody and TLS still require independent verification.");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{}", error.code());
+                ExitCode::from(4)
+            }
+        };
     }
     let remove = args[0] == "remove-stopped";
     println!(
@@ -49,16 +66,21 @@ fn main() -> std::process::ExitCode {
         return ExitCode::from(3);
     }
     let result = if remove {
-        registration::remove_stopped_services()
+        registration::remove_stopped_services().map_err(|_| "E_INTERACTION_COMMISSION_INCOMPLETE")
     } else {
-        registration::register_prepared_services()
+        registration::register_prepared_services().map_err(|error| error.code())
     };
-    if result.is_ok() {
-        println!("SCM operation complete. No session started.");
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("E_INTERACTION_COMMISSION_INCOMPLETE. Preserve the ownership receipt; do not adopt or remove unknown services.");
-        ExitCode::from(4)
+    match result {
+        Ok(()) => {
+            println!("SCM operation complete. No session started.");
+            ExitCode::SUCCESS
+        }
+        Err(code) => {
+            eprintln!(
+                "{code}. Preserve any ownership receipt; do not adopt or remove unknown services."
+            );
+            ExitCode::from(4)
+        }
     }
 }
 #[cfg(not(windows))]

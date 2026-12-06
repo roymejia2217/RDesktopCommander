@@ -3,7 +3,7 @@
 //! startup. A durable receipt precedes every SCM mutation.
 use crate::{
     windows_interaction_authorization::{exact_policy_acl, OperatorPolicy},
-    windows_interaction_host::HostPayload,
+    windows_interaction_host::{HostLayoutFailure, HostPayload},
     windows_interaction_pipe::sid_string,
     windows_token, IdentityDenied,
 };
@@ -815,47 +815,134 @@ fn stopped_owned(
     Ok(pair)
 }
 
-/// Register a precommissioned protected payload. The separate local admin
-/// console is the only production caller; there is no arbitrary root or image
-/// argument. It does not start either service, or grant any interaction.
-pub fn register_prepared_services() -> Result<(), IdentityDenied> {
-    let _lock = CommissionLock::acquire()?;
-    let root = fixed_root()?;
-    let policy =
-        OperatorPolicy::load_at_image(&root.join("RDesktopCommander.InteractionLauncher.exe"))?;
-    use crate::windows_issued_client::CrossSessionInteractionWorker;
-    let worker_dir = root.join("interaction-worker");
-    let operator_dir = root.join("interaction-operator");
-    let _worker_dir =
-        CrossSessionInteractionWorker::open_payload(&worker_dir, true, policy.worker_sid())?;
-    let _worker = CrossSessionInteractionWorker::open_payload(
-        &worker_dir.join("RDesktopCommander.InteractionWorker.exe"),
-        false,
-        policy.worker_sid(),
-    )?;
-    let _operator_dir =
-        CrossSessionInteractionWorker::open_payload(&operator_dir, true, policy.operator_sid())?;
-    let _operator = CrossSessionInteractionWorker::open_payload(
-        &operator_dir.join("RDesktopCommander.InteractionOperator.exe"),
-        false,
-        policy.operator_sid(),
-    )?;
-    let manager = manager()?;
-    let instance = random_instance()?;
-    let plan = RegistrationPlan::fixed(&root, &instance)?;
-    ensure_absent(&manager, &plan)?;
-    let _receipt = create_receipt(&root, &instance)?;
-    register_pair(&manager, &plan, || {
+/// Fixed diagnostic codes: never include a path, SID, key, or raw OS error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommissionFailure {
+    Busy,
+    Installation,
+    Policy,
+    WorkerCustody,
+    OperatorCustody,
+    HostPayload,
+    HostEnrollment,
+    ReceiptConflict,
+    ServiceCollisionOrUnavailable,
+    ReceiptWrite,
+    HostCustodyOrRollback,
+    RegistrationOrRollback,
+}
+impl CommissionFailure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Busy => "E_INTERACTION_COMMISSION_BUSY",
+            Self::Installation => "E_INTERACTION_INSTALLATION_UNVERIFIED",
+            Self::Policy => "E_INTERACTION_POLICY_OR_ROOT_CUSTODY",
+            Self::WorkerCustody => "E_INTERACTION_WORKER_CUSTODY",
+            Self::OperatorCustody => "E_INTERACTION_OPERATOR_CUSTODY",
+            Self::HostPayload => "E_INTERACTION_HOST_PAYLOAD_MISSING_OR_INVALID",
+            Self::HostEnrollment => "E_INTERACTION_HOST_ENROLLMENT_MISSING_OR_INVALID",
+            Self::ReceiptConflict => "E_INTERACTION_RECEIPT_CONFLICT_OR_UNVERIFIED",
+            Self::ServiceCollisionOrUnavailable => "E_INTERACTION_SCM_COLLISION_OR_UNAVAILABLE",
+            Self::ReceiptWrite => "E_INTERACTION_RECEIPT_WRITE_UNCONFIRMED",
+            Self::HostCustodyOrRollback => "E_INTERACTION_HOST_CUSTODY_OR_ROLLBACK",
+            Self::RegistrationOrRollback => "E_INTERACTION_REGISTRATION_OR_ROLLBACK",
+        }
+    }
+}
+
+struct PreparedRegistration {
+    root: PathBuf,
+    policy: OperatorPolicy,
+    _payloads: [File; 4],
+    manager: ServiceManager,
+    instance: String,
+    plan: RegistrationPlan,
+    // Drop the commissioning lock after all retained handles.
+    _lock: CommissionLock,
+}
+impl PreparedRegistration {
+    fn load() -> Result<Self, CommissionFailure> {
+        use crate::windows_issued_client::CrossSessionInteractionWorker;
+        use CommissionFailure as F;
+        let lock = CommissionLock::acquire().map_err(|_| F::Busy)?;
+        let root = fixed_root().map_err(|_| F::Installation)?;
+        let policy =
+            OperatorPolicy::load_at_image(&root.join("RDesktopCommander.InteractionLauncher.exe"))
+                .map_err(|_| F::Policy)?;
+        let worker_dir = root.join("interaction-worker");
+        let operator_dir = root.join("interaction-operator");
+        let worker_dir_pin =
+            CrossSessionInteractionWorker::open_payload(&worker_dir, true, policy.worker_sid())
+                .map_err(|_| F::WorkerCustody)?;
+        let worker = CrossSessionInteractionWorker::open_payload(
+            &worker_dir.join("RDesktopCommander.InteractionWorker.exe"),
+            false,
+            policy.worker_sid(),
+        )
+        .map_err(|_| F::WorkerCustody)?;
+        let operator_dir_pin =
+            CrossSessionInteractionWorker::open_payload(&operator_dir, true, policy.operator_sid())
+                .map_err(|_| F::OperatorCustody)?;
+        let operator = CrossSessionInteractionWorker::open_payload(
+            &operator_dir.join("RDesktopCommander.InteractionOperator.exe"),
+            false,
+            policy.operator_sid(),
+        )
+        .map_err(|_| F::OperatorCustody)?;
+        HostPayload::check_required_layout(&root.join("interaction-host")).map_err(|error| {
+            match error {
+                HostLayoutFailure::Payload => F::HostPayload,
+                HostLayoutFailure::Enrollment => F::HostEnrollment,
+            }
+        })?;
+        // Missing or structurally invalid enrollment is rejected before a receipt
+        // or service record is created. This check confers no authority.
+        match fs::symlink_metadata(root.join(RECEIPT)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(F::ReceiptConflict),
+        }
+        let manager = manager().map_err(|_| F::ServiceCollisionOrUnavailable)?;
+        let instance = random_instance().map_err(|_| F::Installation)?;
+        let plan = RegistrationPlan::fixed(&root, &instance).map_err(|_| F::Installation)?;
+        ensure_absent(&manager, &plan).map_err(|_| F::ServiceCollisionOrUnavailable)?;
+        Ok(Self {
+            _lock: lock,
+            root,
+            policy,
+            _payloads: [worker_dir_pin, worker, operator_dir_pin, operator],
+            manager,
+            instance,
+            plan,
+        })
+    }
+}
+
+/// Check only prerequisites that can be established before SCM registration.
+/// Success is not host ACL verification, TLS enrollment, or session admission.
+pub fn check_prepared_installation() -> Result<(), CommissionFailure> {
+    PreparedRegistration::load().map(|_| ())
+}
+
+pub fn register_prepared_services() -> Result<(), CommissionFailure> {
+    use CommissionFailure as F;
+    let prepared = PreparedRegistration::load()?;
+    let _receipt =
+        create_receipt(&prepared.root, &prepared.instance).map_err(|_| F::ReceiptWrite)?;
+    let mut failure = F::RegistrationOrRollback;
+    register_pair(&prepared.manager, &prepared.plan, || {
+        failure = F::HostCustodyOrRollback;
         let host = windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
-        let payload = HostPayload::load_at_image(&plan.host.image, &host, |_, _| Ok(()))?;
-        let operator = sid_string(policy.operator_sid())?;
-        let worker = sid_string(policy.worker_sid())?;
+        let payload = HostPayload::load_at_image(&prepared.plan.host.image, &host, |_, _| Ok(()))?;
+        let operator = sid_string(prepared.policy.operator_sid())?;
+        let worker = sid_string(prepared.policy.worker_sid())?;
         let host = sid_string(&host)?;
+        failure = F::RegistrationOrRollback;
         Ok((
             format!("{ADMIN_SERVICE_ACL}(A;;LC;;;{host})(A;;LC;;;{worker})(A;;LC;;;{operator})"),
             payload,
         ))
     })
+    .map_err(|_| failure)
 }
 
 /// Remove only the exact receipt-owned, stopped services. Running or pending
