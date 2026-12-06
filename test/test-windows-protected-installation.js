@@ -181,6 +181,22 @@ test('protected installer refuses SCM collisions and blocks removal until owned 
   assert.match(runner, /E_PROTECTED_COMMISSIONED_UNINSTALL_ACCEPTED/);
 });
 
+const registrar = read('../native/authority-service/src/windows_interaction_commission_main.rs');
+const identity = read('../native/authority-service/src/windows_interaction_identity.rs');
+
+test('role eligibility preflight validates actual SAM before changing installed ACLs', () => {
+  assert.match(registrar, /check-identities/);
+  assert.match(registrar, /registration::check_provisioned_identities/);
+  const pure = identity.match(/pub fn check_provisioned_identities\([^]*?\n\}/)?.[0];
+  assert.ok(pure, 'Read-only identity preflight must have a bounded function body');
+  assert.match(pure, /IdentityPair::from_text/);
+  assert.match(pure, /validate_selected_identities/);
+  assert.doesNotMatch(pure, /CommissionLock|stage_policy_at|set_file_dacl|create_receipt|new_file|prepare_fixed_installed_at/);
+  assert.match(child, /check-identities/);
+  assert.match(runner, /check-identities/);
+  assert.match(registrar, /IDENTITY_ROLES_ELIGIBLE/);
+});
+
 test('installed commission executable must reject noninteractive lifecycle commands under both privilege levels', () => {
   assert.match(child, /E_PROTECTED_COMMISSION_NONINTERACTIVE_ACCEPTED/);
   assert.match(child, /E_PROTECTED_COMMISSION_HELP_FAILED/);

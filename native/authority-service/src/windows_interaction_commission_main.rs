@@ -6,7 +6,7 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("rdc-interaction-commission prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | remove-stopped");
+        println!("rdc-interaction-commission check-identities <operator SID> <worker SID> | prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | remove-stopped");
         println!(
             "Check reports prerequisites only; it does not enroll identities or start services."
         );
@@ -17,8 +17,13 @@ fn main() -> std::process::ExitCode {
         && args[0] == "prepare-identities"
         && args[1].to_str().is_some()
         && args[2].to_str().is_some();
+    let check_roles = args.len() == 3
+        && args[0] == "check-identities"
+        && args[1].to_str().is_some()
+        && args[2].to_str().is_some();
     let stage_issuer = args.len() == 2 && args[0] == "stage-inbox";
     if !prepare
+        && !check_roles
         && !stage_issuer
         && (args.len() != 1
             || (args[0] != "check"
@@ -43,6 +48,21 @@ fn main() -> std::process::ExitCode {
     let mut session = 0;
     if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 || session == 0 {
         return ExitCode::from(3);
+    }
+    if check_roles {
+        return match registration::check_provisioned_identities(
+            args[1].to_str().unwrap(),
+            args[2].to_str().unwrap(),
+        ) {
+            Ok(()) => {
+                println!("IDENTITY_ROLES_ELIGIBLE: both independently provisioned local SAM accounts validated; no installed objects changed.");
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("E_INTERACTION_IDENTITY_ROLE_OR_SAM_REJECTED");
+                ExitCode::from(4)
+            }
+        };
     }
     if args[0] == "check" || args[0] == "verify-enrollment" {
         let verify_tls = args[0] == "verify-enrollment";

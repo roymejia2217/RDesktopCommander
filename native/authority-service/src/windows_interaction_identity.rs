@@ -298,6 +298,11 @@ fn prepare_fixed_installed_at(root: &Path, pair: &IdentityPair) -> Result<(), Id
     bootstrap_host_at(&root.join("interaction-host"))?;
     stage_policy_at(root, pair, || Ok(()))
 }
+/// Read-only SAM admission check before installing or changing any role ACL.
+pub fn check_provisioned_identities(operator: &str, worker: &str) -> Result<(), IdentityDenied> {
+    let pair = IdentityPair::from_text(operator, worker)?;
+    validate_selected_identities(&pair)
+}
 pub fn prepare_identities(operator: &str, worker: &str) -> Result<(), IdentityDenied> {
     let pair = IdentityPair::from_text(operator, worker)?;
     validate_selected_identities(&pair)?;
@@ -329,6 +334,14 @@ pub fn discard_identities() -> Result<(), IdentityDenied> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn read_only_identity_role_preflight_refuses_same_sid_and_unknown_sam_users() {
+        let operator = "S-1-5-21-10-20-30-1001";
+        let worker = "S-1-5-21-10-20-30-1002";
+        assert!(check_provisioned_identities(operator, operator).is_err());
+        assert!(check_provisioned_identities(operator, worker).is_err());
+    }
+
     #[test]
     fn identity_roles_reject_same_account_and_noncanonical_sid() {
         let operator = "S-1-5-21-10-20-30-1001";

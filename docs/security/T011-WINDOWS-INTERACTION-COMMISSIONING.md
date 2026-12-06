@@ -9,9 +9,9 @@ none of these. Installation does not register, start, or authorize a service.
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
 a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-`prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `verify-enrollment`, `register`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. The `check`
-command requires an interactive console but no confirmation because it creates
-no service or ownership receipt. No command starts a service or authorizes a
+`check-identities`, `prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `verify-enrollment`, `register`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. Both `check` and `check-identities`
+require an interactive console but no confirmation because neither creates a
+service, ownership receipt, identity policy, or filesystem ACL. No command starts a service or authorizes a
 window.
 
 The clean protected installer provides the fixed native payload and no
@@ -41,6 +41,28 @@ disabled accounts, passwordless/locked accounts, and direct or indirect
 membership of the operator in the local Administrators alias. The worker
 may be the interactive machine owner, but runtime WTS token selection must
 still prove the limited identity; an elevated unsplit token is never admitted.
+
+Before any ACL change, run `RDesktopCommander.InteractionCommission.exe check-identities`
+with the operator SID followed by the worker SID in a local interactive
+administrative console. The command is strictly read-only: it validates the
+two actual pre-existing SAM identities, does not require confirmation and
+returns `IDENTITY_ROLES_ELIGIBLE` only for independently admitted roles.
+Invalid/missing/disabled/locked/privileged or password-optional operator
+accounts are rejected with a fixed code and without disclosing account data.
+
+**Windows provisioning requirement:** a password assigned to a new account
+does not necessarily set the separate `PasswordRequired` SAM flag. PowerShell
+issue #11965 documents `New-LocalUser -Password` creating accounts that still
+report `PasswordRequired=False`. The operator must be a real standard local
+account with `PasswordRequired=True`, not merely a populated password field.
+An administrator can inspect this read-only using `Get-LocalUser` and
+`Get-CimInstance Win32_UserAccount`; if required, use Windows' documented
+built-in `net user <dedicated-local-operator> /passwordreq:yes` on that account
+before rerunning `check-identities`. Do not change the interactive worker's
+password flags or use a production user for disposable acceptance. The
+registrar deliberately does not create accounts or change SAM security flags.
+Reference: https://github.com/PowerShell/PowerShell/issues/11965 and
+Microsoft's `USER_INFO_4` / `NetUserSetInfo` documentation.
 
 Run `RDesktopCommander.InteractionCommission.exe prepare-identities` with
 the operator SID followed by the worker SID in a local administrative console.

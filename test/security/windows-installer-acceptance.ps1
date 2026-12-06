@@ -425,7 +425,7 @@ public static class JdcInstallerAccessProbe {
   # A piped confirmation must never be treated as local operator consent.
   $commission = Join-Path $expectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
   foreach ($command in @('--help','check','register','remove-stopped','prepare-inbox','discard-inbox','stage-inbox C:\Windows\Temp\MissingIssuer','import-enrollment','verify-enrollment','discard-enrollment','discard-identities',
-    'prepare-identities S-1-5-21-10-20-30-1001 S-1-5-21-10-20-30-1002')) {
+    'check-identities S-1-5-21-10-20-30-1001 S-1-5-21-10-20-30-1002','prepare-identities S-1-5-21-10-20-30-1001 S-1-5-21-10-20-30-1002')) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $commission
     $info.Arguments = $command

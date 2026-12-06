@@ -146,6 +146,12 @@ fn admin_alias(name: &[u16]) -> Result<bool, IdentityDenied> {
 fn role_allows_privilege(value: u32, require_standard: bool) -> bool {
     value == USER_PRIV_USER || (!require_standard && value == USER_PRIV_ADMIN)
 }
+fn user_flags_eligible(flags: u32, privilege: u32, require_standard: bool) -> bool {
+    flags & UF_NORMAL_ACCOUNT != 0
+        && flags & (UF_ACCOUNTDISABLE | UF_LOCKOUT) == 0
+        && (!require_standard || flags & UF_PASSWD_NOTREQD == 0)
+        && role_allows_privilege(privilege, require_standard)
+}
 
 pub(super) fn validate_local_user(
     sid: &[u8],
@@ -161,10 +167,7 @@ pub(super) fn validate_local_user(
     let info = unsafe { &*user.0.cast::<USER_INFO_4>() };
     if info.usri4_user_sid.is_null()
         || unsafe { EqualSid(info.usri4_user_sid, sid.as_ptr().cast_mut().cast()) } == 0
-        || info.usri4_flags & UF_NORMAL_ACCOUNT == 0
-        || info.usri4_flags & (UF_ACCOUNTDISABLE | UF_LOCKOUT) != 0
-        || (require_standard && info.usri4_flags & UF_PASSWD_NOTREQD != 0)
-        || !role_allows_privilege(info.usri4_priv, require_standard)
+        || !user_flags_eligible(info.usri4_flags, info.usri4_priv, require_standard)
     {
         return Err(IdentityDenied);
     }
@@ -212,16 +215,48 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires disposable, independently created local standard account and real worker SID"]
+    #[ignore = "requires two separately provisioned real local SAM accounts; read-only, selected by trusted acceptance environment"]
     fn real_local_operator_and_worker_accounts_are_independently_admitted() {
         let operator = std::env::var("RDC_TEST_LOCAL_OPERATOR_SID").unwrap();
         let worker = std::env::var("RDC_TEST_LOCAL_WORKER_SID").unwrap();
         let pair = IdentityPair::from_text(&operator, &worker).unwrap();
         super::super::validate_selected_identities(&pair).unwrap();
+        // Exercise the exact public read-only commissioning preflight with
+        // two independently existing SAM accounts, not fixture SID strings.
+        super::super::check_provisioned_identities(&operator, &worker).unwrap();
+        assert!(super::super::check_provisioned_identities(&operator, &operator).is_err());
         assert!(validate_local_user(&pair.operator, false).is_ok());
         assert!(validate_local_user(&pair.operator, true).is_ok());
         assert!(validate_local_user(&pair.worker, false).is_ok());
         println!("WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE");
+    }
+
+    #[test]
+    fn password_optional_sam_flag_is_denied_for_a_normal_standard_operator() {
+        let normal = UF_NORMAL_ACCOUNT;
+        assert!(user_flags_eligible(normal, USER_PRIV_USER, true));
+        assert!(!user_flags_eligible(
+            normal | UF_PASSWD_NOTREQD,
+            USER_PRIV_USER,
+            true
+        ));
+        assert!(user_flags_eligible(
+            normal | UF_PASSWD_NOTREQD,
+            USER_PRIV_USER,
+            false
+        ));
+        assert!(!user_flags_eligible(
+            normal | UF_ACCOUNTDISABLE,
+            USER_PRIV_USER,
+            true
+        ));
+        assert!(!user_flags_eligible(
+            normal | UF_LOCKOUT,
+            USER_PRIV_USER,
+            true
+        ));
+        assert!(!user_flags_eligible(normal, USER_PRIV_ADMIN, true));
+        assert!(!user_flags_eligible(0, USER_PRIV_USER, true));
     }
 
     #[test]

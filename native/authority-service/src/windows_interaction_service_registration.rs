@@ -59,7 +59,7 @@ pub use enrollment::{
 
 #[path = "windows_interaction_identity.rs"]
 mod identity;
-pub use identity::{discard_identities, prepare_identities};
+pub use identity::{check_provisioned_identities, discard_identities, prepare_identities};
 
 const LAUNCHER: &str = "RDesktopCommanderInteractionLauncher";
 const HOST: &str = "RDesktopCommanderInteractionHost";
