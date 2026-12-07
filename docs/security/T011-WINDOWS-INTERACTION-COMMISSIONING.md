@@ -236,13 +236,19 @@ confirms that decision. No/Cancel/timeout, failed WTS message, cancellation
 and worker session drift deny. The operator's B/C receipts never renew the
 underlying session grant.
 
-**Deployment remains blocked:** the installed launcher does not yet create
-and retain an operator process under a separately enrolled operator token;
-its production call passes no issuer and therefore fails closed. The existing
-SCM identity fixture is nonrelease and must not be used as an authorization
-substitute. Full protected process issuance, restricted worker/host graphical
-E2E, real user approval and cleanup require a disposable eligible Windows
-test session before the runtime can be promoted.
+The candidate launcher separates account-authenticated proposals from granting
+receipts. It checks the connector's kernel account, logon and session against
+a verified limited primary token, launches the fixed protected operator image,
+and retains the actual process/thread handles and job. Only that issued child
+may use the grant pipe; its selection must match the original proposal exactly.
+A proposal may trigger a consent request but cannot itself authorize an action.
+The worker's independent WTS confirmation remains mandatory.
+
+**Deployment remains blocked:** successful native tests do not establish full
+installed cross-account issuance, graphical effect, independent user approval
+or cleanup. The SCM identity fixture is nonrelease and is not an authorization
+substitute. A real eligible Windows acceptance session and positive/negative
+end-to-end evidence are required before the runtime can be promoted.
 
 ## Acceptance
 

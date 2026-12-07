@@ -43,6 +43,17 @@ fn wide(value: &OsStr) -> Result<Vec<u16>, IdentityDenied> {
     Ok(encoded.into_iter().chain(std::iter::once(0)).collect())
 }
 
+fn interaction_launch_desktop(headless: bool) -> Result<Vec<u16>, IdentityDenied> {
+    // Win32 distinguishes an empty desktop string (normal OS selection)
+    // from NULL (inherit the service desktop). The headless operator does
+    // not need access to the worker's interactive window station.
+    if headless {
+        Ok(vec![0])
+    } else {
+        wide(OsStr::new(r"winsta0\default"))
+    }
+}
+
 fn environment_block(pairs: &[(&str, &str)]) -> Result<Vec<u16>, IdentityDenied> {
     if pairs.is_empty() || pairs.len() > 32 {
         return Err(IdentityDenied);
@@ -621,7 +632,7 @@ impl CrossSessionInteractionWorker {
             image.to_str().ok_or(IdentityDenied)?
         )))?;
         let work = wide(image.parent().ok_or(IdentityDenied)?.as_os_str())?;
-        let mut desktop = wide(OsStr::new(r"winsta0\default"))?;
+        let mut desktop = interaction_launch_desktop(headless)?;
         let system = std::env::var("SystemRoot").map_err(|_| IdentityDenied)?;
         let mut env = environment_block(&[("SystemRoot", &system)])?;
         let descriptors = OwnerRightsCreationDescriptors::from_primary_token(token)?;
@@ -1678,6 +1689,17 @@ impl Drop for IssuedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn issued_operator_never_requests_worker_interactive_desktop() {
+        assert_eq!(interaction_launch_desktop(true).unwrap(), vec![0]);
+        assert_eq!(
+            interaction_launch_desktop(false).unwrap(),
+            r"winsta0\default"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+        );
+    }
     #[test]
     fn actual_primary_thread_identity_rejects_other_process_and_stale_creation() {
         let image = std::env::current_exe().unwrap();

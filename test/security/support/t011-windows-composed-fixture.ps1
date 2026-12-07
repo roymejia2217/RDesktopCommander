@@ -65,6 +65,14 @@ function Initialize-ComposedFixture {
         $composed.Account = $account
         $composed.Password = $password
     } catch { $password.Dispose(); throw }
+    # Require the same SAM eligibility as the installed launcher. Only the
+    # account created above is modified; cleanup owns it even if this fails.
+    & (Join-Path $env:SystemRoot 'System32/net.exe') user $name /passwordreq:yes | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'E_COMPOSED_OPERATOR_PASSWORD_POLICY' }
+    $usersSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+    if (!@(Get-LocalGroupMember -SID $usersSid | Where-Object SID -eq $account.SID).Count) {
+        Add-LocalGroupMember -SID $usersSid -Member $account.SID
+    }
     if ($account.SID -eq $identity.User -or @(Get-LocalGroupMember -SID $admin | Where-Object SID -eq $account.SID).Count) {
         throw 'E_COMPOSED_OPERATOR_NOT_INDEPENDENT'
     }
