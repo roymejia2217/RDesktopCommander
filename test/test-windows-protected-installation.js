@@ -42,6 +42,52 @@ test('protected Windows uninstaller refuses the OS ProgramData private receipt n
   assert.match(installer, /E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
 });
 
+test('protected Inno uninstall runs native receipt-owned retirement before taking the commissioning mutex', () => {
+  const begin = installer.indexOf('function InitializeUninstall: Boolean;');
+  const end = installer.indexOf('function PrepareToInstall(', begin);
+  assert.ok(begin > 0 && end > begin, 'protected uninstall code missing');
+  const body = installer.slice(begin, end);
+  const retire = body.indexOf('RunNativeInteractionRetirement');
+  const mutex = body.indexOf('AcquireInteractionLock');
+  assert.ok(retire > 0 && mutex > retire,
+    'native retirement must finish and release the mutex before Inno reacquires it');
+  assert.match(installer, /function RunNativeInteractionRetirement: Boolean;/);
+  assert.match(installer, /Exec\(ExpandConstant\('\{app\}\\interaction-commission\\RDesktopCommander\.InteractionCommission\.exe'\)/);
+  assert.match(installer, /--installer-retire/);
+  assert.match(installer, /ResultCode = 0/);
+  assert.match(installer, /E_PROTECTED_INTERACTION_NATIVE_RETIREMENT_FAILED/);
+  assert.match(body, /CommissioningObjectAbsent\(ExpandConstant\('\{commonappdata\}\\RDesktopCommander\\ComputerUse'\)\)/);
+  assert.match(body, /InteractionServicesAbsent/);
+});
+
+test('native installed coordinator allows silent installer retirement only with actual elevated administrator token', () => {
+  const native = read('../native/authority-service/src/windows_interaction_commission_main.rs');
+  assert.match(native, /--installer-retire/);
+  assert.match(native, /require_installer_administrator/);
+  assert.match(native, /decommission_owned_interaction\(\)/);
+  assert.match(native, /if installer_retire \{/);
+  assert.match(native, /return ExitCode::from\(4\)/);
+});
+
+test('protected installer offers explicit local Computer Use provisioning with native opt-in and no silent enrollment', () => {
+  const native = read('../native/authority-service/src/windows_interaction_commission_main.rs');
+  assert.match(installer, /\[Tasks\][\s\S]*Name: "computeruse";[^\r\n]*Flags: unchecked/);
+  assert.match(installer, /WizardIsTaskSelected\('computeruse'\)/);
+  assert.match(installer, /WizardSilent/);
+  assert.match(installer, /procedure CurStepChanged\(CurStep: TSetupStep\)/);
+  assert.match(installer, /--installer-provision/);
+  assert.match(installer, /ReleaseInteractionLock[\s\S]*RunNativeInteractionProvisioning/);
+  assert.match(installer, /E_PROTECTED_INTERACTION_PROVISIONING_FAILED/);
+  assert.match(native, /if installer_provision \{/);
+  assert.match(native, /require_installer_administrator\(\)/);
+  assert.match(native, /activate_installed_local\(\)/);
+  const selector = read('../native/authority-service/src/windows_interaction_installer_activation.rs');
+  assert.match(selector, /WTSGetActiveConsoleSessionId/);
+  assert.match(selector, /WTSQuerySessionInformationW/);
+  assert.match(selector, /validate_worker_sid/);
+  assert.match(selector, /require_installer_console_session\(\)/);
+});
+
 test('Windows native local PKI and private receipts require disposable real OS acceptance before artifact publication', () => {
   for (const marker of [
     'native_programdata_private_receipts_have_fixed_acl_and_no_directory_residue',

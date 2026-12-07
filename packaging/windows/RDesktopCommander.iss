@@ -86,6 +86,11 @@ Source: "{#InteractionPayloadDir}\interaction-worker\RDesktopCommander.Interacti
 Source: "{#InteractionPayloadDir}\interaction-commission\RDesktopCommander.InteractionCommission.exe"; DestDir: "{app}\interaction-commission"; Flags: ignoreversion
 #endif
 
+#ifdef JDC_PROTECTED_INSTALL
+[Tasks]
+Name: "computeruse"; Description: "Preparar Computer Use en este equipo (requiere una sesión local y consentimiento explícito para cada sesión de control)"; Flags: unchecked
+#endif
+
 [Icons]
 #ifdef JDC_PROTECTED_INSTALL
 Name: "{commonprograms}\RDesktopCommander Managed Candidate - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
@@ -189,9 +194,43 @@ begin
   Result := (Attributes = $FFFFFFFF) and (ErrorCode = 2);
 end;
 
+function RunNativeInteractionRetirement: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  { Only the fixed protected product may invoke this installed native owner.
+    Its own elevated token and OS-pinned receipts prove retirement authority. }
+  if CompareText(ExpandConstant('{app}'),
+    ExpandConstant('{autopf}\RDesktopCommander Managed Candidate')) <> 0 then exit;
+  if not Exec(ExpandConstant('{app}\interaction-commission\RDesktopCommander.InteractionCommission.exe'),
+    '--installer-retire', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then exit;
+  Result := (ResultCode = 0);
+end;
+
+function RunNativeInteractionProvisioning: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  if CompareText(ExpandConstant('{app}'),
+    ExpandConstant('{autopf}\RDesktopCommander Managed Candidate')) <> 0 then exit;
+  if not Exec(ExpandConstant('{app}\interaction-commission\RDesktopCommander.InteractionCommission.exe'),
+    '--installer-provision', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then exit;
+  Result := (ResultCode = 0);
+end;
+
 function InitializeUninstall: Boolean;
 begin
   Result := False;
+  { The native coordinator owns and releases the commissioning mutex on each
+    bounded retirement transition. Never hold the Inno mutex while executing
+    the child, or the two trusted owners would deadlock. }
+  if not RunNativeInteractionRetirement then begin
+    Log('E_PROTECTED_INTERACTION_NATIVE_RETIREMENT_FAILED');
+    SuppressibleMsgBox('The owned Computer Use resources could not be verified and retired. The installation is preserved.', mbError, MB_OK, IDOK);
+    exit;
+  end;
   if not AcquireInteractionLock then begin
     Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
     exit;
@@ -254,5 +293,36 @@ begin
     exit;
   end;
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then exit;
+  { Computer Use is strictly opt-in. Never interpret a silent setup,
+    CLI-supplied /TASKS, or an automated build as interactive user consent. }
+  if WizardSilent or not WizardIsTaskSelected('computeruse') then exit;
+  if not IsAdminInstallMode then begin
+    Log('E_PROTECTED_INTERACTION_ADMIN_REQUIRED');
+    exit;
+  end;
+  { PrepareToInstall owns the native mutex to protect the file install;
+    release it before calling the native registrar, which acquires its own
+    mutex for each verified SAM/LSA/TLS/SCM transaction. }
+  ReleaseInteractionLock;
+  if not RunNativeInteractionProvisioning then begin
+    Log('E_PROTECTED_INTERACTION_PROVISIONING_FAILED');
+    SuppressibleMsgBox('Computer Use could not be prepared. The application remains installed; no remote session was authorized. Uninstall will retire only verified owned resources.', mbError, MB_OK, IDOK);
+    exit;
+  end;
+  if not AcquireInteractionLock then begin
+    Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    exit;
+  end;
+  if CommissioningObjectAbsent(ExpandConstant('{commonappdata}\RDesktopCommander\ComputerUse'))
+     or InteractionServicesAbsent then begin
+    Log('E_PROTECTED_INTERACTION_POSTINSTALL_UNVERIFIED');
+    exit;
+  end;
+  Log('COMPUTER_USE_NATIVE_SERVICES_REGISTERED_NOT_STARTED');
 end;
 #endif

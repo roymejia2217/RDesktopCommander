@@ -213,24 +213,83 @@ fn counted(units: &mut [u16]) -> Result<LSA_UNICODE_STRING, IdentityDenied> {
         Buffer: units.as_mut_ptr(),
     })
 }
-struct NativeSecret(*mut LSA_UNICODE_STRING);
+fn checked_native_units(
+    length: u16,
+    capacity: u16,
+    has_buffer: bool,
+    max_bytes: u16,
+) -> Result<usize, IdentityDenied> {
+    if length == 0
+        || !length.is_multiple_of(2)
+        || length > max_bytes
+        || capacity < length
+        || !has_buffer
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(usize::from(length / 2))
+}
+
+/// Owns only allocations issued by a *successful* LsaRetrievePrivateData
+/// call. A NonNull handle prevents constructing references from an unchecked
+/// optional FFI output; the OS buffer is copied into zeroizing Rust memory.
+struct NativeSecret(ptr::NonNull<LSA_UNICODE_STRING>);
+impl NativeSecret {
+    fn retrieve(policy: &Policy, key: &str) -> Result<Option<Self>, IdentityDenied> {
+        let mut name: Vec<u16> = key.encode_utf16().collect();
+        let descriptor = counted(&mut name)?;
+        let mut raw = ptr::null_mut();
+        let status = unsafe { LsaRetrievePrivateData(policy.0, &descriptor, &mut raw) };
+        if status == STATUS_OBJECT_NAME_NOT_FOUND {
+            return if raw.is_null() {
+                Ok(None)
+            } else {
+                Err(IdentityDenied)
+            };
+        }
+        if status != 0 {
+            // An unsuccessful FFI call has not transferred ownership of an
+            // output allocation. Never dereference or free that output.
+            return Err(IdentityDenied);
+        }
+        let valid = ptr::NonNull::new(raw).ok_or(IdentityDenied)?;
+        Ok(Some(Self(valid)))
+    }
+    fn copy_units(&self, max_bytes: u16) -> Result<Zeroizing<Vec<u16>>, IdentityDenied> {
+        // SAFETY: the only constructor requires STATUS_SUCCESS from LSA.
+        // The returned, retained allocation contains a native header.
+        // read_unaligned avoids forming an & reference to foreign storage.
+        let header = unsafe { self.0.as_ptr().read_unaligned() };
+        let count = checked_native_units(
+            header.Length,
+            header.MaximumLength,
+            !header.Buffer.is_null(),
+            max_bytes,
+        )?;
+        // SAFETY: LSA owns this initialized native string for the duration of
+        // our retained allocation; bounds are verified before copying.
+        let copied = unsafe { std::slice::from_raw_parts(header.Buffer, count) }.to_vec();
+        Ok(Zeroizing::new(copied))
+    }
+}
 impl Drop for NativeSecret {
     fn drop(&mut self) {
-        if self.0.is_null() {
-            return;
-        }
-        // Windows owns the full allocation; clear only the validated bounded
-        // secret buffer and then release it through the API that allocated it.
-        unsafe {
-            let value = &mut *self.0;
-            if value.Length.is_multiple_of(2) && value.Length <= 8192 && !value.Buffer.is_null() {
-                for n in 0..usize::from(value.Length / 2) {
-                    ptr::write_volatile(value.Buffer.add(n), 0);
-                }
-                compiler_fence(Ordering::SeqCst);
+        // SAFETY: only successful LSA-allocated objects enter this owner.
+        let header = unsafe { self.0.as_ptr().read_unaligned() };
+        if let Ok(count) = checked_native_units(
+            header.Length,
+            header.MaximumLength,
+            !header.Buffer.is_null(),
+            8192,
+        ) {
+            for index in 0..count {
+                // Write-volatile is required for memory allocated by LSA:
+                // clearing Rust copies alone cannot scrub the native buffer.
+                unsafe { ptr::write_volatile(header.Buffer.add(index), 0) };
             }
-            LsaFreeMemory(self.0.cast());
+            compiler_fence(Ordering::SeqCst);
         }
+        unsafe { LsaFreeMemory(self.0.as_ptr().cast()) };
     }
 }
 
@@ -271,28 +330,11 @@ impl LocalOperatorVault {
         &self,
         key: &TlsClientSecretKey,
     ) -> Result<Option<TlsClientSecret>, IdentityDenied> {
-        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
-        let descriptor = counted(&mut name)?;
-        let mut pointer = ptr::null_mut();
-        let status = unsafe { LsaRetrievePrivateData(self.policy.0, &descriptor, &mut pointer) };
-        let native = NativeSecret(pointer);
-        if status == STATUS_OBJECT_NAME_NOT_FOUND {
+        let Some(native) = NativeSecret::retrieve(&self.policy, key.as_str())? else {
             return Ok(None);
-        }
-        if status != 0 || native.0.is_null() {
-            return Err(IdentityDenied);
-        }
-        let value = unsafe { &*native.0 };
-        if !value.Length.is_multiple_of(2)
-            || value.Length > 8192
-            || value.MaximumLength < value.Length
-            || value.Buffer.is_null()
-        {
-            return Err(IdentityDenied);
-        }
-        let units =
-            unsafe { std::slice::from_raw_parts(value.Buffer, usize::from(value.Length / 2)) };
-        TlsClientSecret::from_native_wide(units).map(Some)
+        };
+        let units = native.copy_units(8192)?;
+        TlsClientSecret::from_native_wide(&units).map(Some)
     }
     pub fn store_tls_client_new(
         &self,
@@ -339,28 +381,11 @@ impl LocalOperatorVault {
     }
 
     pub fn load(&self, key: &OperatorSecretKey) -> Result<Option<OperatorSecret>, IdentityDenied> {
-        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
-        let descriptor = counted(&mut name)?;
-        let mut pointer = ptr::null_mut();
-        let status = unsafe { LsaRetrievePrivateData(self.policy.0, &descriptor, &mut pointer) };
-        let native = NativeSecret(pointer);
-        if status == STATUS_OBJECT_NAME_NOT_FOUND {
+        let Some(native) = NativeSecret::retrieve(&self.policy, key.as_str())? else {
             return Ok(None);
-        }
-        if status != 0 || native.0.is_null() {
-            return Err(IdentityDenied);
-        }
-        let value = unsafe { &*native.0 };
-        if !value.Length.is_multiple_of(2)
-            || value.Length > 256
-            || value.MaximumLength < value.Length
-            || value.Buffer.is_null()
-        {
-            return Err(IdentityDenied);
-        }
-        let units =
-            unsafe { std::slice::from_raw_parts(value.Buffer, usize::from(value.Length / 2)) };
-        OperatorSecret::from_wide(units).map(Some)
+        };
+        let units = native.copy_units(256)?;
+        OperatorSecret::from_wide(&units).map(Some)
     }
     pub fn store_new(
         &self,
@@ -422,6 +447,21 @@ mod tests {
         assert!(private.matches(&TlsClientSecret::from_pem(bundle.host_key_pem()).unwrap()));
         assert!(TlsClientSecret::from_pem("-----BEGIN PRIVATE KEY-----").is_err());
         assert!(TlsClientSecretKey::from_instance("admin").is_err());
+    }
+    #[test]
+    fn native_lsa_header_is_bounded_before_any_secret_pointer_access() {
+        assert_eq!(checked_native_units(64, 64, true, 256).unwrap(), 32);
+        assert_eq!(checked_native_units(8192, 8192, true, 8192).unwrap(), 4096);
+        for (size, capacity, has_pointer, max) in [
+            (0, 0, true, 256),
+            (63, 63, true, 256),
+            (258, 258, true, 256),
+            (64, 63, true, 256),
+            (64, 64, false, 256),
+            (8194, 8194, true, 8192),
+        ] {
+            assert!(checked_native_units(size, capacity, has_pointer, max).is_err());
+        }
     }
     #[test]
     fn product_lsa_key_is_exactly_scoped_to_an_installation() {

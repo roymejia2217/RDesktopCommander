@@ -127,11 +127,25 @@ acceptance confirmed cryptographic roles/signatures, private-key custody,
 nonoverwrite, negative tamper cases, correct OS ACLs and complete retirement
 without residue. The Windows native payload CI now gates on the actual tests.
 
-These are partial product-level controls: **the single Inno Setup product
-installer does not yet call the native coordinator for automatic enablement,
-revocation and uninstall**, and the same packaged activated Windows service
-path, interactive consent, integration with ChatGPT and upgrade/migration
-remain unverified. No release declaration is authorized.
+The protected Inno installer now exposes a user-selected, unchecked and
+non-silent Computer Use provisioning task. It invokes the elevated native
+registrar to derive the real local desktop worker from WTS/SAM, create or
+resume the owned SAM operator, issue TLS and register **demand-start,
+not-running** SCM services. A separate native uninstall entrypoint
+automatically retires exact-owned services, TLS/LSA keys, SAM policy, account
+and profile before Inno independently allows filesystem removal; no optional
+manual command is required for normal decommission. Both paths have
+fail-closed mutex, privilege and ownership contracts.
+
+These remain **unpublished integration changes, not product release
+approval**. The *same binary* must pass an interactive VM installation,
+opt-in registration, user consent, actual bounded Computer Use action,
+disable, automatic uninstall, full inventory and migration test. The
+hosted SCM cross-session action currently rejects an unsplit elevated
+Windows runner token; this is a real NO-GO until the acceptance environment
+has a securely limited OS worker. CodeQL FFI diagnostics remain a required
+re-verification after the memory-owner refactor, not a waived check.
+The original per-user RDC runtime and ChatGPT tunnel were not mutated.
 
 The existing unpublished protected candidate's **unactivated** install/uninstall passed:
 exit 0, exact product files and uninstall registration removed, no service/account, current

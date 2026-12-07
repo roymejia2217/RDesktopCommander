@@ -114,13 +114,40 @@ full Rust-issued certificate -> real managed Node host cryptographic validator
 -> installed certificate -> native retirement path. Windows native artifact CI
 requires these independent results as build gates.
 
-**Still not a shipping lifecycle:** the local Rust native APIs and verified
-primitives are not yet invoked automatically from the **single** Inno Setup
-product installer and user-facing activation UI; the current unpublished
-protected candidate blocks uninstallation with pending machine-private
-ownership instead of leaving credentials active. Migration, actual activated
-SCM service retirement and end-to-end GUI install/activate/uninstall acceptance
-remain release prerequisites. Do not declare the candidate production-ready.
+### Installer ownership: native opt-in provisioning and automatic retirement
+
+The protected Inno Setup candidate now offers one **unchecked** Computer Use
+wizard task. A user selecting it in a non-silent local installer authorizes a
+single elevated `--installer-provision` call to the installed native registrar.
+The registrar verifies its actual administrator token and its own interactive
+session matches the Windows console; it identifies the desktop worker from
+Windows WTS and SAM, not the elevated installer's username, environment or a
+caller-supplied SID. It creates/resumes an owned nonadministrative SAM operator,
+binds separate worker/operator role ACLs, issues local protected TLS, validates
+the real Node interaction host and registers the two SCM services. Those
+services are **demand-start, never started by installation**; per-session
+interactive consent remains mandatory before any Computer Use authority.
+
+The normal protected Inno uninstaller now calls the same native registrar
+with `--installer-retire` before taking the commissioning mutex. Only an
+elevated local Windows administrator can enter that noninteractive path.
+Native service quiescence and exact-owned receipt/LSA/SAM/PKI retirement
+run first; Inno then reacquires the lock and independently verifies no
+services, enrollment, policy or ProgramData private root remain. If either
+native retirement or that independent inventory fails, the package and
+remaining ownership evidence are preserved, not falsely declared removed.
+No tunnel credential, profile or unrelated existing RDC installation is
+read, migrated, revoked or destroyed by this transaction.
+
+**Not yet a release approval:** the native and installer contracts now compile
+and have passed focused tests, but the *same packaged* Windows installer must
+still pass interactive opt-in provision -> real consent -> bounded Computer Use
+effect -> disable -> automatic uninstall -> zero-residue on an isolated VM
+with an eligible split-token desktop user. Windows hosted CI's SCM fixture
+currently refuses an unsplit elevated desktop token; this is an accurate
+security refusal, not permission to waive the control. The native control UI,
+provider routing/revocation and upgrade/migration also need complete E2E
+evidence. Release remains NO-GO until verified.
 
 ## Independent local identity preparation and retirement
 

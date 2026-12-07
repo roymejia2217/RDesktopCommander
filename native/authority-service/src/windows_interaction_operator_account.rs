@@ -673,6 +673,12 @@ fn plan_from_owned_record(root: &Path) -> Result<Option<OperatorAccountPlan>, Id
     }
     Ok(None)
 }
+pub(super) fn read_installed_owned_instance(
+    private: &Path,
+) -> Result<Option<String>, IdentityDenied> {
+    let plan = plan_from_owned_record(private)?;
+    Ok(plan.map(|value| value.instance))
+}
 fn require_no_interaction_service() -> Result<(), IdentityDenied> {
     let manager = manager()?;
     if open_existing(&manager, LAUNCHER)?.is_some() || open_existing(&manager, HOST)?.is_some() {
@@ -860,40 +866,6 @@ mod native_operator_acceptance {
         );
         assert!(observe_account(&plan).unwrap().is_none());
         println!("WINDOWS_NATIVE_OPERATOR_FOREIGN_ACCOUNT_REFUSAL_PASS_NONRELEASE");
-    }
-
-    #[test]
-    #[ignore = "read-only diagnosis of the exact disposable local SAM test user"]
-    fn diagnose_disposable_test_user_shape() {
-        let instance = std::env::var("RDC_TEST_RECOVER_OPERATOR_INSTANCE").unwrap();
-        let plan = OperatorAccountPlan::new(&instance).unwrap();
-        let mut raw = ptr::null_mut();
-        let status = unsafe { NetUserGetInfo(ptr::null(), w(plan.name()).as_ptr(), 4, &mut raw) };
-        let owner = NetOwned(raw);
-        assert_eq!(status, 0);
-        assert!(!owner.0.is_null());
-        let info = owner.0.cast::<USER_INFO_4>();
-        let sid = unsafe { (*info).usri4_user_sid };
-        println!(
-            "SAM_DIAG_SID_VALID={}",
-            !sid.is_null() && unsafe { IsValidSid(sid) } != 0
-        );
-        if !sid.is_null() {
-            println!("SAM_DIAG_SID_SIZE={}", unsafe { GetLengthSid(sid) });
-        }
-        println!("SAM_DIAG_PRIV={}", unsafe { (*info).usri4_priv });
-        println!(
-            "SAM_DIAG_COMMENT_PTR_NON_NULL={}",
-            !unsafe { (*info).usri4_comment }.is_null()
-        );
-        println!(
-            "SAM_DIAG_USER_COMMENT_PTR_NON_NULL={}",
-            !unsafe { (*info).usri4_usr_comment }.is_null()
-        );
-        println!(
-            "SAM_DIAG_NORMAL_ACCOUNT={}",
-            unsafe { (*info).usri4_flags } & UF_NORMAL_ACCOUNT != 0
-        );
     }
 
     #[test]

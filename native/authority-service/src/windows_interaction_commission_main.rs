@@ -1,10 +1,72 @@
 //! Local administrative commissioning of already protected files.
+//! The Inno uninstaller invokes the native coordinator directly with its
+//! elevated local token, without granting remote or MCP request authority.
+#[cfg(windows)]
+fn require_installer_administrator() -> bool {
+    use std::ptr;
+    use windows_sys::Win32::Security::{
+        CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid,
+        SECURITY_MAX_SID_SIZE,
+    };
+    let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = sid.len() as u32;
+    let mut enabled = 0i32;
+    unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            ptr::null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut size,
+        ) != 0
+            && size > 0
+            && CheckTokenMembership(ptr::null_mut(), sid.as_mut_ptr().cast(), &mut enabled) != 0
+            && enabled != 0
+    }
+}
+
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use jdc_authority_service::windows_interaction_service_registration as registration;
     use std::io::{self, BufRead, IsTerminal, Write};
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let installer_retire = args.len() == 1 && args[0] == "--installer-retire";
+    if installer_retire {
+        // This narrow path is invoked by the already elevated Inno uninstaller.
+        // A filtered/nonadmin token is always refused even if the process is
+        // launched from a normally readable installed executable.
+        if !require_installer_administrator() {
+            eprintln!("E_INTERACTION_INSTALLER_ADMIN_REQUIRED");
+            return ExitCode::from(4);
+        }
+        return match registration::decommission_owned_interaction() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("E_INTERACTION_INSTALLER_RETIREMENT_UNVERIFIED");
+                ExitCode::from(4)
+            }
+        };
+    }
+    let installer_provision = args.len() == 1 && args[0] == "--installer-provision";
+    if installer_provision {
+        // Explicit Inno wizard opt-in plus real elevated administrator token
+        // and a matching physical console session are required; no stdin,
+        // remote session parameters, user-controlled SIDs or environment paths.
+        if !require_installer_administrator() {
+            eprintln!("E_INTERACTION_INSTALLER_ADMIN_REQUIRED");
+            return ExitCode::from(4);
+        }
+        return match registration::activate_installed_local() {
+            Ok(()) => {
+                println!("INSTALLER_LOCAL_COMPUTER_USE_REGISTERED_NOT_STARTED");
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("E_INTERACTION_INSTALLER_PROVISION_UNVERIFIED");
+                ExitCode::from(4)
+            }
+        };
+    }
     if args == ["--help"] {
         println!("rdc-interaction-commission check-identities <operator SID> <worker SID> | prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | quiesce-owned | decommission-owned | remove-stopped");
         println!(

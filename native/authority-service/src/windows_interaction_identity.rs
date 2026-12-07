@@ -19,6 +19,9 @@ fn validate_selected_identities(pair: &IdentityPair) -> Result<(), IdentityDenie
 pub(super) fn validate_pre_activation_operator(sid: &[u8]) -> Result<(), IdentityDenied> {
     accounts::validate_local_user_status(sid, true, true)
 }
+pub(super) fn validate_worker_sid(sid: &[u8]) -> Result<(), IdentityDenied> {
+    accounts::validate_local_user(sid, false)
+}
 pub(super) fn validate_existing_policy(
     operator: &[u8],
     worker: &[u8],
