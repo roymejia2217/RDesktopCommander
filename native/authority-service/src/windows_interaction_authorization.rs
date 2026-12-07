@@ -1492,6 +1492,9 @@ mod tests {
         .encode()
         .unwrap();
         pipe.write_all(&frame).unwrap();
+        if std::env::var_os("RDC_TEST_OPERATOR_EXIT_AFTER_WRITE").is_some() {
+            return;
+        }
         let _ = pipe.read(&mut [0u8; 1]);
     }
 
@@ -1613,6 +1616,52 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn issued_process_that_exits_after_sending_request_cannot_retain_authority() {
+        use crate::windows_bounded_pipe_io as io;
+        use std::process::{Command, Stdio};
+        let account = crate::windows_pipe_peer::observe_process_sid().unwrap();
+        let worker = sid_for_test_worker();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(r"\\.\pipe\RDC-410-stale-{}-{stamp}", std::process::id());
+        let pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
+        let mut issued = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "windows_interaction_authorization::tests::independent_same_sid_operator_client_subprocess",
+            ])
+            .env("RDC_TEST_UNTRUSTED_OPERATOR_PIPE", &name)
+            .env("RDC_TEST_OPERATOR_EXIT_AFTER_WRITE", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn().unwrap();
+        let cancellation = SessionRevocation::new(0).unwrap();
+        let request = receive_authenticated_request(
+            &pipe,
+            &cancellation,
+            io::deadline(Duration::from_secs(8)).unwrap(),
+            &account,
+            &worker,
+        );
+        assert!(request.is_ok(), "real same-SID request was not read");
+        assert!(
+            issued.wait().unwrap().success(),
+            "issued test process did not exit cleanly"
+        );
+        assert!(
+            crate::windows_pipe_peer::verify_live_issued_peer_after_read(
+                pipe.handle(),
+                issued.as_handle()
+            )
+            .is_err(),
+            "an exited issued client cannot leave a reusable pipe authorization"
+        );
     }
 
     #[test]
