@@ -128,6 +128,14 @@ the real Node interaction host and registers the two SCM services. Those
 services are **demand-start, never started by installation**; per-session
 interactive consent remains mandatory before any Computer Use authority.
 
+A failed optional postinstall enrollment now attempts immediate native
+exact-owner rollback before displaying the failure. The installed candidate
+is never marked Computer Use ready unless both launcher and host SCM
+members exist; a partial pair, missing private root or denied SCM lookup
+triggers verified retirement, not a false-positive success. If rollback
+cannot prove ownership, all unmatched material is preserved for recovery
+and the installer explicitly reports failure.
+
 The normal protected Inno uninstaller now calls the same native registrar
 with `--installer-retire` before taking the commissioning mutex. Only an
 elevated local Windows administrator can enter that noninteractive path.

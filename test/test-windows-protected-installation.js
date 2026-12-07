@@ -88,6 +88,17 @@ test('protected installer offers explicit local Computer Use provisioning with n
   assert.match(selector, /require_installer_console_session\(\)/);
 });
 
+test('protected GUI provisioning rejects a partial SCM pair and retires incomplete owned state', () => {
+  assert.match(installer, /function InteractionServicesPresent: Boolean;/);
+  assert.match(installer, /ServicePresent\(Manager, 'RDesktopCommanderInteractionLauncher'\) and/);
+  assert.match(installer, /ServicePresent\(Manager, 'RDesktopCommanderInteractionHost'\)/);
+  const setup = installer.slice(installer.indexOf('procedure CurStepChanged('));
+  assert.match(setup, /if not RunNativeInteractionProvisioning then begin[\s\S]*RunNativeInteractionRetirement/);
+  assert.match(setup, /or not InteractionServicesPresent then begin/);
+  assert.match(setup, /E_PROTECTED_INTERACTION_POSTINSTALL_UNVERIFIED/);
+  assert.doesNotMatch(setup, /if CommissioningObjectAbsent\([\s\S]*or InteractionServicesAbsent then begin/);
+});
+
 test('Windows native local PKI and private receipts require disposable real OS acceptance before artifact publication', () => {
   for (const marker of [
     'native_programdata_private_receipts_have_fixed_acl_and_no_directory_residue',

@@ -135,7 +135,11 @@ not-running** SCM services. A separate native uninstall entrypoint
 automatically retires exact-owned services, TLS/LSA keys, SAM policy, account
 and profile before Inno independently allows filesystem removal; no optional
 manual command is required for normal decommission. Both paths have
-fail-closed mutex, privilege and ownership contracts.
+fail-closed mutex, privilege and ownership contracts. Inno Setup also
+requires both exact named SCM service members after registration; a partial
+pair or missing protected root is rejected. A failed opt-in install attempts
+native exact-owner rollback before reporting failure. Foreign or unverified
+objects are preserved for recovery rather than silently deleted.
 
 These remain **unpublished integration changes, not product release
 approval**. The *same binary* must pass an interactive VM installation,

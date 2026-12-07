@@ -184,6 +184,33 @@ begin
   end;
 end;
 
+function ServicePresent(Manager: THandle; Name: String): Boolean;
+var
+  Service: THandle;
+begin
+  { A single surviving member or an access-denied lookup is NOT a
+    registered pair. The native owner independently verifies service
+    identity, ACL, startup type and exact ownership receipt. }
+  Service := OpenServiceW(Manager, Name, 4);
+  Result := Service <> 0;
+  if Service <> 0 then CloseServiceHandle(Service);
+end;
+
+function InteractionServicesPresent: Boolean;
+var
+  Manager: THandle;
+begin
+  Result := False;
+  Manager := OpenSCManagerW('', 'ServicesActive', 1);
+  if Manager = 0 then exit;
+  try
+    Result := ServicePresent(Manager, 'RDesktopCommanderInteractionLauncher') and
+              ServicePresent(Manager, 'RDesktopCommanderInteractionHost');
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
 function CommissioningObjectAbsent(Path: String): Boolean;
 var
   Attributes: LongWord;
@@ -311,16 +338,29 @@ begin
   ReleaseInteractionLock;
   if not RunNativeInteractionProvisioning then begin
     Log('E_PROTECTED_INTERACTION_PROVISIONING_FAILED');
-    SuppressibleMsgBox('Computer Use could not be prepared. The application remains installed; no remote session was authorized. Uninstall will retire only verified owned resources.', mbError, MB_OK, IDOK);
+    { On a fresh install, automatically attempt exact-owned retirement.
+      A foreign or unverifiable object is preserved for safe recovery. }
+    if not RunNativeInteractionRetirement then
+      Log('E_PROTECTED_INTERACTION_ROLLBACK_OWNERSHIP_UNVERIFIED')
+    else
+      Log('COMPUTER_USE_FAILED_PROVISIONING_ROLLED_BACK');
+    SuppressibleMsgBox('Computer Use could not be prepared. Owned changes were rolled back where verifiable; an unverified remainder is preserved for safe uninstall. No remote session was authorized.', mbError, MB_OK, IDOK);
     exit;
   end;
   if not AcquireInteractionLock then begin
     Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    SuppressibleMsgBox('Computer Use registration could not be verified because commissioning is busy. The installation is preserved for safe recovery.', mbError, MB_OK, IDOK);
     exit;
   end;
   if CommissioningObjectAbsent(ExpandConstant('{commonappdata}\RDesktopCommander\ComputerUse'))
-     or InteractionServicesAbsent then begin
+     or not InteractionServicesPresent then begin
+    ReleaseInteractionLock;
     Log('E_PROTECTED_INTERACTION_POSTINSTALL_UNVERIFIED');
+    if not RunNativeInteractionRetirement then
+      Log('E_PROTECTED_INTERACTION_ROLLBACK_OWNERSHIP_UNVERIFIED')
+    else
+      Log('COMPUTER_USE_PARTIAL_REGISTRATION_ROLLED_BACK');
+    SuppressibleMsgBox('Computer Use registration is incomplete; exact-owned resources were retired where verifiable. The installation remains available for safe recovery.', mbError, MB_OK, IDOK);
     exit;
   end;
   Log('COMPUTER_USE_NATIVE_SERVICES_REGISTERED_NOT_STARTED');
