@@ -88,7 +88,7 @@ Source: "{#InteractionPayloadDir}\interaction-commission\RDesktopCommander.Inter
 
 #ifdef JDC_PROTECTED_INSTALL
 [Tasks]
-Name: "computeruse"; Description: "Preparar Computer Use en este equipo (requiere una sesión local y consentimiento explícito para cada sesión de control)"; Flags: unchecked
+Name: "computeruse"; Description: "Preparar Computer Use en este equipo (necesita una sesión local y consentimiento explícito para cada sesión de control)"; Flags: unchecked
 #endif
 
 [Icons]
