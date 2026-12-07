@@ -211,6 +211,38 @@ refuses removal while the receipt, services, or commissioning lock exist.
 Removal does not revoke external credentials or erase independently issued
 policy and key material.
 
+## Operator-origin and independent worker consent (release blocker)
+
+A matching local account SID proves only the sender's Windows account; it
+does not distinguish two independent processes belonging to that account.
+The fixed service requires a retained `IssuedClient` (owned process and
+primary-thread handles from independent protected process creation) before
+an operator selection can be admitted. The request's actual pipe client
+process must equal the living issued process **after the request is read**.
+The same issuer is checked again during the B/C receipts and readiness.
+
+The non-release Rust acceptance spawns two real processes under one SID.
+It admits the exact live issuer-owned child, rejects a different live child
+with that SID, and rejects an absent issuer. This proof is more specific than
+a thread-only SID or PID assertion; it does not prove protection against
+delegated/duplicated pipe handles without the process/thread object ACL
+acceptance.
+
+The independent WTS-session confirmation additionally requires a synchronous
+explicit **Yes** by the worker session owner. The service emits `P` only as a
+non-authorizing pending indicator and `A` only after the operating system
+confirms that decision. No/Cancel/timeout, failed WTS message, cancellation
+and worker session drift deny. The operator's B/C receipts never renew the
+underlying session grant.
+
+**Deployment remains blocked:** the installed launcher does not yet create
+and retain an operator process under a separately enrolled operator token;
+its production call passes no issuer and therefore fails closed. The existing
+SCM identity fixture is nonrelease and must not be used as an authorization
+substitute. Full protected process issuance, restricted worker/host graphical
+E2E, real user approval and cleanup require a disposable eligible Windows
+test session before the runtime can be promoted.
+
 ## Acceptance
 
 The real SCM test creates disposable uniquely named service records, verifies

@@ -11,7 +11,7 @@ use std::{
     io::Read,
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
     time::Duration,
@@ -276,6 +276,31 @@ fn receive_authenticated_request(
     // The listener is consumed after this request. Later bytes cannot grant
     // another selection or extend the authorized session.
     OperatorRequest::decode(&frame)
+}
+
+/// A matching Windows account SID is only a proposal, never an issued grant.
+/// The service must retain the actual process HANDLE it created independently
+/// and protect that process and primary thread at creation. Caller-supplied
+/// PIDs or a pinned image name cannot establish issuance. Pipe-connector PID
+/// is checked only AFTER the complete request and token were authenticated.
+/// Later receipts must also reattest the issuer, including after blocking I/O.
+fn receive_issued_operator_request(
+    pipe: &InteractionPipe,
+    cancellation: &SessionRevocation,
+    deadline: std::time::Instant,
+    operator: &[u8],
+    worker: &[u8],
+    issuer: Option<BorrowedHandle<'_>>,
+) -> Result<OperatorRequest, IdentityDenied> {
+    // No service-issued process: fail before accepting the proposal. The
+    // existing SCM fixture tests SID semantics separately and is nonshipping.
+    let issuer = issuer.ok_or(IdentityDenied)?;
+    let request = receive_authenticated_request(pipe, cancellation, deadline, operator, worker)?;
+    crate::windows_pipe_peer::verify_live_issued_peer_after_read(pipe.handle(), issuer)?;
+    if cancellation.is_revoked() {
+        return Err(IdentityDenied);
+    }
+    Ok(request)
 }
 
 // Permit the enrolled operator to observe the actual SCM process, not to
@@ -754,14 +779,24 @@ impl OperatorPolicy {
         &self,
         pipe: InteractionPipe,
         cancellation: &SessionRevocation,
+        issued_origin: Option<&crate::windows_issued_client::IssuedClient>,
     ) -> Result<OperatorSelection, IdentityDenied> {
+        // Only a service-created IssuedClient owns both protected primary
+        // process and thread handles. An arbitrary caller-provided PID or an
+        // OpenProcess handle is never accepted as an issuance capability.
+        let issued = issued_origin
+            .ok_or(IdentityDenied)?
+            .process_handle()
+            .try_clone_to_owned()
+            .map_err(|_| IdentityDenied)?;
         let deadline = crate::windows_bounded_pipe_io::deadline(Duration::from_secs(30))?;
-        let request = receive_authenticated_request(
+        let request = receive_issued_operator_request(
             &pipe,
             cancellation,
             deadline,
             &self.operator,
             &self.worker,
+            Some(issued.as_handle()),
         )?;
         let lease = SessionLease::admit(
             request.session,
@@ -833,6 +868,7 @@ impl OperatorPolicy {
         Ok(OperatorSelection {
             lease,
             selected,
+            issued,
             window: request.window,
             channel: request.channel,
             pipe,
@@ -1066,6 +1102,7 @@ pub(super) fn request_operator_window_checked(
 pub(super) struct OperatorSelection {
     lease: SessionLease,
     selected: OwnedHandle,
+    issued: OwnedHandle,
     window: u64,
     channel: String,
     pipe: InteractionPipe,
@@ -1086,7 +1123,13 @@ impl OperatorSelection {
             self.deadline,
             &self.operator,
             &self.worker,
-            || self.lease.check_worker(self.selected.as_handle()),
+            || {
+                self.lease.check_worker(self.selected.as_handle())?;
+                crate::windows_pipe_peer::verify_live_issued_peer_after_read(
+                    self.pipe.handle(),
+                    self.issued.as_handle(),
+                )
+            },
         )?;
         Ok(GrantedSelection {
             lease: self.lease,
@@ -1095,6 +1138,7 @@ impl OperatorSelection {
             channel: self.channel,
             ready: OperatorReady {
                 pipe: self.pipe,
+                issued: self.issued,
                 operator: self.operator,
                 worker: self.worker,
             },
@@ -1104,6 +1148,7 @@ impl OperatorSelection {
 
 pub(super) struct OperatorReady {
     pipe: InteractionPipe,
+    issued: OwnedHandle,
     operator: Vec<u8>,
     worker: Vec<u8>,
 }
@@ -1121,7 +1166,13 @@ impl OperatorReady {
             end,
             &self.operator,
             &self.worker,
-            live,
+            || {
+                crate::windows_pipe_peer::verify_live_issued_peer_after_read(
+                    self.pipe.handle(),
+                    self.issued.as_handle(),
+                )?;
+                live()
+            },
         )
     }
 }
@@ -1140,6 +1191,10 @@ mod tests {
 
     fn sid(rid: u32) -> Vec<u8> {
         parse_account_sid(&format!("S-1-5-21-11-22-33-{rid}")).unwrap()
+    }
+
+    fn sid_for_test_worker() -> Vec<u8> {
+        sid(1002)
     }
 
     #[test]
@@ -1412,6 +1467,12 @@ mod tests {
             FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION,
             SECURITY_SQOS_PRESENT, SYNCHRONIZE,
         };
+        // Independently service-issued process HANDLE fixture: a live child
+        // remains alive while the other same-SID child connects the pipe.
+        if std::env::var_os("RDC_TEST_ISSUED_OPERATOR_HOLD").is_some() {
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
+            return;
+        }
         let Ok(name) = std::env::var("RDC_TEST_UNTRUSTED_OPERATOR_PIPE") else {
             return;
         };
@@ -1447,26 +1508,111 @@ mod tests {
             .as_nanos();
         let name = format!(r"\\.\pipe\RDC-410-foreign-{}-{stamp}", std::process::id());
         let pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
+        // This live issued process and the untrusted writer have the SAME
+        // Windows user SID. The issuer retains this process HANDLE, not an
+        // attacker-provided PID or name. The held child is not the writer.
+        let mut issued = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "windows_interaction_authorization::tests::independent_same_sid_operator_client_subprocess",
+            ])
+            .env("RDC_TEST_ISSUED_OPERATOR_HOLD", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "windows_interaction_authorization::tests::independent_same_sid_operator_client_subprocess"])
             .env("RDC_TEST_UNTRUSTED_OPERATOR_PIPE", &name)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn().unwrap();
+        assert_ne!(issued.id(), child.id());
         let cancellation = SessionRevocation::new(0).unwrap();
-        let verdict = receive_authenticated_request(
+        let verdict = receive_issued_operator_request(
             &pipe,
             &cancellation,
             io::deadline(Duration::from_secs(8)).unwrap(),
             &actual,
             &worker,
+            Some(issued.as_handle()),
         );
         drop(pipe);
         assert!(
             child.wait().unwrap().success(),
             "real foreign client process failed"
         );
+        drop(issued.stdin.take());
+        assert!(
+            issued.wait().unwrap().success(),
+            "real issued process failed"
+        );
         assert!(verdict.is_err(),
             "SECURITY GAP: an independently spawned process with the operator SID gained selection authority");
+    }
+
+    #[test]
+    fn independent_service_issued_same_sid_client_is_bound_to_retained_live_process() {
+        use crate::windows_bounded_pipe_io as io;
+        use std::process::{Command, Stdio};
+        let sid = crate::windows_pipe_peer::observe_process_sid().unwrap();
+        let worker = sid_for_test_worker();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(r"\\.\pipe\RDC-410-issued-{}-{stamp}", std::process::id());
+        let pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
+        let mut issued = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "windows_interaction_authorization::tests::independent_same_sid_operator_client_subprocess",
+            ])
+            .env("RDC_TEST_UNTRUSTED_OPERATOR_PIPE", &name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn().unwrap();
+        let cancel = SessionRevocation::new(0).unwrap();
+        let verdict = receive_issued_operator_request(
+            &pipe,
+            &cancel,
+            io::deadline(Duration::from_secs(8)).unwrap(),
+            &sid,
+            &worker,
+            Some(issued.as_handle()),
+        );
+        drop(pipe);
+        assert!(
+            issued.wait().unwrap().success(),
+            "real issued client failed"
+        );
+        let request = verdict.expect("issuer-owned live process must be admitted");
+        assert_eq!((request.session, request.pid, request.window), (1, 42, 123));
+        assert_eq!(request.channel, "a5".repeat(16));
+    }
+
+    #[test]
+    fn independent_operator_admission_refuses_absent_issuer_before_reading_request() {
+        use crate::windows_bounded_pipe_io as io;
+        let sid = crate::windows_pipe_peer::observe_process_sid().unwrap();
+        let worker = sid_for_test_worker();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(r"\\.\pipe\RDC-410-noissuer-{}-{stamp}", std::process::id());
+        let pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
+        let cancel = SessionRevocation::new(0).unwrap();
+        assert!(receive_issued_operator_request(
+            &pipe,
+            &cancel,
+            io::deadline(Duration::from_secs(8)).unwrap(),
+            &sid,
+            &worker,
+            None
+        )
+        .is_err());
     }
 
     #[test]

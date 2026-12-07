@@ -267,8 +267,11 @@ fn run_operator_authorized_session() -> Result<(), IdentityDenied> {
         handler
             .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
             .map_err(|_| LifecycleFailure::Status)?;
+        // No trusted operator process issuer is wired into the installed
+        // launcher yet. Reject before granting on a matching same-user SID.
+        // Never fall back to the non-release account-only fixture.
         let selection = policy
-            .receive(pipe, &controls.pending)
+            .receive(pipe, &controls.pending, None)
             .map_err(|_| LifecycleFailure::OperatorAdmission)?;
         controls
             .bind(selection.revocation())
