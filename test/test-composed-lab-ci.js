@@ -33,7 +33,14 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     const checkout = acceptance.steps.find(step => step.uses?.startsWith('actions/checkout@'));
     assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
     assert.equal(checkout.with.repository, 'roymejia2217/RDesktopCommander');
-    assert.equal(checkout.with.ref, '${{ inputs.source_sha }}');
+    assert.equal(checkout.with.ref, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    const reviewed = acceptance.steps.find(step => step.name === 'Require independently approved immutable source');
+    assert.ok(reviewed);
+    assert.ok(acceptance.steps.indexOf(reviewed) < acceptance.steps.indexOf(checkout));
+    assert.equal(reviewed.env.REQUESTED_SHA, '${{ inputs.source_sha }}');
+    assert.equal(reviewed.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.match(reviewed.run, /\$env:REVIEWED_SHA -cnotmatch '\^\[0-9a-f\]\{40\}\$'/);
+    assert.match(reviewed.run, /\$env:REQUESTED_SHA -cne \$env:REVIEWED_SHA/);
     assert.equal(checkout.with['persist-credentials'], false);
     assert.ok(acceptance.steps.every(step => !/upload-artifact|publish|deploy/.test(step.uses ?? '')));
     const run = acceptance.steps.at(-1);
@@ -44,6 +51,25 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     }
     assert.match(run.run, /if \(\$code -ne 0\) \{ exit \$code \}/);
     assert.equal(run['continue-on-error'], undefined);
+});
+
+test('independently approved source gate rejects absent, malformed and mismatched reviews before checkout', { skip: process.platform !== 'win32' }, () => {
+    const gate = load().jobs.acceptance.steps.find(step => step.name === 'Require independently approved immutable source');
+    const approved = 'a'.repeat(40);
+    for (const [requested, reviewed, allowed] of [
+        [approved, approved, true],
+        [approved, '', false],
+        [approved, 'b'.repeat(40), false],
+        [approved.toUpperCase(), approved, false],
+        ['main', 'main', false],
+    ]) {
+        const child = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', gate.run], {
+            env: { ...process.env, REQUESTED_SHA: requested, REVIEWED_SHA: reviewed }, encoding: 'utf8', timeout: 10000,
+        });
+        assert.ifError(child.error);
+        assert.equal(child.status === 0, allowed);
+        if (!allowed) assert.match(child.stderr, /E_LAB_SOURCE_NOT_INDEPENDENTLY_APPROVED/);
+    }
 });
 
 // Exercise the actual entrypoint: ordinary hosted and public PR environments

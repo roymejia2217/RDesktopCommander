@@ -34,11 +34,21 @@ jobs:
     environment: rdc-interactive-lab
     timeout-minutes: 30
     steps:
+      - name: Require independently approved immutable source
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REVIEWED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:REQUESTED_SHA -cne $env:REVIEWED_SHA) {
+            throw 'E_LAB_SOURCE_NOT_INDEPENDENTLY_APPROVED'
+          }
       - name: Checkout reviewed source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: roymejia2217/RDesktopCommander
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
           persist-credentials: false
       - name: Verify exact source and clean interactive lab
         env:
