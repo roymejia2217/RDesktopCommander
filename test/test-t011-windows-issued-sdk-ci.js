@@ -21,7 +21,7 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
   for (const i of [earlyNode, installed, built]) {
     assert.equal(steps[i].if, undefined, 'runtime preparation must execute on both matrix platforms');
   }
-  assert.equal(steps[earlyNode].with['node-version'], 24);
+  assert.equal(steps[earlyNode].with['node-version'], '24.23.0');
   assert.equal(steps[built].run, 'npm run build');
   assert.equal(steps.filter((step) => /npm ci --ignore-scripts --no-audit --no-fund/.test(step.run ?? '')).length, 1,
     'install the locked runtime once before both proofs');

@@ -22,6 +22,8 @@ const LINUX_UI_STAGE = '$' + '{{ runner.temp }}' + '/jdc-operator-ui-linux';
 const PINNED_DOWNLOAD = 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093';
 const PINNED_CHECKOUT = 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803';
 const PINNED_NODE = 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38';
+const NODE_LTS_VERSION = '24.23.0';
+const NODE_COMPATIBILITY_VERSION = '22.19.0';
 
 function validateOperatorUiArtifactPolicy(nativeUi, portable) {
   if (!nativeUi || nativeUi.on !== 'workflow_call' ||
@@ -202,12 +204,16 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes("if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE')") ||
       !build.run.includes('New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop') ||
       !build.run.includes('& $net user $accountName /passwordreq:yes') ||
+      !build.run.includes('Add-LocalGroupMember -SID \'S-1-5-32-545\' -Member "$env:COMPUTERNAME\\$accountName" -ErrorAction Stop') ||
+      !build.run.includes('Get-LocalGroupMember -SID \'S-1-5-32-545\' -ErrorAction Stop') ||
+      !build.run.includes('if ($boundUsers.Count -ne 1) { throw \'Temporary operator Users membership not verified\' }') ||
       !build.run.includes('Get-LocalUser -SID $operatorSid -ErrorAction Stop') ||
       !build.run.includes('$env:RDC_TEST_LOCAL_OPERATOR_SID = $operatorSid.Value') ||
       !build.run.includes('real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture') ||
       !build.run.includes("$roleCode -ne 0 -or $roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE'") ||
       !build.run.includes('} finally {') ||
       !build.run.includes('Remove-LocalUser -SID $operatorSid -ErrorAction Stop') ||
+      !build.run.includes("if ($orphan.Count -ne 0) { throw 'Disposable account local group membership survived removal' }") ||
       !build.run.includes("'WINDOWS_INTERACTION_LOCAL_IDENTITY_DISPOSAL_PASS_NONRELEASE'") ||
       !build.run.includes('windows_interaction_service_registration::identity::tests::real_installed_host_bootstrap_hardens_only_exact_safe_files -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($hostBootstrapCode -ne 0 -or $hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE')") ||
@@ -229,12 +235,16 @@ function validateInteractionArtifactPolicy(doc, portable) {
     reject('native interaction build must use fixed locked production binaries and verified inventory');
   }
   const createAt = build.run.indexOf('New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop');
+  const bindAt = build.run.indexOf("Add-LocalGroupMember -SID 'S-1-5-32-545'");
+  const verifyBindAt = build.run.indexOf('if ($boundUsers.Count -ne 1)');
   const testAt = build.run.indexOf('$roleResult = @(cargo +1.91.1 test');
   const retireAt = build.run.indexOf('Remove-LocalUser -SID $operatorSid -ErrorAction Stop');
+  const verifyRetireAt = build.run.indexOf('if ($orphan.Count -ne 0)');
   const finallyAt = build.run.indexOf('} finally {', testAt);
   const publishAt = build.run.indexOf('node scripts/interaction-payload.mjs create $stage');
-  if (!(createAt >= 0 && createAt < testAt && testAt < finallyAt &&
-        finallyAt < retireAt && retireAt < publishAt)) {
+  if (!(createAt >= 0 && createAt < bindAt && bindAt < verifyBindAt &&
+        verifyBindAt < testAt && testAt < finallyAt && finallyAt < retireAt &&
+        retireAt < verifyRetireAt && verifyRetireAt < publishAt)) {
     reject('native payload may not publish before real SAM acceptance and owned account retirement');
   }
   if (upload.id !== 'upload' || upload.uses !== PINNED_UPLOAD ||
@@ -303,6 +313,12 @@ export function validatePublicArtifactInventory(workflows) {
         reject('invalid steps: ' + jobName);
       }
       for (const step of job.steps ?? []) {
+        if (typeof step?.uses === 'string' && step.uses.startsWith('actions/setup-node@')) {
+          if (step.uses !== PINNED_NODE || ![NODE_LTS_VERSION, NODE_COMPATIBILITY_VERSION]
+            .includes(step.with?.['node-version'])) {
+            reject('Node setup action must be source-pinned and use an exact reviewed LTS patch');
+          }
+        }
         if (typeof step?.uses === 'string' &&
             step.uses.toLowerCase().startsWith('actions/upload-artifact')) {
           uploads.push({ workflowName, jobName, step });

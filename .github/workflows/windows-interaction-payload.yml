@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: 24
+          node-version: '24.23.0'
           cache: npm
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
         with:
@@ -83,6 +83,12 @@ jobs:
             $net = Join-Path $env:SystemRoot 'System32/net.exe'
             & $net user $accountName /passwordreq:yes *> $null
             if ($LASTEXITCODE -ne 0) { throw 'Temporary operator password requirement failed' }
+            # New-LocalUser does not reliably assign BUILTIN\Users. The native
+            # NetUserGetLocalGroups admission requires a real standard role.
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member "$env:COMPUTERNAME\$accountName" -ErrorAction Stop
+            $boundUsers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction Stop |
+              Where-Object { $_.SID.Value -ceq $operatorSid.Value })
+            if ($boundUsers.Count -ne 1) { throw 'Temporary operator Users membership not verified' }
             $operator = Get-LocalUser -SID $operatorSid -ErrorAction Stop
             if (-not $operator.Enabled -or -not $operator.PasswordRequired -or $operator.Name -cne $accountName) {
               throw 'Temporary operator SAM flags were not established'
@@ -102,6 +108,9 @@ jobs:
               if ($owned.Name -cne $accountName) { throw 'Disposable account ownership changed' }
               Remove-LocalUser -SID $operatorSid -ErrorAction Stop
               if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { throw 'Disposable account retirement incomplete' }
+              $orphan = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction Stop |
+                Where-Object { $_.SID.Value -ceq $operatorSid.Value })
+              if ($orphan.Count -ne 0) { throw 'Disposable account local group membership survived removal' }
               Write-Output 'WINDOWS_INTERACTION_LOCAL_IDENTITY_DISPOSAL_PASS_NONRELEASE'
             }
           }

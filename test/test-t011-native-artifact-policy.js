@@ -30,6 +30,14 @@ test('native capability workflow has an explicit fixed allowlist for unpublished
   assert.deepEqual(paths, expectedPaths);
 });
 
+rejectChange('rejects floating cached Node 24 in the isolated Windows storage gate', (_job, doc) => {
+  const step = doc.jobs['scm-storage-nonrelease'].steps.find(s => s.id === 'scm_storage_node');
+  step.with['node-version'] = 24;
+});
+rejectChange('rejects floating cached Node 24 in the isolated interactive gate', (_job, doc) => {
+  const step = doc.jobs['scm-interaction-nonrelease'].steps.find(s => s.id === 'scm_interaction_node');
+  step.with['node-version'] = 24;
+});
 rejectChange('rejects publishing authority-service target outputs', (job) => {
   upload(job).with.path += '\n  native/authority-service/target/**';
 });

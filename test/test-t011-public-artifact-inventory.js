@@ -380,6 +380,8 @@ test('native producer must prove and clean up a real password-required local SAM
   assert.match(run, /real_local_operator_and_worker_accounts_are_independently_admitted/);
   assert.match(run, /WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE/);
   assert.match(run, /& \$net user \$accountName \/passwordreq:yes/);
+  assert.match(run, /Add-LocalGroupMember -SID 'S-1-5-32-545'/);
+  assert.match(run, /Get-LocalGroupMember -SID 'S-1-5-32-545'/);
   assert.match(run, /Remove-LocalUser -SID \$operatorSid/);
   assert.match(run, /finally \{/);
 });
@@ -395,6 +397,19 @@ mustReject('rejects native payload without mandatory password flag', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace(
     '& $net user $accountName /passwordreq:yes', 'Write-Output fake');
 });
+mustReject('rejects temporary operator assigned to Administrators instead of Users', docs => {
+  const build = interactionBuild(docs);
+  build.run = build.run.replace("Add-LocalGroupMember -SID 'S-1-5-32-545'",
+    "Add-LocalGroupMember -SID 'S-1-5-32-544'");
+});
+mustReject('rejects omitted exact SID membership attestation for local Users', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'if ($boundUsers.Count -ne 1)', 'if ($false)');
+});
+mustReject('rejects missing Users group cleanup verification after account deletion', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'if ($orphan.Count -ne 0)', 'if ($false)');
+});
 mustReject('rejects native payload without owned disposable account retirement', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace(
     'Remove-LocalUser -SID $operatorSid', 'Write-Output fake');
@@ -408,6 +423,12 @@ mustReject('rejects moving real SAM role admission after native artifact creatio
   const build = interactionBuild(docs);
   const line = '$roleResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture)';
   build.run = build.run.replace(line, '') + '\n' + line;
+});
+mustReject('rejects floating cached Node 24 in native interaction producer', docs => {
+  interactionJob(docs).steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version'] = 24;
+});
+mustReject('rejects floating cached Node 24 in portable producer', docs => {
+  candidate(docs).steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version'] = 24;
 });
 mustReject('rejects native interaction payload without real worker SAM acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_local_worker_account_sid_is_verified_against_windows_sam', 'unrelated_test');

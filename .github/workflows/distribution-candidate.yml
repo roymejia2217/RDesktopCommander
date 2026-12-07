@@ -67,7 +67,7 @@ jobs:
       - name: Set up official Node.js 24 runtime
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: '24.23.0'
           cache: npm
 
       - name: Install locked dependencies without lifecycle scripts
@@ -171,7 +171,7 @@ jobs:
       - name: Set up official Node.js 24 for verification
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: '24.23.0'
           cache: npm
 
       - name: Build exact source for independent candidate verifier

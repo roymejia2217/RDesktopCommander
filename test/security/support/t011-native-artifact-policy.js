@@ -39,7 +39,7 @@ function validateIsolatedStorageJob(job) {
       checkout.with?.ref !== exactRef || checkout.with?.['persist-credentials'] !== false ||
       Object.keys(checkout.with).length !== 2 ||
       node.uses !== 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38' ||
-      node.with?.['node-version'] !== 24 || node.with?.['package-manager-cache'] !== false ||
+      node.with?.['node-version'] !== '24.23.0' || node.with?.['package-manager-cache'] !== false ||
       Object.keys(node.with).length !== 2 ||
       rust.run !== 'rustup toolchain install 1.91.1 --profile minimal --component clippy' ||
       dependencies.run !== 'npm ci --ignore-scripts --no-audit --no-fund' ||
@@ -121,7 +121,7 @@ function validateIsolatedInteractionJob(job) {
       dotnet.with?.['global-json-file'] !== 'companion/windows-ui/global.json' ||
       Object.keys(dotnet.with).length !== 1 ||
       node.uses !== 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38' ||
-      node.with?.['node-version'] !== 24 || node.with?.['package-manager-cache'] !== false ||
+      node.with?.['node-version'] !== '24.23.0' || node.with?.['package-manager-cache'] !== false ||
       Object.keys(node.with).length !== 2 ||
       dependencies.run !== 'npm ci --ignore-scripts --no-audit --no-fund' ||
       runtime.run !== 'npm run build' ||

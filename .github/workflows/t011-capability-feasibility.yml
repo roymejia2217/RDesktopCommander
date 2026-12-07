@@ -194,7 +194,7 @@ jobs:
       - name: Use pinned Node 24 for disposable issuer-to-MCP-SDK proof
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: '24.23.0'
 
       - name: Install locked MCP SDK for protected issuer acceptance
         id: issued_sdk_dependencies
@@ -528,7 +528,7 @@ jobs:
       - name: Use official Node 24
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: '24.23.0'
 
       - name: Assert byte-for-byte reproducible Cargo.lock on Node 24
         run: node --test test/security/capability-lock-consistency.test.cjs
@@ -597,7 +597,7 @@ jobs:
         id: scm_storage_node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: '24.23.0'
           package-manager-cache: false
 
       - name: Install locked SDK runtime
@@ -706,7 +706,7 @@ jobs:
         id: scm_interaction_node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: '24.23.0'
           package-manager-cache: false
 
       - name: Install locked interaction host runtime
