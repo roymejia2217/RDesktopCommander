@@ -198,8 +198,10 @@ begin
   end;
   { Never abandon or silently remove independently owned enrollment state. }
   Result := CommissioningObjectAbsent(ExpandConstant('{app}\interaction-services.receipt')) and
-            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-operator-account.pending')) and
-            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-operator-account.receipt')) and
+            { The native ownership ledger and client TLS secrets live under
+              the OS machine-private namespace, never Program Files. The
+              uninstaller refuses any protected residue until native retirement. }
+            CommissioningObjectAbsent(ExpandConstant('{commonappdata}\RDesktopCommander\ComputerUse')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.json')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.pending')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki')) and

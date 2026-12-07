@@ -107,17 +107,31 @@ The same exact signed Windows artifact must pass these on isolated clean Windows
 
 ## Current evidence, NOT a release approval
 
-The native Rust coordinator now implements the local Windows operator SAM/LSA
-identity lifecycle with protected pending and committed ownership receipts,
-Windows-issued SID verification, cryptographically random private passwords,
-and exact owned retirement. Real Windows elevated acceptance has passed clean
-provision -> reentry -> full retirement, interrupted precommit recovery and
-interrupted postcommit recovery, with zero operator-account residue. The
-protected Inno candidate now refuses uninstall when an operator-account
-ownership receipt remains. These are partial product-level controls;
-**the installer does not yet invoke the native coordinator automatically**.
-Per-installation local PKI, worker consent activation, unified app installer
-and tested activated uninstall remain unfulfilled.
+The native Rust coordinator implements local operator SAM/LSA identity
+provisioning and exact retirement, with immutable SID-based ownership receipts,
+CSPRNG passwords, interrupted-precommit/postcommit recovery and foreign-account
+collision refusal. Four elevated real Windows acceptance cases passed without
+orphan operator accounts. Its installed APIs locate machine-private receipts via
+Windows `SHGetKnownFolderPath(FOLDERID_ProgramData)`, not under normal-reading
+Program Files. Disposable protected ProgramData lifecycle acceptance passed;
+the protected Inno candidate now refuses uninstall while the exact OS
+machine-private root remains, including any account or TLS ownership receipt.
+
+The native local TLS issuer now generates per-installation ECDSA P-256
+role-separated certificates, keeping the CA private key ephemeral and the
+client TLS private key under its own Windows LSA secret name. The approved host
+receives exactly five issuer/server files through its existing protected
+import, validated by the **actual Node host**; the canonical pending and
+committed receipts bind all resulting material to its instance. Real Windows
+acceptance confirmed cryptographic roles/signatures, private-key custody,
+nonoverwrite, negative tamper cases, correct OS ACLs and complete retirement
+without residue. The Windows native payload CI now gates on the actual tests.
+
+These are partial product-level controls: **the single Inno Setup product
+installer does not yet call the native coordinator for automatic enablement,
+revocation and uninstall**, and the same packaged activated Windows service
+path, interactive consent, integration with ChatGPT and upgrade/migration
+remain unverified. No release declaration is authorized.
 
 The existing unpublished protected candidate's **unactivated** install/uninstall passed:
 exit 0, exact product files and uninstall registration removed, no service/account, current

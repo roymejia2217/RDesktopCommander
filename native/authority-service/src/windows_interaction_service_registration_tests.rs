@@ -105,6 +105,23 @@ fn decommission_sequence_is_resumable_and_rejects_unowned_service_state() {
         .unwrap(),
         DecommissionStage::RetireIdentities
     );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            local_pki: true,
+            private_root: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireLocalIssuer
+    );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            private_root: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetirePrivateRoot
+    );
 }
 
 #[test]

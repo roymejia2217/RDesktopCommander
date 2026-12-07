@@ -14,6 +14,7 @@ use windows_sys::Win32::{
         POLICY_GET_PRIVATE_INFORMATION,
     },
 };
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperatorSecretKey(String);
@@ -28,6 +29,61 @@ impl OperatorSecretKey {
     }
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TlsClientSecretKey(String);
+impl TlsClientSecretKey {
+    pub fn from_instance(instance: &str) -> Result<Self, IdentityDenied> {
+        OperatorSecretKey::from_instance(instance)?;
+        Ok(Self(format!(
+            "L$RDesktopCommander-InteractionClientKey-{instance}"
+        )))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Native LSA-bound client-key PEM. The Unicode private value is zeroized on
+/// every owned release and validated as a supported PKCS#8 signing key.
+pub struct TlsClientSecret(Zeroizing<Vec<u16>>);
+impl TlsClientSecret {
+    pub fn from_pem(pem: &str) -> Result<Self, IdentityDenied> {
+        if !(128..=4096).contains(&pem.len())
+            || !pem.starts_with("-----BEGIN PRIVATE KEY-----")
+            || !pem.trim_end().ends_with("-----END PRIVATE KEY-----")
+            || !pem
+                .bytes()
+                .all(|b| b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\r')
+            || rcgen::KeyPair::from_pem(pem).is_err()
+        {
+            return Err(IdentityDenied);
+        }
+        Ok(Self(Zeroizing::new(pem.encode_utf16().collect())))
+    }
+    fn from_native_wide(wide: &[u16]) -> Result<Self, IdentityDenied> {
+        if !(128..=4096).contains(&wide.len()) {
+            return Err(IdentityDenied);
+        }
+        let text = Zeroizing::new(String::from_utf16(wide).map_err(|_| IdentityDenied)?);
+        Self::from_pem(&text)
+    }
+    pub fn to_pem(&self) -> Result<Zeroizing<String>, IdentityDenied> {
+        String::from_utf16(&self.0)
+            .map(Zeroizing::new)
+            .map_err(|_| IdentityDenied)
+    }
+    pub fn matches(&self, other: &Self) -> bool {
+        if self.0.len() != other.0.len() {
+            return false;
+        }
+        let mut different = 0u16;
+        for (a, b) in self.0.iter().zip(other.0.iter()) {
+            different |= a ^ b;
+        }
+        different == 0
     }
 }
 
@@ -167,7 +223,7 @@ impl Drop for NativeSecret {
         // secret buffer and then release it through the API that allocated it.
         unsafe {
             let value = &mut *self.0;
-            if value.Length.is_multiple_of(2) && value.Length <= 256 && !value.Buffer.is_null() {
+            if value.Length.is_multiple_of(2) && value.Length <= 8192 && !value.Buffer.is_null() {
                 for n in 0..usize::from(value.Length / 2) {
                     ptr::write_volatile(value.Buffer.add(n), 0);
                 }
@@ -179,7 +235,7 @@ impl Drop for NativeSecret {
 }
 
 pub struct LocalOperatorVault {
-    _commission: CommissionLock,
+    _commission: Option<CommissionLock>,
     policy: Policy,
 }
 impl LocalOperatorVault {
@@ -199,10 +255,89 @@ impl LocalOperatorVault {
         let guard = CommissionLock::acquire()?;
         let policy = Policy::open()?;
         Ok(Self {
-            _commission: guard,
+            _commission: Some(guard),
             policy,
         })
     }
+    /// Use only while the caller retains the exact protected native mutex.
+    /// The proof is the borrowed CommissionLock, not a caller-supplied flag.
+    pub(super) fn under_existing_guard(_guard: &CommissionLock) -> Result<Self, IdentityDenied> {
+        Ok(Self {
+            _commission: None,
+            policy: Policy::open()?,
+        })
+    }
+    pub fn load_tls_client(
+        &self,
+        key: &TlsClientSecretKey,
+    ) -> Result<Option<TlsClientSecret>, IdentityDenied> {
+        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
+        let descriptor = counted(&mut name)?;
+        let mut pointer = ptr::null_mut();
+        let status = unsafe { LsaRetrievePrivateData(self.policy.0, &descriptor, &mut pointer) };
+        let native = NativeSecret(pointer);
+        if status == STATUS_OBJECT_NAME_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != 0 || native.0.is_null() {
+            return Err(IdentityDenied);
+        }
+        let value = unsafe { &*native.0 };
+        if !value.Length.is_multiple_of(2)
+            || value.Length > 8192
+            || value.MaximumLength < value.Length
+            || value.Buffer.is_null()
+        {
+            return Err(IdentityDenied);
+        }
+        let units =
+            unsafe { std::slice::from_raw_parts(value.Buffer, usize::from(value.Length / 2)) };
+        TlsClientSecret::from_native_wide(units).map(Some)
+    }
+    pub fn store_tls_client_new(
+        &self,
+        key: &TlsClientSecretKey,
+        secret: &mut TlsClientSecret,
+    ) -> Result<(), IdentityDenied> {
+        if self.load_tls_client(key)?.is_some() {
+            return Err(IdentityDenied);
+        }
+        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
+        let descriptor = counted(&mut name)?;
+        let data = counted(&mut secret.0)?;
+        if unsafe { LsaStorePrivateData(self.policy.0, &descriptor, &data) } != 0 {
+            return Err(IdentityDenied);
+        }
+        if !self
+            .load_tls_client(key)?
+            .is_some_and(|actual| actual.matches(secret))
+        {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    }
+    pub fn erase_tls_client_if_matching(
+        &self,
+        key: &TlsClientSecretKey,
+        proof: &TlsClientSecret,
+    ) -> Result<bool, IdentityDenied> {
+        let Some(actual) = self.load_tls_client(key)? else {
+            return Ok(false);
+        };
+        if !actual.matches(proof) {
+            return Err(IdentityDenied);
+        }
+        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
+        let descriptor = counted(&mut name)?;
+        if unsafe { LsaStorePrivateData(self.policy.0, &descriptor, ptr::null()) } != 0 {
+            return Err(IdentityDenied);
+        }
+        if self.load_tls_client(key)?.is_some() {
+            return Err(IdentityDenied);
+        }
+        Ok(true)
+    }
+
     pub fn load(&self, key: &OperatorSecretKey) -> Result<Option<OperatorSecret>, IdentityDenied> {
         let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
         let descriptor = counted(&mut name)?;
@@ -275,6 +410,20 @@ impl LocalOperatorVault {
 mod tests {
     use super::*;
     #[test]
+    fn locally_issued_client_key_has_distinct_lsa_namespace_and_a_valid_private_key() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let bundle = super::super::local_pki::LocalTlsBundle::issue(nonce).unwrap();
+        let key = TlsClientSecretKey::from_instance(nonce).unwrap();
+        assert_ne!(
+            key.as_str(),
+            OperatorSecretKey::from_instance(nonce).unwrap().as_str()
+        );
+        let private = TlsClientSecret::from_pem(bundle.host_key_pem()).unwrap();
+        assert!(private.matches(&TlsClientSecret::from_pem(bundle.host_key_pem()).unwrap()));
+        assert!(TlsClientSecret::from_pem("-----BEGIN PRIVATE KEY-----").is_err());
+        assert!(TlsClientSecretKey::from_instance("admin").is_err());
+    }
+    #[test]
     fn product_lsa_key_is_exactly_scoped_to_an_installation() {
         let key = OperatorSecretKey::from_instance("0123456789abcdef0123456789abcdef").unwrap();
         assert_eq!(
@@ -322,6 +471,66 @@ mod real_acceptance_tests {
             }
         }
     }
+    #[test]
+    #[ignore = "disposable real LSA client-key certificate custody; requires local admin"]
+    fn real_lsa_client_tls_key_is_independent_reusable_and_exactly_retired() {
+        let nonce = random_instance().unwrap();
+        let key = TlsClientSecretKey::from_instance(&nonce).unwrap();
+        let issued = super::super::local_pki::LocalTlsBundle::issue(&nonce).unwrap();
+        let other = super::super::local_pki::LocalTlsBundle::issue(&nonce).unwrap();
+        let mut value = TlsClientSecret::from_pem(issued.host_key_pem()).unwrap();
+        let mut wrong = TlsClientSecret::from_pem(other.host_key_pem()).unwrap();
+        struct Cleanup<'a> {
+            vault: &'a LocalOperatorVault,
+            key: TlsClientSecretKey,
+            proof: &'a TlsClientSecret,
+            armed: bool,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if self.armed
+                    && self
+                        .vault
+                        .erase_tls_client_if_matching(&self.key, self.proof)
+                        .is_err()
+                {
+                    eprintln!("E_TEST_LSA_TLS_CLIENT_KEY_CLEANUP_INCOMPLETE");
+                }
+            }
+        }
+        let vault = LocalOperatorVault::open_protected().unwrap();
+        assert!(vault.load_tls_client(&key).unwrap().is_none());
+        vault.store_tls_client_new(&key, &mut value).unwrap();
+        let mut cleanup = Cleanup {
+            vault: &vault,
+            key,
+            proof: &value,
+            armed: true,
+        };
+        assert!(vault
+            .load_tls_client(&cleanup.key)
+            .unwrap()
+            .unwrap()
+            .matches(&value));
+        assert!(vault
+            .store_tls_client_new(&cleanup.key, &mut wrong)
+            .is_err());
+        assert!(vault
+            .erase_tls_client_if_matching(&cleanup.key, &wrong)
+            .is_err());
+        assert!(vault
+            .load_tls_client(&cleanup.key)
+            .unwrap()
+            .unwrap()
+            .matches(&value));
+        assert!(vault
+            .erase_tls_client_if_matching(&cleanup.key, &value)
+            .unwrap());
+        assert!(vault.load_tls_client(&cleanup.key).unwrap().is_none());
+        cleanup.armed = false;
+        println!("WINDOWS_LOCAL_LSA_TLS_CLIENT_KEY_LIFECYCLE_PASS_NONRELEASE");
+    }
+
     #[test]
     #[ignore = "requires explicit disposable local-admin LSA acceptance"]
     fn real_windows_lsa_secret_roundtrip_collision_denial_and_removal() {

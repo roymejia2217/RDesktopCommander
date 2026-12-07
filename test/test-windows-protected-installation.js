@@ -36,9 +36,34 @@ test('native Windows account lifecycle must pass real SAM and interrupted-recove
   assert.match(nativePayloadWorkflow, /\$operatorForeignCode -ne 0/);
 });
 
-test('protected Windows uninstaller refuses unretired operator account ownership receipts', () => {
-  assert.match(installer, /CommissioningObjectAbsent\(ExpandConstant\('\{app\}\\interaction-operator-account\.pending'\)\)/);
-  assert.match(installer, /CommissioningObjectAbsent\(ExpandConstant\('\{app\}\\interaction-operator-account\.receipt'\)\)/);
+test('protected Windows uninstaller refuses the OS ProgramData private receipt namespace', () => {
+  assert.match(installer, /CommissioningObjectAbsent\(ExpandConstant\('\{commonappdata\}\\RDesktopCommander\\ComputerUse'\)\)/);
+  assert.doesNotMatch(installer, /\{app\}\\interaction-operator-account\./);
+  assert.match(installer, /E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
+});
+
+test('Windows native local PKI and private receipts require disposable real OS acceptance before artifact publication', () => {
+  for (const marker of [
+    'native_programdata_private_receipts_have_fixed_acl_and_no_directory_residue',
+    'real_local_issuer_enters_only_the_exact_protected_five_file_inbox_and_retires',
+    'real_lsa_client_tls_key_is_independent_reusable_and_exactly_retired',
+    'real_local_tls_issuance_and_retirement_are_receipt_bound',
+    'real_node_host_validates_native_local_tls_and_exact_retirement',
+    'WINDOWS_NATIVE_PROGRAMDATA_PRIVATE_ROOT_LIFECYCLE_PASS_NONRELEASE',
+    'WINDOWS_NATIVE_LOCAL_PKI_PROTECTED_INBOX_LIFECYCLE_PASS_NONRELEASE',
+    'WINDOWS_LOCAL_LSA_TLS_CLIENT_KEY_LIFECYCLE_PASS_NONRELEASE',
+    'WINDOWS_NATIVE_LOCAL_TLS_RECEIPT_ISSUE_RETIRE_PASS_NONRELEASE',
+    'WINDOWS_NATIVE_LOCAL_TLS_NODE_HOST_CRYPTO_AND_RETIRE_PASS_NONRELEASE',
+  ]) {
+    assert.ok(nativePayloadWorkflow.includes(marker), 'Missing Windows native local PKI acceptance: ' + marker);
+  }
+  for (const gate of [
+    'privateProgramDataCode', 'pkiStagingCode', 'clientLsaCode',
+    'pkiReceiptCode', 'nodeIssuerCode',
+  ]) {
+    assert.ok(nativePayloadWorkflow.includes('$' + gate + ' -ne 0'),
+      'Missing native local PKI fail-closed gate: ' + gate);
+  }
 });
 
 test('the protected candidate requires explicit admin installation to a distinct fixed machine root', () => {

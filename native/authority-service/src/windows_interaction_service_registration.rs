@@ -67,8 +67,13 @@ pub use quiescence::quiesce_owned_services;
 pub(crate) use quiescence::{quiescence_action, QuiescenceAction};
 #[path = "windows_interaction_credential_vault.rs"]
 mod credential_vault;
+#[path = "windows_interaction_local_pki.rs"]
+mod local_pki;
+pub use local_pki::{issue_installed_local_tls, retire_installed_local_tls};
 #[path = "windows_interaction_operator_account.rs"]
 mod operator_account;
+#[path = "windows_interaction_private_root.rs"]
+mod private_root;
 pub use operator_account::{provision_installed_operator, retire_installed_operator};
 #[path = "windows_interaction_decommission.rs"]
 mod decommission;

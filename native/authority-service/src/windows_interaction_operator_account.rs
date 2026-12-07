@@ -680,23 +680,46 @@ fn require_no_interaction_service() -> Result<(), IdentityDenied> {
     }
     Ok(())
 }
+/// Bind the per-installation local TLS issuer to an already activated,
+/// receipt-owned, unprivileged SAM operator. Never accept a caller-supplied SID.
+pub(super) fn verify_owned_operator_instance(
+    private: &Path,
+    instance: &str,
+) -> Result<Vec<u8>, IdentityDenied> {
+    let plan = OperatorAccountPlan::new(instance)?;
+    let record = read_record(private, ACCOUNT_RECEIPT_FINAL, &plan)?.ok_or(IdentityDenied)?;
+    if record.sid.is_none() || read_record(private, ACCOUNT_RECEIPT_PENDING, &plan)?.is_some() {
+        return Err(IdentityDenied);
+    }
+    let actual = observe_account(&plan)?.ok_or(IdentityDenied)?;
+    verify_observation(&plan, &record, &actual)?;
+    identity::validate_pre_activation_operator(&actual.sid)?;
+    if actual.flags & UF_ACCOUNTDISABLE != 0 || !is_standard_users_member(&plan)? {
+        return Err(IdentityDenied);
+    }
+    Ok(actual.sid)
+}
+
 /// Called by the installed native coordinator before binding the independent
 /// role SID to its existing policy; no manual account/password input.
 pub fn provision_installed_operator(instance: &str) -> Result<String, IdentityDenied> {
-    let root = fixed_root()?;
+    let _installed_image = fixed_root()?;
     require_no_interaction_service()?;
-    provision_at(&root, &OperatorAccountPlan::new(instance)?)
+    let private = private_root::MachinePrivateRoot::prepare()?;
+    provision_at(private.path(), &OperatorAccountPlan::new(instance)?)
 }
 /// The installer runs this after it has irrevocably revoked and removed
 /// receipt-owned services and cleared references to the operator SID.
 pub fn retire_installed_operator() -> Result<bool, IdentityDenied> {
-    let root = fixed_root()?;
+    let _installed_image = fixed_root()?;
     require_no_interaction_service()?;
-    let _root = enrollment::admin_pin(&root, true)?;
-    let Some(plan) = plan_from_owned_record(&root)? else {
+    let Some(private) = private_root::MachinePrivateRoot::existing()? else {
         return Ok(false);
     };
-    retire_at(&root, &plan)
+    let Some(plan) = plan_from_owned_record(private.path())? else {
+        return Ok(false);
+    };
+    retire_at(private.path(), &plan)
 }
 
 #[cfg(test)]

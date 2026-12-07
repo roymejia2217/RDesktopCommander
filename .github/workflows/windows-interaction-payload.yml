@@ -68,6 +68,22 @@ jobs:
           $vaultCode = $LASTEXITCODE
           $vaultResult | Write-Output
           if ($vaultCode -ne 0 -or $vaultResult -notcontains 'WINDOWS_LOCAL_LSA_SECRET_ROUNDTRIP_COLLISION_AND_REMOVAL_PASS_NONRELEASE') { throw 'Native Windows LSA secret ownership and removal acceptance failed' }
+          $privateProgramDataResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::private_root::tests::native_programdata_private_receipts_have_fixed_acl_and_no_directory_residue -- --ignored --exact --nocapture)
+          $privateProgramDataCode = $LASTEXITCODE
+          $privateProgramDataResult | Write-Output
+          if ($privateProgramDataCode -ne 0 -or $privateProgramDataResult -notcontains 'WINDOWS_NATIVE_PROGRAMDATA_PRIVATE_ROOT_LIFECYCLE_PASS_NONRELEASE') { throw 'Native OS ProgramData protected ownership lifecycle failed' }
+          $pkiStagingResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::local_pki::tests::real_local_issuer_enters_only_the_exact_protected_five_file_inbox_and_retires -- --ignored --exact --nocapture)
+          $pkiStagingCode = $LASTEXITCODE
+          $pkiStagingResult | Write-Output
+          if ($pkiStagingCode -ne 0 -or $pkiStagingResult -notcontains 'WINDOWS_NATIVE_LOCAL_PKI_PROTECTED_INBOX_LIFECYCLE_PASS_NONRELEASE') { throw 'Native local TLS issuer protected staging acceptance failed' }
+          $clientLsaResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::credential_vault::real_acceptance_tests::real_lsa_client_tls_key_is_independent_reusable_and_exactly_retired -- --ignored --exact --nocapture)
+          $clientLsaCode = $LASTEXITCODE
+          $clientLsaResult | Write-Output
+          if ($clientLsaCode -ne 0 -or $clientLsaResult -notcontains 'WINDOWS_LOCAL_LSA_TLS_CLIENT_KEY_LIFECYCLE_PASS_NONRELEASE') { throw 'Native local TLS client LSA custody acceptance failed' }
+          $pkiReceiptResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::local_pki::tests::real_local_tls_issuance_and_retirement_are_receipt_bound -- --ignored --exact --nocapture)
+          $pkiReceiptCode = $LASTEXITCODE
+          $pkiReceiptResult | Write-Output
+          if ($pkiReceiptCode -ne 0 -or $pkiReceiptResult -notcontains 'WINDOWS_NATIVE_LOCAL_TLS_RECEIPT_ISSUE_RETIRE_PASS_NONRELEASE') { throw 'Native local TLS issuer ownership receipt acceptance failed' }
           $operatorAccountResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_owned_operator_provision_reentry_and_clean_retirement -- --ignored --exact --nocapture)
           $operatorAccountCode = $LASTEXITCODE
           $operatorAccountResult | Write-Output
@@ -158,6 +174,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'TypeScript build failed' }
           node scripts/build-interaction-host.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Isolated host bundle build failed' }
+          $env:RDC_TEST_ENROLLMENT_NODE = (Get-Command node.exe -ErrorAction Stop).Source
+          $env:RDC_TEST_ENROLLMENT_BUNDLE = (Resolve-Path 'dist/interaction-host.bundle.mjs').Path
+          try {
+            $nodeIssuerResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::local_pki::tests::real_node_host_validates_native_local_tls_and_exact_retirement -- --ignored --exact --nocapture)
+            $nodeIssuerCode = $LASTEXITCODE
+            $nodeIssuerResult | Write-Output
+            if ($nodeIssuerCode -ne 0 -or $nodeIssuerResult -notcontains 'WINDOWS_NATIVE_LOCAL_TLS_NODE_HOST_CRYPTO_AND_RETIRE_PASS_NONRELEASE') { throw 'Native local TLS issuer rejected by real managed Node mTLS host or cleanup failed' }
+          } finally {
+            Remove-Item Env:RDC_TEST_ENROLLMENT_NODE,Env:RDC_TEST_ENROLLMENT_BUNDLE -ErrorAction SilentlyContinue
+          }
           $env:JDC_T011_OPENSSL_BIN = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
           if (-not (Test-Path -LiteralPath $env:JDC_T011_OPENSSL_BIN -PathType Leaf)) { throw 'OpenSSL executable unavailable' }
           $env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'

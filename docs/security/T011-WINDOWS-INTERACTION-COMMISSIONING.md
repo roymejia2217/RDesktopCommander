@@ -82,12 +82,45 @@ this exact preactivation state is temporarily admitted, not an enabled guest
 or an administrator account. The Windows native CI payload producer requires
 these real acceptance cases as build gates.
 
-**Still not a shipping lifecycle:** the current Inno protected candidate
-blocks uninstallation with either account ownership witness, rather than
-silently abandoning an LSA secret or a SAM account. The installer has not
-yet invoked this native coordinator for automated activation/uninstall;
-per-device PKI issuance, migration, active native service lifecycle,
-UI setup and end-to-end installer acceptance remain release prerequisites.
+### OS machine-private receipts and locally issued TLS
+
+The native lifecycle stores account and TLS ownership receipts under the
+Windows-known ProgramData directory
+`RDesktopCommander\ComputerUse`, protected exclusively for SYSTEM and
+Administrators. `SHGetKnownFolderPath(FOLDERID_ProgramData)` supplies its
+real OS path; the application binaries remain in Program Files with ordinary
+executable-read permissions. The coordinator refuses pre-existing directories
+with altered ACLs or reparse-point custody, and retires only exact empty owned
+directories. The protected candidate uninstaller now refuses retirement if
+that machine-private namespace still exists.
+
+The native local issuer uses the maintained Rust `rcgen` crate with ECDSA
+P-256 keys to create a new per-installation constrained CA, loopback server
+certificate and independently issued client certificate. TLS Extended Key
+Usage distinguishes server and client roles; the server certificate identifies
+localhost/127.0.0.1. The CA signing key is never persisted. The server key
+and public issuer/client certificates are admitted via the existing five-file
+administrator-only enrollment inbox and atomic Node host verifier; the client
+private key lives solely in a separate Windows LSA local secret namespace.
+Certificate and private-key fingerprints are recorded in canonical protected
+pending/committed receipts. The issuance and cleanup transactions reject
+collisions, altered certificates, unverified accounts, foreign files, extra
+issuer secrets and inconsistent LSA content.
+
+Actual Windows acceptance has passed disposable ProgramData custody, generated
+certificate chain and EKU verification, protected five-file staging, LSA
+client-key collision/removal, exact ownership receipt issuance/removal and the
+full Rust-issued certificate -> real managed Node host cryptographic validator
+-> installed certificate -> native retirement path. Windows native artifact CI
+requires these independent results as build gates.
+
+**Still not a shipping lifecycle:** the local Rust native APIs and verified
+primitives are not yet invoked automatically from the **single** Inno Setup
+product installer and user-facing activation UI; the current unpublished
+protected candidate blocks uninstallation with pending machine-private
+ownership instead of leaving credentials active. Migration, actual activated
+SCM service retirement and end-to-end GUI install/activate/uninstall acceptance
+remain release prerequisites. Do not declare the candidate production-ready.
 
 ## Independent local identity preparation and retirement
 
