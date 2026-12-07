@@ -155,6 +155,85 @@ pub(super) fn open_pinned(path: &Path, directory: bool) -> Result<File, Identity
     Ok(file)
 }
 
+// A separate OS-mediated confirmation in the selected worker's WTS session
+// prevents a distinct operator-SID process from silently granting desktop
+// control by writing a valid frame. This does not replace issued-process
+// origin authentication; both controls are required for release.
+fn worker_wts_consent_verdict(
+    delivered: bool,
+    response: i32,
+    revoked: bool,
+) -> Result<(), IdentityDenied> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IDYES;
+    if !delivered || response != IDYES || revoked {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+
+fn worker_wts_message(request: &OperatorRequest) -> String {
+    format!(
+        concat!(
+            "A separate operator requests access to your Windows session.\n\n",
+            "Session: {}\nProcess ID: {}\nWindow: {}\n",
+            "Process creation FILETIME: {}\nMaximum duration: {} seconds\n",
+            "Request channel: {}\n\n",
+            "Select YES only if you recognize this exact request.\n",
+            "Select NO to deny; no response also denies."
+        ),
+        request.session,
+        request.pid,
+        request.window,
+        request.created,
+        request.seconds,
+        request.channel
+    )
+}
+
+fn request_worker_wts_consent(
+    request: &OperatorRequest,
+    cancellation: &SessionRevocation,
+) -> Result<(), IdentityDenied> {
+    use windows_sys::Win32::{
+        System::RemoteDesktop::{WTSSendMessageW, WTS_CURRENT_SERVER_HANDLE},
+        UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO},
+    };
+    if request.session == 0 || request.session == u32::MAX || cancellation.is_revoked() {
+        return Err(IdentityDenied);
+    }
+    // Only the fixed protected SCM launcher may call the OS message broker.
+    crate::windows_token::require_interaction_launcher_identity().map_err(|_| IdentityDenied)?;
+    let mut title: Vec<u16> = "RDesktopCommander - confirm desktop access"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let message = worker_wts_message(request);
+    let mut body: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    if body.len() > 1024 {
+        return Err(IdentityDenied);
+    }
+    let title_bytes = u32::try_from((title.len() - 1) * 2).map_err(|_| IdentityDenied)?;
+    let body_bytes = u32::try_from((body.len() - 1) * 2).map_err(|_| IdentityDenied)?;
+    let mut response = 0i32;
+    // A bounded synchronous OS dialog, never a service-created privileged
+    // desktop window. A negative or timed-out response is terminal.
+    let delivered = unsafe {
+        WTSSendMessageW(
+            WTS_CURRENT_SERVER_HANDLE,
+            request.session,
+            title.as_mut_ptr(),
+            title_bytes,
+            body.as_mut_ptr(),
+            body_bytes,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            request.seconds.min(25),
+            &mut response,
+            1,
+        )
+    } != 0;
+    worker_wts_consent_verdict(delivered, response, cancellation.is_revoked())
+}
+
 fn receive_authenticated_request(
     pipe: &InteractionPipe,
     cancellation: &SessionRevocation,
@@ -419,6 +498,7 @@ pub(super) fn prove_operator_identity(
     {
         return Err(IdentityDenied);
     }
+    pipe.write(b"P", end)?;
     confirm_operator_receipt(&pipe, cancellation, end, operator, worker, || Ok(()))
 }
 
@@ -730,6 +810,26 @@ impl OperatorPolicy {
         if cancellation.is_revoked() {
             return Err(IdentityDenied);
         }
+        // The operator SID alone is not user consent. Require the independent
+        // worker-session owner to affirm via the Windows WTS OS message broker
+        // before the first provisional receipt or service-side grant.
+        // P is only a progress marker: it is NOT service approval or a
+        // grant. The client must receive A separately after WTS consent.
+        pipe.write(
+            b"P",
+            crate::windows_bounded_pipe_io::deadline(Duration::from_secs(5))?,
+        )?;
+        request_worker_wts_consent(&request, cancellation)?;
+        token
+            .verify_worker(selected.as_handle(), &lease)
+            .map_err(|_| IdentityDenied)?;
+        if cancellation.is_revoked() {
+            return Err(IdentityDenied);
+        }
+        // The confirmation consumed time from the initial 30-second admission
+        // deadline; give the retained receipt its own bound without renewing
+        // the original session lease or replaying the selection.
+        let deadline = crate::windows_bounded_pipe_io::deadline(Duration::from_secs(30))?;
         Ok(OperatorSelection {
             lease,
             selected,
@@ -791,6 +891,14 @@ fn operator_ready_deadline(seconds: u32) -> Result<std::time::Instant, IdentityD
     std::time::Instant::now()
         .checked_add(Duration::from_secs(u64::from(seconds.min(120))))
         .ok_or(IdentityDenied)
+}
+
+// The issuer may spend up to 30 seconds awaiting initial selection, then
+// up to 30 seconds obtaining the independent worker-session OS response.
+// The operator client's one-shot A/B receipt budget must cover both phases.
+// This is NOT a session lease extension or a retry allowance.
+fn operator_submission_deadline() -> Result<std::time::Instant, IdentityDenied> {
+    crate::windows_bounded_pipe_io::deadline(Duration::from_secs(30))
 }
 
 pub(super) fn request_operator_window_checked(
@@ -888,7 +996,7 @@ pub(super) fn request_operator_window_checked(
     };
     stage(6);
     attest()?;
-    let end = io::deadline(Duration::from_secs(30))?;
+    let end = operator_submission_deadline()?;
     let write = |bytes: &[u8], end| -> Result<(), IdentityDenied> {
         attest()?;
         let event = io::event()?;
@@ -914,13 +1022,27 @@ pub(super) fn request_operator_window_checked(
     stage(8);
     let mut ack = [0u8; 1];
     io::read_checked(pipe.as_handle(), &mut ack, end, &mut |_| {}, &attest)?;
+    if ack != *b"P" {
+        // No OS consent prompt has been authenticated. This is not a grant.
+        return Err(IdentityDenied);
+    }
+    // The worker's independent Windows confirmation has its own bounded
+    // pending-ACK phase. Never extend the original WTS worker session lease.
+    let consent_end = operator_submission_deadline()?;
+    io::read_checked(
+        pipe.as_handle(),
+        &mut ack,
+        consent_end,
+        &mut |_| {},
+        &attest,
+    )?;
     if ack != *b"A" {
         return Err(IdentityDenied);
     }
     // Receipt submission, not worker/action readiness. An interrupted
     // submission is terminal; the caller must never automatically replay.
     stage(9);
-    write(b"B", end)?;
+    write(b"B", consent_end)?;
     if !await_ready {
         return Ok(());
     }
@@ -1345,6 +1467,73 @@ mod tests {
         );
         assert!(verdict.is_err(),
             "SECURITY GAP: an independently spawned process with the operator SID gained selection authority");
+    }
+
+    #[test]
+    fn operator_submission_budget_covers_worker_os_consent_without_renewing_lease() {
+        let before = std::time::Instant::now();
+        let deadline = operator_submission_deadline().unwrap();
+        let after = std::time::Instant::now();
+        let budget = Duration::from_secs(30);
+        assert!(deadline >= before + budget && deadline <= after + budget);
+    }
+
+    #[test]
+    fn worker_wts_message_identifies_exact_session_target_and_denial() {
+        let request = OperatorRequest {
+            session: 3,
+            pid: 42,
+            window: 123,
+            created: 456,
+            seconds: 60,
+            channel: "0123456789abcdef".repeat(2),
+        };
+        let body = worker_wts_message(&request);
+        assert!(body.contains("\nProcess ID: 42\nWindow: 123\n"));
+        assert!(body.contains("Session: 3"));
+        assert!(body.contains("Process creation FILETIME: 456"));
+        assert!(body.contains("Maximum duration: 60 seconds"));
+        assert!(body.contains("Request channel: 0123456789abcdef0123456789abcdef"));
+        assert!(body.contains("Select NO to deny"));
+        assert!(!body.contains("\\n"));
+    }
+
+    #[test]
+    fn invalid_or_revoked_worker_session_never_reaches_os_prompt() {
+        let mut request = OperatorRequest {
+            session: 0,
+            pid: 42,
+            window: 123,
+            created: 456,
+            seconds: 60,
+            channel: "0123456789abcdef".repeat(2),
+        };
+        let revoke = SessionRevocation::new(0).unwrap();
+        assert!(request_worker_wts_consent(&request, &revoke).is_err());
+        request.session = u32::MAX;
+        assert!(request_worker_wts_consent(&request, &revoke).is_err());
+        request.session = 1;
+        revoke.revoke();
+        assert!(request_worker_wts_consent(&request, &revoke).is_err());
+    }
+
+    #[test]
+    fn worker_wts_consent_requires_sync_explicit_yes_and_no_revocation() {
+        for (response, accepted) in [
+            (6, true),
+            (7, false),
+            (2, false),
+            (32000, false),
+            (32001, false),
+            (0, false),
+        ] {
+            assert_eq!(
+                worker_wts_consent_verdict(true, response, false).is_ok(),
+                accepted
+            );
+        }
+        assert!(worker_wts_consent_verdict(false, 6, false).is_err());
+        assert!(worker_wts_consent_verdict(true, 6, true).is_err());
     }
 
     #[test]
