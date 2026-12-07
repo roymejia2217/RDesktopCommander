@@ -7,6 +7,12 @@ const workflows = new URL('../.github/workflows/', import.meta.url);
 const pinnedAction = 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38';
 const version = '24.23.0';
 
+test('pre-push native portable gate includes CommonJS distribution checks', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(pkg.scripts['test:unit'].includes('"test/test*.cjs"'),
+    'mandatory unit hook must include the native portable gate .cjs tests');
+});
+
 test('all Node 24 workflow producers use one exact current LTS patch', () => {
   let checked = 0;
   for (const file of readdirSync(workflows).filter(name => /\.ya?ml$/.test(name))) {
