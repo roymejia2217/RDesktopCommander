@@ -91,6 +91,13 @@ impl InteractionPipe {
         Self::create_named(r"\\.\pipe\RDesktopCommander.Operator.v1", operator_sid)
     }
 
+    pub(super) fn create_operator_proposal(operator_sid: &[u8]) -> Result<Self, IdentityDenied> {
+        Self::create_named(
+            r"\\.\pipe\RDesktopCommander.OperatorProposal.v1",
+            operator_sid,
+        )
+    }
+
     pub(super) fn create_host(host_sid: &[u8]) -> Result<Self, IdentityDenied> {
         Self::create_named(r"\\.\pipe\RDesktopCommander.InteractionHost.v1", host_sid)
     }

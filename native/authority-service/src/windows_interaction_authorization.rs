@@ -60,7 +60,8 @@ fn require_operator(operator: &[u8], worker: &[u8], peer: &[u8]) -> Result<(), I
     Ok(())
 }
 
-struct OperatorRequest {
+#[derive(PartialEq, Eq)]
+pub(crate) struct OperatorRequest {
     session: u32,
     pid: u32,
     window: u64,
@@ -69,6 +70,20 @@ struct OperatorRequest {
     channel: String,
 }
 impl OperatorRequest {
+    pub(crate) fn issued_arguments(&self) -> String {
+        format!(
+            "--issued-approval {} {} {} {} {} {}",
+            self.session, self.pid, self.window, self.created, self.seconds, self.channel
+        )
+    }
+
+    fn require_exact_proposal(&self, issued: &Self) -> Result<(), IdentityDenied> {
+        if self != issued {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    }
+
     fn decode(bytes: &[u8]) -> Result<Self, IdentityDenied> {
         let bytes: &[u8; REQUEST_BYTES] = bytes.try_into().map_err(|_| IdentityDenied)?;
         if &bytes[..4] != b"RDO1" {
@@ -493,8 +508,10 @@ fn confirm_operator_ready(
         return Err(IdentityDenied);
     }
     check()?;
-    pipe.write(b"D", deadline)?;
-    check()
+    // The issued client may exit immediately after observing D. The
+    // production caller must require its clean terminal witness and recheck
+    // the worker/host before exposing any usable relay.
+    pipe.write(b"D", deadline)
 }
 
 // Nonshipping account admission proof: exercise the exact protected pipe
@@ -763,41 +780,66 @@ impl OperatorPolicy {
     pub(super) fn listen(
         &self,
         cancellation: SessionRevocation,
-    ) -> Result<InteractionPipe, IdentityDenied> {
+    ) -> Result<(InteractionPipe, InteractionPipe), IdentityDenied> {
         let host = crate::windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
         configure_launcher_process_observation(
             Some(&self.operator),
             Some(&host),
             Some(&self.worker),
         )?;
-        let mut pipe = InteractionPipe::create_operator(&self.operator)?;
-        pipe.bind_revocation(cancellation);
-        Ok(pipe)
+        let mut proposal = InteractionPipe::create_operator_proposal(&self.operator)?;
+        let mut issued = InteractionPipe::create_operator(&self.operator)?;
+        proposal.bind_revocation(cancellation.clone());
+        issued.bind_revocation(cancellation);
+        Ok((proposal, issued))
     }
 
     pub(super) fn receive(
         &self,
+        proposal: InteractionPipe,
         pipe: InteractionPipe,
         cancellation: &SessionRevocation,
-        issued_origin: Option<&crate::windows_issued_client::IssuedClient>,
     ) -> Result<OperatorSelection, IdentityDenied> {
-        // Only a service-created IssuedClient owns both protected primary
-        // process and thread handles. An arbitrary caller-provided PID or an
-        // OpenProcess handle is never accepted as an issuance capability.
-        let issued = issued_origin
-            .ok_or(IdentityDenied)?
-            .process_handle()
-            .try_clone_to_owned()
-            .map_err(|_| IdentityDenied)?;
-        let deadline = crate::windows_bounded_pipe_io::deadline(Duration::from_secs(30))?;
+        use crate::{
+            windows_bounded_pipe_io as io, windows_issued_client::IssuedOperator,
+            windows_token::OperatorProposalToken,
+        };
+        // Revalidate the actual SAM roles before issuing anything. An
+        // account-only request can propose a selection, never grant it.
+        crate::windows_interaction_service_registration::check_provisioned_identities(
+            &crate::windows_interaction_pipe::sid_string(&self.operator)?,
+            &crate::windows_interaction_pipe::sid_string(&self.worker)?,
+        )?;
+        let proposed = receive_authenticated_request(
+            &proposal,
+            cancellation,
+            io::deadline(Duration::from_secs(30))?,
+            &self.operator,
+            &self.worker,
+        )?;
+        let operator_token = OperatorProposalToken::acquire_after_read(
+            proposal.handle(),
+            &self.operator,
+            &self.worker,
+        )?;
+        if cancellation.is_revoked() {
+            return Err(IdentityDenied);
+        }
+        // P is only a proposal progress marker. No capability or secret is
+        // sent to this pipe; all granting receipts use the issued-child pipe.
+        proposal.write(b"P", io::deadline(Duration::from_secs(5))?)?;
+        let issued = IssuedOperator::launch(operator_token, &proposed)?;
         let request = receive_issued_operator_request(
             &pipe,
             cancellation,
-            deadline,
+            io::deadline(Duration::from_secs(30))?,
             &self.operator,
             &self.worker,
-            Some(issued.as_handle()),
+            Some(issued.process_handle()),
         )?;
+        proposed.require_exact_proposal(&request)?;
+        issued.check_live()?;
+        proposal.write(b"I", io::deadline(Duration::from_secs(5))?)?;
         let lease = SessionLease::admit(
             request.session,
             Duration::from_secs(u64::from(request.seconds)),
@@ -858,9 +900,13 @@ impl OperatorPolicy {
         token
             .verify_worker(selected.as_handle(), &lease)
             .map_err(|_| IdentityDenied)?;
+        issued.check_live()?;
         if cancellation.is_revoked() {
             return Err(IdentityDenied);
         }
+        // W is only a progress witness on the proposal pipe, not the A/B
+        // authorization exchange. The protected child alone receives A.
+        proposal.write(b"W", io::deadline(Duration::from_secs(5))?)?;
         // The confirmation consumed time from the initial 30-second admission
         // deadline; give the retained receipt its own bound without renewing
         // the original session lease or replaying the selection.
@@ -869,6 +915,7 @@ impl OperatorPolicy {
             lease,
             selected,
             issued,
+            proposal,
             window: request.window,
             channel: request.channel,
             pipe,
@@ -915,7 +962,15 @@ impl OperatorWindowSelection {
 /// and observed worker/host readiness, not a guarantee of future liveness.
 /// No service registration, elevation, reconnect or action retry.
 pub fn request_operator_window(selection: &OperatorWindowSelection) -> Result<(), IdentityDenied> {
-    request_operator_window_checked(selection, true, |_| {})
+    request_window_checked(selection, true, true, |_| {})
+}
+
+/// Fixed service-issued child entrypoint. Invoking this from an ordinary
+/// process cannot grant authority: the server requires its creation handle.
+pub fn request_issued_operator_window(
+    selection: &OperatorWindowSelection,
+) -> Result<(), IdentityDenied> {
+    request_window_checked(selection, false, true, |_| {})
 }
 
 fn operator_ready_deadline(seconds: u32) -> Result<std::time::Instant, IdentityDenied> {
@@ -937,8 +992,26 @@ fn operator_submission_deadline() -> Result<std::time::Instant, IdentityDenied> 
     crate::windows_bounded_pipe_io::deadline(Duration::from_secs(30))
 }
 
+#[cfg(feature = "scm-interaction-proof")]
 pub(super) fn request_operator_window_checked(
     selection: &OperatorWindowSelection,
+    await_ready: bool,
+    stage: impl FnMut(u8),
+) -> Result<(), IdentityDenied> {
+    request_window_checked(selection, false, await_ready, stage)
+}
+
+#[cfg(feature = "scm-interaction-proof")]
+pub(super) fn request_operator_proposal_checked(
+    selection: &OperatorWindowSelection,
+    stage: impl FnMut(u8),
+) -> Result<(), IdentityDenied> {
+    request_window_checked(selection, true, true, stage)
+}
+
+fn request_window_checked(
+    selection: &OperatorWindowSelection,
+    proposal: bool,
     await_ready: bool,
     mut stage: impl FnMut(u8),
 ) -> Result<(), IdentityDenied> {
@@ -996,10 +1069,12 @@ pub(super) fn request_operator_window_checked(
     crate::windows_token::require_interaction_launcher_process_identity(process.as_handle())
         .map_err(|_| IdentityDenied)?;
     stage(5);
-    let name: Vec<u16> = r"\\.\pipe\RDesktopCommander.Operator.v1"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let pipe_name = if proposal {
+        r"\\.\pipe\RDesktopCommander.OperatorProposal.v1"
+    } else {
+        r"\\.\pipe\RDesktopCommander.Operator.v1"
+    };
+    let name: Vec<u16> = pipe_name.encode_utf16().chain(Some(0)).collect();
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
@@ -1062,6 +1137,33 @@ pub(super) fn request_operator_window_checked(
         // No OS consent prompt has been authenticated. This is not a grant.
         return Err(IdentityDenied);
     }
+    if proposal {
+        // This channel never participates in A/B or R/C authorization. It
+        // observes progress only; a separate service-issued child attests.
+        for expected in [b'I', b'W'] {
+            io::read_checked(
+                pipe.as_handle(),
+                &mut ack,
+                operator_submission_deadline()?,
+                &mut |_| {},
+                &attest,
+            )?;
+            if ack[0] != expected {
+                return Err(IdentityDenied);
+            }
+        }
+        io::read_checked(
+            pipe.as_handle(),
+            &mut ack,
+            operator_ready_deadline(selection.duration_seconds)?,
+            &mut |_| {},
+            &attest,
+        )?;
+        if ack != *b"D" {
+            return Err(IdentityDenied);
+        }
+        return attest();
+    }
     // The worker's independent Windows confirmation has its own bounded
     // pending-ACK phase. Never extend the original WTS worker session lease.
     let consent_end = operator_submission_deadline()?;
@@ -1102,7 +1204,8 @@ pub(super) fn request_operator_window_checked(
 pub(super) struct OperatorSelection {
     lease: SessionLease,
     selected: OwnedHandle,
-    issued: OwnedHandle,
+    issued: crate::windows_issued_client::IssuedOperator,
+    proposal: InteractionPipe,
     window: u64,
     channel: String,
     pipe: InteractionPipe,
@@ -1125,9 +1228,10 @@ impl OperatorSelection {
             &self.worker,
             || {
                 self.lease.check_worker(self.selected.as_handle())?;
+                self.issued.check_live()?;
                 crate::windows_pipe_peer::verify_live_issued_peer_after_read(
                     self.pipe.handle(),
-                    self.issued.as_handle(),
+                    self.issued.process_handle(),
                 )
             },
         )?;
@@ -1139,6 +1243,7 @@ impl OperatorSelection {
             ready: OperatorReady {
                 pipe: self.pipe,
                 issued: self.issued,
+                proposal: self.proposal,
                 operator: self.operator,
                 worker: self.worker,
             },
@@ -1148,7 +1253,8 @@ impl OperatorSelection {
 
 pub(super) struct OperatorReady {
     pipe: InteractionPipe,
-    issued: OwnedHandle,
+    issued: crate::windows_issued_client::IssuedOperator,
+    proposal: InteractionPipe,
     operator: Vec<u8>,
     worker: Vec<u8>,
 }
@@ -1167,13 +1273,31 @@ impl OperatorReady {
             &self.operator,
             &self.worker,
             || {
+                self.issued.check_live()?;
                 crate::windows_pipe_peer::verify_live_issued_peer_after_read(
                     self.pipe.handle(),
-                    self.issued.as_handle(),
+                    self.issued.process_handle(),
                 )?;
                 live()
             },
-        )
+        )?;
+        self.issued.finish(
+            ceiling
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or(IdentityDenied)?,
+        )?;
+        if revocation.is_revoked() {
+            return Err(IdentityDenied);
+        }
+        live()?;
+        self.proposal.write(
+            b"D",
+            crate::windows_bounded_pipe_io::deadline(Duration::from_secs(5))?.min(ceiling),
+        )?;
+        if revocation.is_revoked() {
+            return Err(IdentityDenied);
+        }
+        live()
     }
 }
 
@@ -1188,6 +1312,32 @@ pub(super) struct GrantedSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issued_operator_command_is_bound_to_exact_canonical_proposal() {
+        let selection = OperatorWindowSelection {
+            session_id: 1,
+            process_id: 42,
+            window: 123,
+            process_creation_time: 456,
+            duration_seconds: 60,
+            channel: [0xa5; 16],
+        };
+        let original = OperatorRequest::decode(&selection.encode().unwrap()).unwrap();
+        assert_eq!(
+            original.issued_arguments(),
+            format!("--issued-approval 1 42 123 456 60 {}", "a5".repeat(16))
+        );
+        let same = OperatorRequest::decode(&selection.encode().unwrap()).unwrap();
+        assert!(original.require_exact_proposal(&same).is_ok());
+        for index in [7, 11, 19, 27, 31, 47] {
+            let mut modified = selection.encode().unwrap();
+            modified[index] ^= 1;
+            if let Ok(other) = OperatorRequest::decode(&modified) {
+                assert!(original.require_exact_proposal(&other).is_err());
+            }
+        }
+    }
 
     fn sid(rid: u32) -> Vec<u8> {
         parse_account_sid(&format!("S-1-5-21-11-22-33-{rid}")).unwrap()

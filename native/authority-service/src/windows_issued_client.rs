@@ -259,6 +259,74 @@ impl IssuedInteractionPeer {
     }
 }
 
+/// Single-use operator process issued by the protected launcher after a
+/// proposal. The proposal is not an authority grant. Only the fixed image
+/// may execute, with kernel-owned process/thread handles and a kill-on-close
+/// job. No console, inherited handles, arbitrary binary or environment.
+pub(crate) struct IssuedOperator {
+    job: crate::windows_sdk_job::SdkJob,
+    child: IssuedClient,
+    token: crate::windows_token::OperatorProposalToken,
+    _directory: File,
+    _image: File,
+}
+impl IssuedOperator {
+    pub(crate) fn launch(
+        token: crate::windows_token::OperatorProposalToken,
+        proposal: &crate::windows_interaction_authorization::OperatorRequest,
+    ) -> Result<Self, IdentityDenied> {
+        crate::windows_token::require_interaction_launcher_identity()
+            .map_err(|_| IdentityDenied)?;
+        let launcher = std::env::current_exe().map_err(|_| IdentityDenied)?;
+        let directory = launcher
+            .parent()
+            .ok_or(IdentityDenied)?
+            .join("interaction-operator");
+        let image = directory.join("RDesktopCommander.InteractionOperator.exe");
+        let directory_pin =
+            CrossSessionInteractionWorker::open_payload(&directory, true, token.user_sid())?;
+        let image_pin =
+            CrossSessionInteractionWorker::open_payload(&image, false, token.user_sid())?;
+        let job = crate::windows_sdk_job::SdkJob::new_local()?;
+        let mut child = CrossSessionInteractionWorker::create_suspended_for_token(
+            token.borrow_handle(),
+            &image,
+            &proposal.issued_arguments(),
+            &job,
+            true,
+        )?;
+        token.verify_child(child.process_handle())?;
+        job.verify_member(child.process_handle())?;
+        child.primary_thread_identity()?;
+        child.resume()?;
+        let issued = Self {
+            job,
+            child,
+            token,
+            _directory: directory_pin,
+            _image: image_pin,
+        };
+        issued.check_live()?;
+        Ok(issued)
+    }
+
+    pub(crate) fn process_handle(&self) -> BorrowedHandle<'_> {
+        self.child.process_handle()
+    }
+    pub(crate) fn check_live(&self) -> Result<(), IdentityDenied> {
+        self.token.verify_child(self.child.process_handle())?;
+        self.job.verify_member(self.child.process_handle())
+    }
+    pub(crate) fn finish(self, remaining: Duration) -> Result<(), IdentityDenied> {
+        self.child
+            .wait_for_exit(remaining.min(Duration::from_secs(5)))?;
+        if self.child.exit_code()? != 0 {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    }
+}
+
 /// A fixed interactive worker launch is separate from the storage authority.
 /// The caller MUST be the independently authenticated protected launcher,
 /// with an installed admin-owned payload and a precreated, protected IPC
@@ -516,6 +584,25 @@ impl CrossSessionInteractionWorker {
         channel_id: &str,
         job: &crate::windows_sdk_job::SdkJob,
     ) -> Result<IssuedClient, IdentityDenied> {
+        Self::create_suspended_for_token(
+            token.borrow_handle(),
+            image,
+            &format!("--issued-worker {channel_id}"),
+            job,
+            false,
+        )
+    }
+
+    // Shared creation primitive for the two fixed installed images only.
+    // Callers independently validate the primary token, exact image ACL and
+    // canonical arguments before this private function is reached.
+    fn create_suspended_for_token(
+        token: BorrowedHandle<'_>,
+        image: &Path,
+        arguments: &str,
+        job: &crate::windows_sdk_job::SdkJob,
+        headless: bool,
+    ) -> Result<IssuedClient, IdentityDenied> {
         use windows_sys::Win32::{
             Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER},
             System::{
@@ -530,15 +617,14 @@ impl CrossSessionInteractionWorker {
         };
         let app = wide(image.as_os_str())?;
         let mut command = wide(OsStr::new(&format!(
-            "\"{}\" --issued-worker {channel_id}",
+            "\"{}\" {arguments}",
             image.to_str().ok_or(IdentityDenied)?
         )))?;
         let work = wide(image.parent().ok_or(IdentityDenied)?.as_os_str())?;
         let mut desktop = wide(OsStr::new(r"winsta0\default"))?;
         let system = std::env::var("SystemRoot").map_err(|_| IdentityDenied)?;
         let mut env = environment_block(&[("SystemRoot", &system)])?;
-        let descriptors =
-            OwnerRightsCreationDescriptors::from_primary_token(token.borrow_handle())?;
+        let descriptors = OwnerRightsCreationDescriptors::from_primary_token(token)?;
         let attributes = descriptors.borrow_attributes();
         let handles = [job.as_handle().as_raw_handle()];
         let policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
@@ -593,13 +679,16 @@ impl CrossSessionInteractionWorker {
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         if unsafe {
             CreateProcessAsUserW(
-                token.borrow_handle().as_raw_handle(),
+                token.as_raw_handle(),
                 app.as_ptr(),
                 command.as_mut_ptr(),
                 attributes.process(),
                 attributes.primary_thread(),
                 0,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                CREATE_SUSPENDED
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT
+                    | if headless { CREATE_NO_WINDOW } else { 0 },
                 env.as_mut_ptr().cast(),
                 work.as_ptr(),
                 &startup.StartupInfo,

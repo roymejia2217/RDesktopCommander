@@ -184,7 +184,7 @@ pub fn run_operator_identity_client(args: &[OsString]) -> Result<(), u8> {
 /// The production launcher and the production client still perform admission.
 pub fn run_composed_operator_client() -> Result<(), u8> {
     use crate::windows_interaction_authorization::{
-        request_operator_window_checked, OperatorWindowSelection,
+        request_operator_proposal_checked, OperatorWindowSelection,
     };
     use std::io::Read;
     #[derive(serde::Deserialize)]
@@ -227,7 +227,7 @@ pub fn run_composed_operator_client() -> Result<(), u8> {
             u8::from_str_radix(&input.channel[index * 2..index * 2 + 2], 16).map_err(|_| 68u8)?;
     }
     let mut stage = 0;
-    request_operator_window_checked(
+    request_operator_proposal_checked(
         &OperatorWindowSelection {
             session_id: input.session,
             process_id: input.pid,
@@ -236,7 +236,6 @@ pub fn run_composed_operator_client() -> Result<(), u8> {
             duration_seconds: 120,
             channel,
         },
-        true,
         |value| stage = value,
     )
     .map_err(|_| 100 + stage)

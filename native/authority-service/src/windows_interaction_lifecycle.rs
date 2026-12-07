@@ -2,7 +2,7 @@
 //! The installed operator policy gates protected session admission. The
 //! independently issued host transport and installer remain separate boundaries.
 pub use crate::windows_interaction_authorization::{
-    request_operator_window, OperatorWindowSelection,
+    request_issued_operator_window, request_operator_window, OperatorWindowSelection,
 };
 use crate::{
     windows_interaction_session::{SessionLease, SessionRevocation},
@@ -261,17 +261,17 @@ fn run_operator_authorized_session() -> Result<(), IdentityDenied> {
             .map_err(|_| LifecycleFailure::Status)?;
         let policy =
             OperatorPolicy::load_installed().map_err(|_| LifecycleFailure::OperatorPolicy)?;
-        let pipe = policy
+        let (proposal, pipe) = policy
             .listen(controls.pending.clone())
             .map_err(|_| LifecycleFailure::OperatorAdmission)?;
         handler
             .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
             .map_err(|_| LifecycleFailure::Status)?;
-        // No trusted operator process issuer is wired into the installed
-        // launcher yet. Reject before granting on a matching same-user SID.
-        // Never fall back to the non-release account-only fixture.
+        // The account-only proposal cannot grant access. The launcher
+        // independently issues the fixed child, binds the exact request and
+        // requires worker-session consent before any granting receipt.
         let selection = policy
-            .receive(pipe, &controls.pending, None)
+            .receive(proposal, pipe, &controls.pending)
             .map_err(|_| LifecycleFailure::OperatorAdmission)?;
         controls
             .bind(selection.revocation())

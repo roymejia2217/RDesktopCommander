@@ -1304,8 +1304,201 @@ impl InteractiveWorkerToken {
     }
 }
 
+/// The connector can submit a proposal only. Its kernel logon witness
+/// must match an OS-issued primary token before the service can launch a
+/// separate, protected operator child. It never grants desktop authority.
+fn operator_proposal_matches(
+    stamp: &InteractiveTokenStamp,
+    peer: &crate::windows_pipe_peer::ClientLogon,
+    operator: &[u8],
+    worker: &[u8],
+) -> bool {
+    operator != worker
+        && stamp.user == operator
+        && peer.user == operator
+        && stamp.session != 0
+        && stamp.session != u32::MAX
+        && stamp.session == peer.session
+        && stamp.authentication != (0, 0)
+        && stamp.authentication == peer.authentication
+}
+
+pub(crate) struct OperatorProposalToken {
+    token: Handle,
+    stamp: InteractiveTokenStamp,
+}
+impl OperatorProposalToken {
+    /// The pipe connector PID is obtained from Windows, never from the request.
+    /// Use the connector only as a source of a primary token, not as an issued
+    /// process. No impersonation token is promoted or session ID changed.
+    pub(crate) fn acquire_after_read(
+        pipe: std::os::windows::io::BorrowedHandle<'_>,
+        operator: &[u8],
+        worker: &[u8],
+    ) -> Result<Self, crate::IdentityDenied> {
+        use crate::{windows_pipe_peer as peer, IdentityDenied};
+        use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Security::{
+                DuplicateTokenEx, SecurityIdentification, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+            },
+            System::{
+                Pipes::GetNamedPipeClientProcessId,
+                Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
+            },
+        };
+        require_interaction_launcher_identity().map_err(|_| IdentityDenied)?;
+        let observed = peer::observe_client_logon_after_read(pipe)?;
+        if operator == worker
+            || observed.user != operator
+            || observed.session == 0
+            || observed.session == u32::MAX
+        {
+            return Err(IdentityDenied);
+        }
+        let mut pid = 0u32;
+        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
+            return Err(IdentityDenied);
+        }
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            return Err(IdentityDenied);
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        peer::verify_live_issued_peer_after_read(pipe, process.as_handle())?;
+        let mut raw = ptr::null_mut();
+        if unsafe {
+            OpenProcessToken(
+                process.as_raw_handle(),
+                TOKEN_QUERY | TOKEN_DUPLICATE,
+                &mut raw,
+            )
+        } == 0
+            || raw.is_null()
+        {
+            return Err(IdentityDenied);
+        }
+        let source = Handle(raw);
+        let stamp = observe_interactive_worker_token(source.0, observed.session)
+            .map_err(|_| IdentityDenied)?;
+        if !operator_proposal_matches(&stamp, &observed, operator, worker)
+            || worker_elevation(source.0) != Ok(WorkerTokenSelection::Direct)
+        {
+            return Err(IdentityDenied);
+        }
+        let mut raw = ptr::null_mut();
+        if unsafe {
+            DuplicateTokenEx(
+                source.0,
+                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
+                ptr::null(),
+                SecurityIdentification,
+                TokenPrimary,
+                &mut raw,
+            )
+        } == 0
+            || raw.is_null()
+        {
+            return Err(IdentityDenied);
+        }
+        let token = Handle(raw);
+        let again = peer::observe_client_logon_after_read(pipe)?;
+        if !operator_proposal_matches(&stamp, &again, operator, worker)
+            || observe_interactive_worker_token(source.0, stamp.session)
+                .map_err(|_| IdentityDenied)?
+                != stamp
+            || observe_interactive_worker_token(token.0, stamp.session)
+                .map_err(|_| IdentityDenied)?
+                != stamp
+        {
+            return Err(IdentityDenied);
+        }
+        peer::verify_live_issued_peer_after_read(pipe, process.as_handle())?;
+        Ok(Self { token, stamp })
+    }
+
+    pub(crate) fn borrow_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        // SAFETY: owned token remains live for the borrowed lifetime.
+        unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(self.token.0) }
+    }
+    pub(crate) fn user_sid(&self) -> &[u8] {
+        &self.stamp.user
+    }
+
+    pub(crate) fn verify_child(
+        &self,
+        process: std::os::windows::io::BorrowedHandle<'_>,
+    ) -> Result<(), crate::IdentityDenied> {
+        use crate::IdentityDenied;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+        };
+        let raw = process.as_raw_handle();
+        if unsafe { WaitForSingleObject(raw, 0) } != WAIT_TIMEOUT {
+            return Err(IdentityDenied);
+        }
+        let token = open_process_token(raw).map_err(|_| IdentityDenied)?;
+        if observe_interactive_worker_token(self.token.0, self.stamp.session)
+            .map_err(|_| IdentityDenied)?
+            != self.stamp
+            || observe_interactive_worker_token(token.0, self.stamp.session)
+                .map_err(|_| IdentityDenied)?
+                != self.stamp
+            || unsafe { WaitForSingleObject(raw, 0) } != WAIT_TIMEOUT
+        {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod interactive_worker_token_tests {
+
+    #[test]
+    fn operator_proposal_requires_exact_nonworker_logon_session_and_account() {
+        use crate::windows_pipe_peer::ClientLogon;
+        let operator = vec![
+            1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0,
+        ];
+        let mut worker = operator.clone();
+        worker[24] = 5;
+        let stamp = InteractiveTokenStamp {
+            user: operator.clone(),
+            authentication: (17, 19),
+            session: 1,
+        };
+        let mut peer = ClientLogon {
+            user: operator.clone(),
+            session: 1,
+            authentication: (17, 19),
+        };
+        assert!(operator_proposal_matches(&stamp, &peer, &operator, &worker));
+        assert!(!operator_proposal_matches(
+            &stamp, &peer, &operator, &operator
+        ));
+        peer.authentication.0 += 1;
+        assert!(!operator_proposal_matches(
+            &stamp, &peer, &operator, &worker
+        ));
+        peer.authentication = stamp.authentication;
+        peer.session = 2;
+        assert!(!operator_proposal_matches(
+            &stamp, &peer, &operator, &worker
+        ));
+        peer.session = 1;
+        peer.user = worker.clone();
+        assert!(!operator_proposal_matches(
+            &stamp, &peer, &operator, &worker
+        ));
+    }
 
     #[test]
     fn worker_token_policy_diagnosis_is_bounded_and_preserves_denial() {

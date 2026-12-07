@@ -1,7 +1,9 @@
 #[cfg(windows)]
 mod native {
     use jdc_authority_service::{
-        windows_interaction_lifecycle::{request_operator_window, OperatorWindowSelection},
+        windows_interaction_lifecycle::{
+            request_issued_operator_window, request_operator_window, OperatorWindowSelection,
+        },
         IdentityDenied,
     };
     use std::{
@@ -24,7 +26,7 @@ mod native {
         let [command, session, pid, hwnd, created, seconds, channel] = args else {
             return Err(IdentityDenied);
         };
-        if command != "approve"
+        if !matches!(command.as_str(), "approve" | "--issued-approval")
             || channel.len() != 32
             || !channel
                 .bytes()
@@ -86,6 +88,16 @@ mod native {
             eprintln!("Invalid selection. {USAGE}");
             return ExitCode::from(2);
         };
+        // The server, not this flag, decides whether this is the exact
+        // child that it created and retained. This mode grants no capability
+        // to a manually launched copy and never displays an approval prompt.
+        if args[0] == "--issued-approval" {
+            return if request_issued_operator_window(&selection).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(4)
+            };
+        }
         let input = io::stdin();
         let output = io::stdout();
         if !input.is_terminal() || !output.is_terminal() {

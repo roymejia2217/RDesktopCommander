@@ -69,15 +69,19 @@ function Initialize-ComposedFixture {
         throw 'E_COMPOSED_OPERATOR_NOT_INDEPENDENT'
     }
     $operatorDir = Join-Path $stage 'operator-client'
+    $issuedOperatorDir = Join-Path $stage 'interaction-operator'
     $workerDir = Join-Path $stage 'interaction-worker'
     $fixtureDir = Join-Path $stage 'interaction-fixture'
     $resultsDir = Join-Path $stage 'results'
-    foreach ($dir in @($operatorDir,$workerDir,$fixtureDir,$resultsDir)) {
+    foreach ($dir in @($operatorDir,$issuedOperatorDir,$workerDir,$fixtureDir,$resultsDir)) {
         New-Item -ItemType Directory -Path $dir | Out-Null
         Set-ExactRoot $dir @()
     }
     $composed.Client = Join-Path $operatorDir 'jdc-interaction-scm-proof.exe'
     Copy-ComposedFile (Join-Path $native 'jdc-interaction-scm-proof.exe') $composed.Client @($account.SID)
+    $issuedOperatorExe = Join-Path $issuedOperatorDir 'RDesktopCommander.InteractionOperator.exe'
+    Copy-ComposedFile (Join-Path $native 'rdc-interaction-operator.exe') $issuedOperatorExe @($account.SID)
+    Set-ExactRoot $issuedOperatorDir @($account.SID) -Final
     $workerExe = Join-Path $workerDir 'RDesktopCommander.InteractionWorker.exe'
     $fixtureExe = Join-Path $fixtureDir 'RDesktopCommander.InteractionFixture.exe'
     Copy-ComposedFile (Join-Path $repo 'companion/windows-ui/RDesktopCommander.InteractionWorker/obj/scm-worker-publish/RDesktopCommander.InteractionWorker.exe') $workerExe @($identity.User)
@@ -146,6 +150,7 @@ function Invoke-ComposedOperator {
     $info.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
     $info.EnvironmentVariables['WINDIR'] = $env:SystemRoot
     $info.EnvironmentVariables['ProgramFiles'] = $env:ProgramFiles
+    Write-Output 'COMPOSED_AWAITING_REAL_WORKER_CONSENT'
     $child = [Diagnostics.Process]::Start($info)
     if (!$child) { throw 'E_COMPOSED_OPERATOR_START' }
     try {
