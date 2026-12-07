@@ -6,7 +6,7 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("rdc-interaction-commission check-identities <operator SID> <worker SID> | prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | remove-stopped");
+        println!("rdc-interaction-commission check-identities <operator SID> <worker SID> | prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | quiesce-owned | decommission-owned | remove-stopped");
         println!(
             "Check reports prerequisites only; it does not enroll identities or start services."
         );
@@ -29,6 +29,8 @@ fn main() -> std::process::ExitCode {
             || (args[0] != "check"
                 && args[0] != "register"
                 && args[0] != "remove-stopped"
+                && args[0] != "quiesce-owned"
+                && args[0] != "decommission-owned"
                 && args[0] != "import-enrollment"
                 && args[0] != "verify-enrollment"
                 && args[0] != "discard-enrollment"
@@ -87,6 +89,8 @@ fn main() -> std::process::ExitCode {
         };
     }
     let remove = args[0] == "remove-stopped";
+    let quiesce = args[0] == "quiesce-owned";
+    let decommission = args[0] == "decommission-owned";
     let create_inbox = args[0] == "prepare-inbox";
     let retire_inbox = args[0] == "discard-inbox";
     let import = args[0] == "import-enrollment";
@@ -96,6 +100,10 @@ fn main() -> std::process::ExitCode {
         "{}",
         if remove {
             "Remove only receipt-owned stopped interaction services?"
+        } else if quiesce {
+            "Disable and stop exactly the receipt-owned interaction services, verifying both stopped?"
+        } else if decommission {
+            "Retire all verified and owned Computer Use services, keys, enrollment and identity policy?"
         } else if prepare {
             "Bind two existing, distinct local Windows identities with protected read-only executable custody?"
         } else if retire_identities {
@@ -131,6 +139,11 @@ fn main() -> std::process::ExitCode {
     }
     let result = if remove {
         registration::remove_stopped_services().map_err(|_| "E_INTERACTION_COMMISSION_INCOMPLETE")
+    } else if quiesce {
+        registration::quiesce_owned_services().map_err(|_| "E_INTERACTION_QUIESCENCE_INCOMPLETE")
+    } else if decommission {
+        registration::decommission_owned_interaction()
+            .map_err(|_| "E_INTERACTION_DECOMMISSION_INCOMPLETE")
     } else if prepare {
         registration::prepare_identities(args[1].to_str().unwrap(), args[2].to_str().unwrap())
             .map_err(|_| "E_INTERACTION_IDENTITY_PREPARATION_INCOMPLETE")

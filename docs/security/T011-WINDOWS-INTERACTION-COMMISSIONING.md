@@ -8,8 +8,19 @@ none of these. Installation does not register, start, or authorize a service.
 
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
-a nonzero interactive session. Redirected stdin/stdout are refused. It accepts
-`check-identities`, `prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `verify-enrollment`, `register`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. Both `check` and `check-identities`
+a nonzero interactive session. Redirected stdin/stdout are refused. Its new
+`quiesce-owned` stage validates both receipt-owned SCM services and their
+ACLs before fencing new starts, requesting STOP and waiting for exact process
+exit with one bounded Windows kernel wait (no polling). The
+`decommission-owned` stage resumes the bounded sequence of receipt-owned
+service removal, imported TLS enrollment retirement, inbox retirement and
+identity-policy retirement. It refuses unowned SCM records and unknown state.
+Neither command removes independently held issuer/client keys or SAM accounts,
+uninstalls the application, nor revokes provider credentials. The installer
+does **not yet invoke this lifecycle automatically**; these native stages are
+necessary components, not proof of finished product uninstall.
+It accepts
+`check-identities`, `prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `verify-enrollment`, `register`, `quiesce-owned`, `decommission-owned`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. Both `check` and `check-identities`
 require an interactive console but no confirmation because neither creates a
 service, ownership receipt, identity policy, or filesystem ACL. No command starts a service or authorizes a
 window.

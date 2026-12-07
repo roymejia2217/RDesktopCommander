@@ -200,7 +200,7 @@ test('role eligibility preflight validates actual SAM before changing installed 
 test('installed commission executable must reject noninteractive lifecycle commands under both privilege levels', () => {
   assert.match(child, /E_PROTECTED_COMMISSION_NONINTERACTIVE_ACCEPTED/);
   assert.match(child, /E_PROTECTED_COMMISSION_HELP_FAILED/);
-  for (const mode of ['prepare-inbox', 'discard-inbox', 'stage-inbox', 'verify-enrollment']) {
+  for (const mode of ['quiesce-owned', 'decommission-owned', 'prepare-inbox', 'discard-inbox', 'stage-inbox', 'verify-enrollment']) {
     assert.ok(child.includes(mode), `Child refuses piped ${mode}`);
     assert.ok(runner.includes(mode), `Elevated runner refuses piped ${mode}`);
   }

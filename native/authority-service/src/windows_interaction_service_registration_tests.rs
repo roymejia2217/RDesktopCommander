@@ -1,7 +1,94 @@
 use crate::windows_interaction_host::host_custody_inventory;
 use crate::windows_interaction_service_registration::*;
 use std::{ffi::OsStr, path::Path};
-use windows_service::service::{ServiceSidType, ServiceStartType};
+use windows_service::service::{ServiceSidType, ServiceStartType, ServiceState};
+
+#[test]
+fn owned_service_deactivation_has_explicit_fail_closed_transitions() {
+    assert_eq!(
+        quiescence_action(ServiceState::Stopped).unwrap(),
+        QuiescenceAction::Complete
+    );
+    assert_eq!(
+        quiescence_action(ServiceState::Running).unwrap(),
+        QuiescenceAction::StopAndVerify
+    );
+    assert_eq!(
+        quiescence_action(ServiceState::StopPending).unwrap(),
+        QuiescenceAction::VerifyExit
+    );
+    for ambiguous in [
+        ServiceState::StartPending,
+        ServiceState::PausePending,
+        ServiceState::Paused,
+        ServiceState::ContinuePending,
+    ] {
+        assert!(quiescence_action(ambiguous).is_err(), "{ambiguous:?}");
+    }
+}
+
+#[test]
+fn decommission_sequence_is_resumable_and_rejects_unowned_service_state() {
+    let base = DecommissionSnapshot::default();
+    assert_eq!(
+        next_decommission_stage(base).unwrap(),
+        DecommissionStage::Complete
+    );
+    assert!(next_decommission_stage(DecommissionSnapshot {
+        service_count: 1,
+        ..base
+    })
+    .is_err());
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            receipt: true,
+            service_count: 2,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireServices
+    );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            receipt: true,
+            service_count: 1,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireServices
+    );
+    assert!(next_decommission_stage(DecommissionSnapshot {
+        enrollment: true,
+        ..base
+    })
+    .is_err());
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            enrollment: true,
+            policy: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireEnrollment
+    );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            inbox: true,
+            policy: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireInbox
+    );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            policy: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireIdentities
+    );
+}
 
 #[test]
 fn clean_host_layout_refuses_missing_or_invalid_enrollment_before_registration() {

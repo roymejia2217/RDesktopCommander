@@ -60,6 +60,16 @@ pub use enrollment::{
 #[path = "windows_interaction_identity.rs"]
 mod identity;
 pub use identity::{check_provisioned_identities, discard_identities, prepare_identities};
+#[path = "windows_interaction_quiescence.rs"]
+mod quiescence;
+pub use quiescence::quiesce_owned_services;
+#[cfg(test)]
+pub(crate) use quiescence::{quiescence_action, QuiescenceAction};
+#[path = "windows_interaction_decommission.rs"]
+mod decommission;
+pub use decommission::decommission_owned_interaction;
+#[cfg(test)]
+pub(crate) use decommission::{next_decommission_stage, DecommissionSnapshot, DecommissionStage};
 
 const LAUNCHER: &str = "RDesktopCommanderInteractionLauncher";
 const HOST: &str = "RDesktopCommanderInteractionHost";
@@ -123,27 +133,12 @@ impl Definition {
         }
         Ok(())
     }
-    fn verify(
-        &self,
-        service: &Service,
-        start: ServiceStartType,
-        acl: &str,
-    ) -> Result<(), IdentityDenied> {
+    fn verify_configuration(&self, service: &Service, acl: &str) -> Result<(), IdentityDenied> {
         self.verify_identity(service)?;
         if service
-            .query_config()
+            .get_config_service_sid_info()
             .map_err(|_| IdentityDenied)?
-            .start_type
-            != start
-            || service
-                .query_status()
-                .map_err(|_| IdentityDenied)?
-                .current_state
-                != ServiceState::Stopped
-            || service
-                .get_config_service_sid_info()
-                .map_err(|_| IdentityDenied)?
-                != self.sid_type
+            != self.sid_type
             || service
                 .get_failure_actions_on_non_crash_failures()
                 .map_err(|_| IdentityDenied)?
@@ -155,6 +150,28 @@ impl Definition {
             || !no_triggers(service)?
             || required_privileges(service)? != sorted(self.privileges)
             || !exact_service_acl(service, acl)?
+        {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    }
+    fn verify(
+        &self,
+        service: &Service,
+        start: ServiceStartType,
+        acl: &str,
+    ) -> Result<(), IdentityDenied> {
+        self.verify_configuration(service, acl)?;
+        if service
+            .query_config()
+            .map_err(|_| IdentityDenied)?
+            .start_type
+            != start
+            || service
+                .query_status()
+                .map_err(|_| IdentityDenied)?
+                .current_state
+                != ServiceState::Stopped
         {
             return Err(IdentityDenied);
         }
@@ -1486,6 +1503,27 @@ pub(super) fn test_register_and_remove(
         plan.launcher.verify(
             pair.launcher.as_ref().ok_or(IdentityDenied)?,
             ServiceStartType::OnDemand,
+            ADMIN_SERVICE_ACL,
+        )?;
+        // A different instance receipt cannot disable either exact SCM record.
+        if quiescence::quiesce_pair(&manager, &foreign, ADMIN_SERVICE_ACL).is_ok() {
+            return Err(IdentityDenied);
+        }
+        plan.launcher.verify(
+            pair.launcher.as_ref().ok_or(IdentityDenied)?,
+            ServiceStartType::OnDemand,
+            ADMIN_SERVICE_ACL,
+        )?;
+        // The real Windows SCM transaction fences starts and proves both stopped.
+        quiescence::quiesce_pair(&manager, plan, ADMIN_SERVICE_ACL)?;
+        plan.launcher.verify(
+            pair.launcher.as_ref().ok_or(IdentityDenied)?,
+            ServiceStartType::Disabled,
+            ADMIN_SERVICE_ACL,
+        )?;
+        plan.host.verify(
+            pair.host.as_ref().ok_or(IdentityDenied)?,
+            ServiceStartType::Disabled,
             ADMIN_SERVICE_ACL,
         )?;
         Ok(())
