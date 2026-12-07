@@ -1,0 +1,306 @@
+//! Windows LSA local-private secret storage, pinned to an installation nonce.
+//! Does not create accounts, guess other apps' keys or consume request-supplied paths.
+use super::*;
+use std::{
+    ptr,
+    sync::atomic::{compiler_fence, Ordering},
+};
+use windows_sys::Win32::{
+    Foundation::STATUS_OBJECT_NAME_NOT_FOUND,
+    Security::Authentication::Identity::{
+        LsaClose, LsaFreeMemory, LsaOpenPolicy, LsaRetrievePrivateData, LsaStorePrivateData,
+        LSA_HANDLE, LSA_OBJECT_ATTRIBUTES, LSA_UNICODE_STRING, POLICY_CREATE_SECRET,
+        POLICY_GET_PRIVATE_INFORMATION,
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorSecretKey(String);
+impl OperatorSecretKey {
+    pub fn from_instance(instance: &str) -> Result<Self, IdentityDenied> {
+        if !valid_instance(instance) || instance.bytes().all(|b| b == b'0') {
+            return Err(IdentityDenied);
+        }
+        Ok(Self(format!(
+            "L$RDesktopCommander-InteractionOp-{instance}"
+        )))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+pub struct OperatorSecret(Vec<u16>);
+impl OperatorSecret {
+    pub fn from_ascii(bytes: &[u8]) -> Result<Self, IdentityDenied> {
+        if !(32..=128).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_graphic) {
+            return Err(IdentityDenied);
+        }
+        Ok(Self(bytes.iter().map(|b| u16::from(*b)).collect()))
+    }
+    fn from_wide(bytes: &[u16]) -> Result<Self, IdentityDenied> {
+        if !(32..=128).contains(&bytes.len()) || !bytes.iter().all(|&u| (33..=126).contains(&u)) {
+            return Err(IdentityDenied);
+        }
+        Ok(Self(bytes.to_vec()))
+    }
+    pub fn matches(&self, other: &Self) -> bool {
+        if self.0.len() != other.0.len() {
+            return false;
+        }
+        let mut difference = 0u16;
+        for (a, b) in self.0.iter().zip(&other.0) {
+            difference |= a ^ b;
+        }
+        difference == 0
+    }
+}
+impl Drop for OperatorSecret {
+    fn drop(&mut self) {
+        for unit in &mut self.0 {
+            unsafe { ptr::write_volatile(unit, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+struct Policy(LSA_HANDLE);
+impl Policy {
+    fn open() -> Result<Self, IdentityDenied> {
+        let attributes = LSA_OBJECT_ATTRIBUTES {
+            Length: std::mem::size_of::<LSA_OBJECT_ATTRIBUTES>() as u32,
+            ..Default::default()
+        };
+        let mut handle = 0;
+        let access = (POLICY_CREATE_SECRET | POLICY_GET_PRIVATE_INFORMATION) as u32;
+        if unsafe { LsaOpenPolicy(ptr::null(), &attributes, access, &mut handle) } != 0
+            || handle == 0
+        {
+            return Err(IdentityDenied);
+        }
+        Ok(Self(handle))
+    }
+}
+impl Drop for Policy {
+    fn drop(&mut self) {
+        unsafe { LsaClose(self.0) };
+    }
+}
+
+fn counted(units: &mut [u16]) -> Result<LSA_UNICODE_STRING, IdentityDenied> {
+    let count = units.len().checked_mul(2).ok_or(IdentityDenied)?;
+    let length = u16::try_from(count).map_err(|_| IdentityDenied)?;
+    Ok(LSA_UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: units.as_mut_ptr(),
+    })
+}
+struct NativeSecret(*mut LSA_UNICODE_STRING);
+impl Drop for NativeSecret {
+    fn drop(&mut self) {
+        if self.0.is_null() {
+            return;
+        }
+        // Windows owns the full allocation; clear only the validated bounded
+        // secret buffer and then release it through the API that allocated it.
+        unsafe {
+            let value = &mut *self.0;
+            if value.Length.is_multiple_of(2) && value.Length <= 256 && !value.Buffer.is_null() {
+                for n in 0..usize::from(value.Length / 2) {
+                    ptr::write_volatile(value.Buffer.add(n), 0);
+                }
+                compiler_fence(Ordering::SeqCst);
+            }
+            LsaFreeMemory(self.0.cast());
+        }
+    }
+}
+
+pub struct LocalOperatorVault {
+    _commission: CommissionLock,
+    policy: Policy,
+}
+impl LocalOperatorVault {
+    /// The local administrative registrar must be the installed, protected
+    /// binary. No caller-controlled path or secret name enters this opening.
+    pub fn open_installed() -> Result<Self, IdentityDenied> {
+        let root = fixed_root()?;
+        if !root
+            .join("interaction-commission/RDesktopCommander.InteractionCommission.exe")
+            .is_file()
+        {
+            return Err(IdentityDenied);
+        }
+        Self::open_protected()
+    }
+    fn open_protected() -> Result<Self, IdentityDenied> {
+        let guard = CommissionLock::acquire()?;
+        let policy = Policy::open()?;
+        Ok(Self {
+            _commission: guard,
+            policy,
+        })
+    }
+    pub fn load(&self, key: &OperatorSecretKey) -> Result<Option<OperatorSecret>, IdentityDenied> {
+        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
+        let descriptor = counted(&mut name)?;
+        let mut pointer = ptr::null_mut();
+        let status = unsafe { LsaRetrievePrivateData(self.policy.0, &descriptor, &mut pointer) };
+        let native = NativeSecret(pointer);
+        if status == STATUS_OBJECT_NAME_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != 0 || native.0.is_null() {
+            return Err(IdentityDenied);
+        }
+        let value = unsafe { &*native.0 };
+        if !value.Length.is_multiple_of(2)
+            || value.Length > 256
+            || value.MaximumLength < value.Length
+            || value.Buffer.is_null()
+        {
+            return Err(IdentityDenied);
+        }
+        let units =
+            unsafe { std::slice::from_raw_parts(value.Buffer, usize::from(value.Length / 2)) };
+        OperatorSecret::from_wide(units).map(Some)
+    }
+    pub fn store_new(
+        &self,
+        key: &OperatorSecretKey,
+        secret: &mut OperatorSecret,
+    ) -> Result<(), IdentityDenied> {
+        if self.load(key)?.is_some() {
+            return Err(IdentityDenied);
+        }
+        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
+        let name_descriptor = counted(&mut name)?;
+        let data = counted(&mut secret.0)?;
+        if unsafe { LsaStorePrivateData(self.policy.0, &name_descriptor, &data) } != 0 {
+            return Err(IdentityDenied);
+        }
+        if !self.load(key)?.is_some_and(|actual| actual.matches(secret)) {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    }
+    /// Removal requires the actual issued secret retained in an owner-verified
+    /// receipt workflow. Never erase a key based on a username/name match.
+    pub fn erase_if_matching(
+        &self,
+        key: &OperatorSecretKey,
+        proof: &OperatorSecret,
+    ) -> Result<bool, IdentityDenied> {
+        let Some(actual) = self.load(key)? else {
+            return Ok(false);
+        };
+        if !actual.matches(proof) {
+            return Err(IdentityDenied);
+        }
+        let mut name: Vec<u16> = key.as_str().encode_utf16().collect();
+        let name_descriptor = counted(&mut name)?;
+        if unsafe { LsaStorePrivateData(self.policy.0, &name_descriptor, ptr::null()) } != 0 {
+            return Err(IdentityDenied);
+        }
+        if self.load(key)?.is_some() {
+            return Err(IdentityDenied);
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn product_lsa_key_is_exactly_scoped_to_an_installation() {
+        let key = OperatorSecretKey::from_instance("0123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(
+            key.as_str(),
+            "L$RDesktopCommander-InteractionOp-0123456789abcdef0123456789abcdef"
+        );
+        assert!(OperatorSecretKey::from_instance("0123456789ABCDEF0123456789abcdef").is_err());
+        assert!(OperatorSecretKey::from_instance("0123456789abcdef0123456789abcde").is_err());
+        assert!(OperatorSecretKey::from_instance("../0123456789abcdef0123456789abcdef").is_err());
+        assert!(OperatorSecretKey::from_instance("00000000000000000000000000000000").is_err());
+    }
+    #[test]
+    fn operator_secret_requires_bounded_ascii_material() {
+        assert!(OperatorSecret::from_ascii(b"short").is_err());
+        assert!(OperatorSecret::from_ascii(&[b'X'; 129]).is_err());
+        assert!(OperatorSecret::from_ascii(&[0; 42]).is_err());
+        assert!(OperatorSecret::from_ascii(&[b'X'; 44]).is_ok());
+        assert!(OperatorSecret::from_ascii(&[b'X'; 44])
+            .unwrap()
+            .matches(&OperatorSecret::from_ascii(&[b'X'; 44]).unwrap()));
+        assert!(!OperatorSecret::from_ascii(&[b'Y'; 44])
+            .unwrap()
+            .matches(&OperatorSecret::from_ascii(&[b'X'; 44]).unwrap()));
+    }
+}
+
+// Isolated, explicitly enabled OS acceptance: never an application startup path.
+#[cfg(test)]
+mod real_acceptance_tests {
+    use super::*;
+    use windows_sys::Win32::Security::Cryptography::{
+        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    };
+
+    struct Cleanup<'a> {
+        vault: &'a LocalOperatorVault,
+        key: OperatorSecretKey,
+        proof: &'a OperatorSecret,
+        armed: bool,
+    }
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            if self.armed && self.vault.erase_if_matching(&self.key, self.proof).is_err() {
+                eprintln!("E_LOCAL_LSA_TEST_SECRET_CLEANUP_UNVERIFIED");
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires explicit disposable local-admin LSA acceptance"]
+    fn real_windows_lsa_secret_roundtrip_collision_denial_and_removal() {
+        let mut entropy = [0u8; 16];
+        assert_eq!(
+            unsafe {
+                BCryptGenRandom(
+                    ptr::null_mut(),
+                    entropy.as_mut_ptr(),
+                    entropy.len() as u32,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            },
+            0,
+        );
+        let nonce = entropy
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        entropy.fill(0);
+        let key = OperatorSecretKey::from_instance(&nonce).unwrap();
+        let vault = LocalOperatorVault::open_protected().unwrap();
+        assert!(vault.load(&key).unwrap().is_none());
+        let mut value = OperatorSecret::from_ascii(&[b'X'; 44]).unwrap();
+        let cleanup_proof = OperatorSecret::from_ascii(&[b'X'; 44]).unwrap();
+        let mut cleanup = Cleanup {
+            vault: &vault,
+            key,
+            proof: &cleanup_proof,
+            armed: true,
+        };
+        vault.store_new(&cleanup.key, &mut value).unwrap();
+        assert!(vault.load(&cleanup.key).unwrap().unwrap().matches(&value));
+        let mut wrong = OperatorSecret::from_ascii(&[b'Y'; 44]).unwrap();
+        assert!(vault.store_new(&cleanup.key, &mut wrong).is_err());
+        assert!(vault.erase_if_matching(&cleanup.key, &wrong).is_err());
+        assert!(vault.load(&cleanup.key).unwrap().unwrap().matches(&value));
+        assert!(vault.erase_if_matching(&cleanup.key, &value).unwrap());
+        assert!(vault.load(&cleanup.key).unwrap().is_none());
+        cleanup.armed = false;
+        println!("WINDOWS_LOCAL_LSA_SECRET_ROUNDTRIP_COLLISION_AND_REMOVAL_PASS_NONRELEASE");
+    }
+}

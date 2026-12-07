@@ -65,8 +65,11 @@ mod quiescence;
 pub use quiescence::quiesce_owned_services;
 #[cfg(test)]
 pub(crate) use quiescence::{quiescence_action, QuiescenceAction};
+#[path = "windows_interaction_credential_vault.rs"]
+mod credential_vault;
 #[path = "windows_interaction_decommission.rs"]
 mod decommission;
+pub use credential_vault::{LocalOperatorVault, OperatorSecret, OperatorSecretKey};
 pub use decommission::decommission_owned_interaction;
 #[cfg(test)]
 pub(crate) use decommission::{next_decommission_stage, DecommissionSnapshot, DecommissionStage};

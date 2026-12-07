@@ -42,6 +42,28 @@ or grant remote ingress.
 Do not use fixture credentials or proof executables as production enrollment.
 This is not yet an end-to-end commissioning solution.
 
+## Native Windows operator-secret custody (foundation, not yet activation)
+
+The Rust operator-secret vault uses Windows LSA **local** private data (`L$`),
+the product's fixed per-installation 128-bit hexadecimal key namespace and the
+existing administrator/SYSTEM commissioning mutex. The native vault rejects
+invalid instance identifiers, secrets outside its bounded ASCII policy,
+unknown LSA state and collisions; an existing private value is **never
+overwritten** by a create request. Private UTF-16 buffers are explicitly
+zeroed before release. Removal requires matching the actual issued secret,
+and a native SCM/identity ownership receipt remains a separate prerequisite.
+
+Disposable elevated Windows LSA acceptance has validated create, read,
+duplicate-store rejection, wrong-secret removal denial, exact removal and
+post-removal absence against the real Windows security subsystem. No secret
+value enters the CLI, UI, test output, ChatGPT or the repository.
+
+**Not yet a shipping lifecycle:** this is a native storage primitive.
+Installation still does not create the product-owned local SAM operator,
+securely bind its SID to an immutable account receipt, issue mTLS credentials
+or invoke automatic retirement from the Inno uninstaller. Do not claim a
+complete activation/uninstall from the vault's stand-alone acceptance.
+
 ## Independent local identity preparation and retirement
 
 The administrator selects two distinct, existing, enabled local SAM users:
