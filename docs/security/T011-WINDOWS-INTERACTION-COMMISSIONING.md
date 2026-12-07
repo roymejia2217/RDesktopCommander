@@ -61,6 +61,14 @@ built-in `net user <dedicated-local-operator> /passwordreq:yes` on that account
 before rerunning `check-identities`. Do not change the interactive worker's
 password flags or use a production user for disposable acceptance. The
 registrar deliberately does not create accounts or change SAM security flags.
+The Windows **unpublished CI payload producer** separately exercises real
+two-account SAM admission with an ephemeral local standard test account.
+It generates a cryptographically random password, uses the built-in Windows
+LocalAccounts cmdlets and `net.exe` to require a password, and binds the real
+runner account as the distinct worker. Its `finally` must remove and
+verify removal of the exact disposable SID **before** payload creation.
+Any admission or cleanup failure blocks the artifact. Neither the account nor
+password is packaged; this does not replace limited WTS-session acceptance.
 Reference: https://github.com/PowerShell/PowerShell/issues/11965 and
 Microsoft's `USER_INFO_4` / `NetUserSetInfo` documentation.
 

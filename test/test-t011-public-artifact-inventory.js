@@ -375,6 +375,40 @@ mustReject('rejects native interaction payload without real installer ACL bootst
 mustReject('rejects native interaction payload without real Program Files ACL acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl', 'unrelated_test');
 });
+test('native producer must prove and clean up a real password-required local SAM operator', () => {
+  const run = interactionBuild(originals).run;
+  assert.match(run, /real_local_operator_and_worker_accounts_are_independently_admitted/);
+  assert.match(run, /WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE/);
+  assert.match(run, /& \$net user \$accountName \/passwordreq:yes/);
+  assert.match(run, /Remove-LocalUser -SID \$operatorSid/);
+  assert.match(run, /finally \{/);
+});
+mustReject('rejects native payload without real local two-SAM-role proof', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_local_operator_and_worker_accounts_are_independently_admitted', 'unrelated_test');
+});
+mustReject('rejects native payload when real SAM role verdict is bypassed', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native payload without mandatory password flag', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    '& $net user $accountName /passwordreq:yes', 'Write-Output fake');
+});
+mustReject('rejects native payload without owned disposable account retirement', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'Remove-LocalUser -SID $operatorSid', 'Write-Output fake');
+});
+mustReject('rejects moving disposable account retirement after native artifact publication', docs => {
+  const build = interactionBuild(docs);
+  const cleanup = 'Remove-LocalUser -SID $operatorSid -ErrorAction Stop';
+  build.run = build.run.replace(cleanup, '') + '\n' + cleanup;
+});
+mustReject('rejects moving real SAM role admission after native artifact creation', docs => {
+  const build = interactionBuild(docs);
+  const line = '$roleResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture)';
+  build.run = build.run.replace(line, '') + '\n' + line;
+});
 mustReject('rejects native interaction payload without real worker SAM acceptance', docs => {
   interactionBuild(docs).run = interactionBuild(docs).run.replace('real_local_worker_account_sid_is_verified_against_windows_sam', 'unrelated_test');
 });

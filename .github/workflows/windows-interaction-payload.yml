@@ -68,6 +68,43 @@ jobs:
           $workerSidResult | Write-Output
           Remove-Item Env:RDC_TEST_LOCAL_WORKER_SID -ErrorAction SilentlyContinue
           if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE') { throw 'Native real worker SAM admission acceptance failed' }
+          # Real, independent local standard account. Runner-only; never use a
+          # persistent workstation or substitute a fabricated operator SID.
+          $accountName = 'RDC410-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+          if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { throw 'Account name collision' }
+          $operatorSid = $null
+          try {
+            $randomPassword = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) + 'aA1!'
+            $secure = ConvertTo-SecureString -String $randomPassword -AsPlainText -Force
+            $randomPassword = $null
+            $created = New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop
+            $operatorSid = $created.SID
+            $secure.Dispose()
+            $net = Join-Path $env:SystemRoot 'System32/net.exe'
+            & $net user $accountName /passwordreq:yes *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'Temporary operator password requirement failed' }
+            $operator = Get-LocalUser -SID $operatorSid -ErrorAction Stop
+            if (-not $operator.Enabled -or -not $operator.PasswordRequired -or $operator.Name -cne $accountName) {
+              throw 'Temporary operator SAM flags were not established'
+            }
+            $env:RDC_TEST_LOCAL_OPERATOR_SID = $operatorSid.Value
+            $env:RDC_TEST_LOCAL_WORKER_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $roleResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture)
+            $roleCode = $LASTEXITCODE
+            $roleResult | Write-Output
+            if ($roleCode -ne 0 -or $roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE') {
+              throw 'Native independent real SAM role admission acceptance failed'
+            }
+          } finally {
+            Remove-Item Env:RDC_TEST_LOCAL_OPERATOR_SID,Env:RDC_TEST_LOCAL_WORKER_SID -ErrorAction SilentlyContinue
+            if ($null -ne $operatorSid) {
+              $owned = Get-LocalUser -SID $operatorSid -ErrorAction Stop
+              if ($owned.Name -cne $accountName) { throw 'Disposable account ownership changed' }
+              Remove-LocalUser -SID $operatorSid -ErrorAction Stop
+              if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { throw 'Disposable account retirement incomplete' }
+              Write-Output 'WINDOWS_INTERACTION_LOCAL_IDENTITY_DISPOSAL_PASS_NONRELEASE'
+            }
+          }
           $hostBootstrapResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_installed_host_bootstrap_hardens_only_exact_safe_files -- --ignored --exact --nocapture)
           $hostBootstrapCode = $LASTEXITCODE
           $hostBootstrapResult | Write-Output

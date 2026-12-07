@@ -200,6 +200,15 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes("if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE')") ||
+      !build.run.includes('New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop') ||
+      !build.run.includes('& $net user $accountName /passwordreq:yes') ||
+      !build.run.includes('Get-LocalUser -SID $operatorSid -ErrorAction Stop') ||
+      !build.run.includes('$env:RDC_TEST_LOCAL_OPERATOR_SID = $operatorSid.Value') ||
+      !build.run.includes('real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture') ||
+      !build.run.includes("$roleCode -ne 0 -or $roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE'") ||
+      !build.run.includes('} finally {') ||
+      !build.run.includes('Remove-LocalUser -SID $operatorSid -ErrorAction Stop') ||
+      !build.run.includes("'WINDOWS_INTERACTION_LOCAL_IDENTITY_DISPOSAL_PASS_NONRELEASE'") ||
       !build.run.includes('windows_interaction_service_registration::identity::tests::real_installed_host_bootstrap_hardens_only_exact_safe_files -- --ignored --exact --nocapture') ||
       !build.run.includes("if ($hostBootstrapCode -ne 0 -or $hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE')") ||
       !build.run.includes('windows_interaction_service_registration::identity::tests::real_clean_install_prepares_host_and_identities_in_one_transaction -- --ignored --exact --nocapture') ||
@@ -218,6 +227,15 @@ function validateInteractionArtifactPolicy(doc, portable) {
       !build.run.includes('"manifest_sha256=$digest" >> $env:GITHUB_OUTPUT') ||
       /--features|scm-proof|server\.key|host\.key|interaction-policy\.json/.test(build.run)) {
     reject('native interaction build must use fixed locked production binaries and verified inventory');
+  }
+  const createAt = build.run.indexOf('New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop');
+  const testAt = build.run.indexOf('$roleResult = @(cargo +1.91.1 test');
+  const retireAt = build.run.indexOf('Remove-LocalUser -SID $operatorSid -ErrorAction Stop');
+  const finallyAt = build.run.indexOf('} finally {', testAt);
+  const publishAt = build.run.indexOf('node scripts/interaction-payload.mjs create $stage');
+  if (!(createAt >= 0 && createAt < testAt && testAt < finallyAt &&
+        finallyAt < retireAt && retireAt < publishAt)) {
+    reject('native payload may not publish before real SAM acceptance and owned account retirement');
   }
   if (upload.id !== 'upload' || upload.uses !== PINNED_UPLOAD ||
       JSON.stringify(upload.with) !== JSON.stringify({name:'UNPUBLISHED-rdc-interaction-payload-win32-x64',
