@@ -62,6 +62,12 @@ jobs:
           $programFilesCode = $LASTEXITCODE
           $programFilesResult | Write-Output
           if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE') { throw 'Native real Program Files inheritance acceptance failed' }
+          # Real Windows LSA local-private value: an isolated key, not a user
+          # password. Require create/read, collision denial and full deletion.
+          $vaultResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::credential_vault::real_acceptance_tests::real_windows_lsa_secret_roundtrip_collision_denial_and_removal -- --ignored --exact --nocapture)
+          $vaultCode = $LASTEXITCODE
+          $vaultResult | Write-Output
+          if ($vaultCode -ne 0 -or $vaultResult -notcontains 'WINDOWS_LOCAL_LSA_SECRET_ROUNDTRIP_COLLISION_AND_REMOVAL_PASS_NONRELEASE') { throw 'Native Windows LSA secret ownership and removal acceptance failed' }
           $env:RDC_TEST_LOCAL_WORKER_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $workerSidResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture)
           $workerSidCode = $LASTEXITCODE

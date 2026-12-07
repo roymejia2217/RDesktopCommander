@@ -9,6 +9,13 @@ const installer = read('../packaging/windows/RDesktopCommander.iss');
 const workflow = read('../.github/workflows/distribution-candidate.yml');
 const runner = read('./security/windows-installer-acceptance-runner.ps1');
 const child = read('./security/windows-installer-acceptance.ps1');
+const nativePayloadWorkflow = read('../.github/workflows/windows-interaction-payload.yml');
+
+test('Windows interaction artifact requires real LSA secret lifecycle acceptance', () => {
+  assert.match(nativePayloadWorkflow, /real_windows_lsa_secret_roundtrip_collision_denial_and_removal/);
+  assert.match(nativePayloadWorkflow, /WINDOWS_LOCAL_LSA_SECRET_ROUNDTRIP_COLLISION_AND_REMOVAL_PASS_NONRELEASE/);
+  assert.match(nativePayloadWorkflow, /\$vaultCode -ne 0/);
+});
 
 test('the protected candidate requires explicit admin installation to a distinct fixed machine root', () => {
   assert.match(installer, /#ifdef JDC_PROTECTED_INSTALL[\s\S]*?PrivilegesRequired=admin/);
