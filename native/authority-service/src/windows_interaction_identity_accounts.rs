@@ -14,14 +14,27 @@ use windows_sys::Win32::{
     },
     System::SystemInformation::{ComputerNameNetBIOS, GetComputerNameExW},
 };
-struct NetBuffer(*mut u8);
+/// Owns the non-null buffer returned by the Windows NetAPI. No Rust reference
+/// to an entire FFI structure is constructed from a nullable out parameter.
+struct NetBuffer(ptr::NonNull<u8>);
+impl NetBuffer {
+    /// # Safety
+    /// `raw` must be null or a live, uniquely owned allocation returned by
+    /// NetAPI that may be freed exactly once with NetApiBufferFree.
+    unsafe fn from_result(status: u32, raw: *mut u8) -> Result<Option<Self>, IdentityDenied> {
+        // NetUserGetLocalGroups may return an allocated buffer even on error.
+        // Take custody before interpreting the status so all paths free it.
+        let owned = ptr::NonNull::new(raw).map(Self);
+        if status != 0 {
+            return Err(IdentityDenied);
+        }
+        Ok(owned)
+    }
+}
 impl Drop for NetBuffer {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                NetApiBufferFree(self.0.cast());
-            }
-        }
+        // SAFETY: only buffers returned by the NetAPI enter this owner.
+        unsafe { NetApiBufferFree(self.0.as_ptr().cast()) };
     }
 }
 fn wide_name(pointer: *const u16, max: usize) -> Result<Vec<u16>, IdentityDenied> {
@@ -84,8 +97,8 @@ fn account_name(sid: &[u8]) -> Result<Vec<u16>, IdentityDenied> {
         || kind != SidTypeUser
         || name_len == 0
         || domain_len == 0
-        || name[name_len as usize] != 0
-        || domain[domain_len as usize] != 0
+        || name.get(name_len as usize) != Some(&0)
+        || domain.get(domain_len as usize) != Some(&0)
     {
         return Err(IdentityDenied);
     }
@@ -160,14 +173,19 @@ pub(super) fn validate_local_user(
     let name = account_name(sid)?;
     let mut raw = ptr::null_mut();
     let status = unsafe { NetUserGetInfo(ptr::null(), name.as_ptr(), 4, &mut raw) };
-    let user = NetBuffer(raw);
-    if status != 0 || user.0.is_null() {
-        return Err(IdentityDenied);
-    }
-    let info = unsafe { &*user.0.cast::<USER_INFO_4>() };
-    if info.usri4_user_sid.is_null()
-        || unsafe { EqualSid(info.usri4_user_sid, sid.as_ptr().cast_mut().cast()) } == 0
-        || !user_flags_eligible(info.usri4_flags, info.usri4_priv, require_standard)
+    // SAFETY: `raw` is the out parameter of this NetUserGetInfo call.
+    let user = unsafe { NetBuffer::from_result(status, raw) }?.ok_or(IdentityDenied)?;
+    // SAFETY: successful NetUserGetInfo(level 4) guarantees a USER_INFO_4
+    // allocation, retained by `user`. Read only initialized documented fields;
+    // do not form a reference to the full structure or its padding.
+    let info = user.0.cast::<USER_INFO_4>().as_ptr();
+    let observed_sid = unsafe { ptr::addr_of!((*info).usri4_user_sid).read_unaligned() };
+    let flags = unsafe { ptr::addr_of!((*info).usri4_flags).read_unaligned() };
+    let privilege = unsafe { ptr::addr_of!((*info).usri4_priv).read_unaligned() };
+    if observed_sid.is_null()
+        || unsafe { IsValidSid(observed_sid) } == 0
+        || unsafe { EqualSid(observed_sid, sid.as_ptr().cast_mut().cast()) } == 0
+        || !user_flags_eligible(flags, privilege, require_standard)
     {
         return Err(IdentityDenied);
     }
@@ -187,13 +205,27 @@ pub(super) fn validate_local_user(
                 &mut total,
             )
         };
-        let groups = NetBuffer(raw);
-        if status != 0 || read > 64 || total != read || (read != 0 && groups.0.is_null()) {
+        // SAFETY: `raw` is the out parameter of this NetUserGetLocalGroups call.
+        let groups = unsafe { NetBuffer::from_result(status, raw) }?;
+        if read > 64 || total != read {
             return Err(IdentityDenied);
         }
+        if read == 0 {
+            return Ok(());
+        }
+        let groups = groups.ok_or(IdentityDenied)?;
         for index in 0..read as usize {
-            let item = unsafe { &*groups.0.cast::<LOCALGROUP_USERS_INFO_0>().add(index) };
-            let group = wide_name(item.lgrui0_name, 256)?;
+            // SAFETY: successful level-0 NetUserGetLocalGroups returns the
+            // reported array, retained by `groups` until all entries are read.
+            let item = unsafe {
+                groups
+                    .0
+                    .cast::<LOCALGROUP_USERS_INFO_0>()
+                    .as_ptr()
+                    .add(index)
+            };
+            let group_name = unsafe { ptr::addr_of!((*item).lgrui0_name).read_unaligned() };
+            let group = wide_name(group_name, 256)?;
             if admin_alias(&group)? {
                 return Err(IdentityDenied);
             }
@@ -204,6 +236,26 @@ pub(super) fn validate_local_user(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn netapi_buffer_admission_requires_success_and_nonnull_for_required_data() {
+        use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferAllocate;
+        assert!(unsafe { NetBuffer::from_result(0, ptr::null_mut()) }
+            .unwrap()
+            .is_none());
+        assert!(unsafe { NetBuffer::from_result(1, ptr::null_mut()) }.is_err());
+        for status in [0, 1] {
+            let mut raw = ptr::null_mut();
+            assert_eq!(unsafe { NetApiBufferAllocate(64, &mut raw) }, 0);
+            assert!(!raw.is_null());
+            let result = unsafe { NetBuffer::from_result(status, raw.cast()) };
+            if status == 0 {
+                assert!(result.unwrap().is_some());
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
 
     #[test]
     #[ignore = "reads only the real local interactive worker account supplied by the acceptance harness"]
