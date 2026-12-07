@@ -218,7 +218,11 @@ var
 begin
   Attributes := GetFileAttributesW(Path);
   ErrorCode := DLLGetLastError;
-  Result := (Attributes = $FFFFFFFF) and (ErrorCode = 2);
+  { Win32 reports ERROR_PATH_NOT_FOUND (3) when a parent directory was
+    never created; ERROR_FILE_NOT_FOUND (2) means only the leaf is absent.
+    Neither means a protected resource exists. All other failures deny. }
+  Result := (Attributes = $FFFFFFFF) and
+            ((ErrorCode = 2) or (ErrorCode = 3));
 end;
 
 function RunNativeInteractionRetirement: Boolean;

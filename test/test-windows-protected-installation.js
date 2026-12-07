@@ -42,6 +42,18 @@ test('protected Windows uninstaller refuses the OS ProgramData private receipt n
   assert.match(installer, /E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
 });
 
+test('protected uninstall accepts missing Windows parent directories but never access errors as absence', () => {
+  const start = installer.indexOf('function CommissioningObjectAbsent(Path: String): Boolean;');
+  const end = installer.indexOf('\nend;', start);
+  assert.ok(start > 0 && end > start, 'protected absence check missing');
+  const body = installer.slice(start, end);
+  assert.match(body, /Attributes = \$FFFFFFFF/);
+  assert.match(body, /\(ErrorCode = 2\) or \(ErrorCode = 3\)/,
+    'missing final component and missing parent both mean that no resource exists');
+  assert.doesNotMatch(body, /ErrorCode = 5/,
+    'access denied must never be treated as an absent private resource');
+});
+
 test('protected Inno uninstall runs native receipt-owned retirement before taking the commissioning mutex', () => {
   const begin = installer.indexOf('function InitializeUninstall: Boolean;');
   const end = installer.indexOf('function PrepareToInstall(', begin);
