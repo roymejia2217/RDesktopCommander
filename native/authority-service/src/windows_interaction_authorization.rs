@@ -1493,6 +1493,9 @@ mod tests {
         .unwrap();
         pipe.write_all(&frame).unwrap();
         if std::env::var_os("RDC_TEST_OPERATOR_EXIT_AFTER_WRITE").is_some() {
+            // Parent first reads the complete frame, then closes this
+            // synchronization input so the client can exit before reattest.
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
             return;
         }
         let _ = pipe.read(&mut [0u8; 1]);
@@ -1637,7 +1640,7 @@ mod tests {
             ])
             .env("RDC_TEST_UNTRUSTED_OPERATOR_PIPE", &name)
             .env("RDC_TEST_OPERATOR_EXIT_AFTER_WRITE", "1")
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn().unwrap();
@@ -1650,6 +1653,7 @@ mod tests {
             &worker,
         );
         assert!(request.is_ok(), "real same-SID request was not read");
+        drop(issued.stdin.take());
         assert!(
             issued.wait().unwrap().success(),
             "issued test process did not exit cleanly"

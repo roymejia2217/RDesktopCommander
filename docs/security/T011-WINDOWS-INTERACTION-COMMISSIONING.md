@@ -223,7 +223,8 @@ The same issuer is checked again during the B/C receipts and readiness.
 
 The non-release Rust acceptance spawns two real processes under one SID.
 It admits the exact live issuer-owned child, rejects a different live child
-with that SID, and rejects an absent issuer. This proof is more specific than
+with that SID, rejects an absent issuer, and rejects an issued client that
+exits after submitting a real complete request. This proof is more specific than
 a thread-only SID or PID assertion; it does not prove protection against
 delegated/duplicated pipe handles without the process/thread object ACL
 acceptance.
