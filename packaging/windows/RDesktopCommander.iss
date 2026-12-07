@@ -81,6 +81,7 @@ Source: "{#InteractionPayloadDir}\interaction-host\RDesktopCommander.Interaction
 Source: "{#InteractionPayloadDir}\interaction-host\dist\interaction-host.bundle.mjs"; DestDir: "{app}\interaction-host\dist"; Flags: ignoreversion
 Source: "{#InputDir}\runtime\node.exe"; DestDir: "{app}\interaction-host\runtime"; Flags: ignoreversion
 Source: "{#InteractionPayloadDir}\interaction-operator\RDesktopCommander.InteractionOperator.exe"; DestDir: "{app}\interaction-operator"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-operator\RDesktopCommander.IssuedInteractionOperator.exe"; DestDir: "{app}\interaction-operator"; Flags: ignoreversion
 Source: "{#InteractionPayloadDir}\interaction-worker\RDesktopCommander.InteractionWorker.exe"; DestDir: "{app}\interaction-worker"; Flags: ignoreversion
 Source: "{#InteractionPayloadDir}\interaction-commission\RDesktopCommander.InteractionCommission.exe"; DestDir: "{app}\interaction-commission"; Flags: ignoreversion
 #endif

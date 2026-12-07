@@ -14,6 +14,7 @@ const paths = [
   'interaction-operator/RDesktopCommander.InteractionOperator.exe',
   'interaction-worker/RDesktopCommander.InteractionWorker.exe',
   'interaction-commission/RDesktopCommander.InteractionCommission.exe',
+  'interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe',
 ];
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), 'rdc-interaction-payload-'));
@@ -21,10 +22,12 @@ async function fixture(run) {
     for (const name of paths) {
       const file = join(root, name);
       await mkdir(dirname(file), { recursive: true });
-      const bytes = Buffer.alloc(256);
+      const bytes = Buffer.alloc(512);
       if (name.endsWith('.exe')) {
         bytes.write('MZ'); bytes.writeUInt32LE(128, 60); bytes.write('PE\0\0', 128);
         bytes.writeUInt16LE(0x8664, 132); bytes.writeUInt16LE(0x20b, 152);
+        bytes.writeUInt16LE(240, 148); // complete PE32+ optional header
+        bytes.writeUInt16LE(name.endsWith('IssuedInteractionOperator.exe') ? 2 : 3, 220);
       } else bytes.write('export {};');
       await writeFile(file, bytes);
     }
@@ -62,6 +65,23 @@ test('payload rejects proof fixtures, extra credentials, missing modules and non
   });
 });
 
+test('protected operator command and issued client must use distinct PE subsystems', async () => {
+  await fixture(async options => {
+    const issued = join(options.root, paths.at(-1));
+    const bytes = await readFile(issued);
+    bytes.writeUInt16LE(3, 220);
+    await writeFile(issued, bytes);
+    await assert.rejects(createInteractionPayloadManifest(options), /subsystem/i);
+  });
+  await fixture(async options => {
+    const console = join(options.root, paths[3]);
+    const bytes = await readFile(console);
+    bytes.writeUInt16LE(2, 220);
+    await writeFile(console, bytes);
+    await assert.rejects(createInteractionPayloadManifest(options), /subsystem/i);
+  });
+});
+
 test('payload rejects changed bytes or unauthorized additional files after manifest creation', async () => {
   await fixture(async options => {
     await createInteractionPayloadManifest(options);
@@ -91,7 +111,7 @@ test('installed overlay verifies independently pinned manifest and both runtime 
     }
     await writeFile(join(options.root,'ordinary-application-file.txt'),'fixture');
     const installed = {...options,installed:true,expectedManifestSha256};
-    assert.equal((await verifyInteractionPayload(installed)).files.length,6);
+    assert.equal((await verifyInteractionPayload(installed)).files.length,7);
     await assert.rejects(verifyInteractionPayload({...installed,expectedManifestSha256:undefined}));
     await assert.rejects(verifyInteractionPayload({...installed,expectedManifestSha256:'0'.repeat(64)}));
     const changed = Buffer.from(bytes); changed[200] = 1;

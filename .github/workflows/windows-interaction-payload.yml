@@ -40,7 +40,7 @@ jobs:
           rustup toolchain install 1.91.1 --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
           $manifest = 'native/authority-service/Cargo.toml'
-          cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-commission
+          cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator --bin rdc-interaction-commission
           if ($LASTEXITCODE -ne 0) { throw 'Native interaction build failed' }
           $registrationResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture)
           $registrationCode = $LASTEXITCODE
@@ -151,6 +151,7 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-launcher.exe') -Destination (Join-Path $stage 'RDesktopCommander.InteractionLauncher.exe')
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-host.exe') -Destination (Join-Path $stage 'interaction-host/RDesktopCommander.InteractionHost.exe')
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-operator.exe') -Destination (Join-Path $stage 'interaction-operator/RDesktopCommander.InteractionOperator.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-issued-operator.exe') -Destination (Join-Path $stage 'interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe')
           Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-commission.exe') -Destination (Join-Path $stage 'interaction-commission/RDesktopCommander.InteractionCommission.exe')
           Copy-Item -LiteralPath 'dist/interaction-host.bundle.mjs' -Destination (Join-Path $stage 'interaction-host/dist/interaction-host.bundle.mjs')
           $workerOutput = Join-Path $env:RUNNER_TEMP 'rdc-worker-build'

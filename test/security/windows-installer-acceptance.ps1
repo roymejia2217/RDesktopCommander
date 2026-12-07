@@ -340,6 +340,7 @@ public static class JdcInstallerAccessProbe {
       'interaction-host\dist','interaction-host\dist\interaction-host.bundle.mjs',
       'interaction-host\runtime','interaction-host\runtime\node.exe',
       'interaction-operator','interaction-operator\RDesktopCommander.InteractionOperator.exe',
+      'interaction-operator\RDesktopCommander.IssuedInteractionOperator.exe',
       'interaction-commission','interaction-commission\RDesktopCommander.InteractionCommission.exe',
       'tools\tunnel-client\tunnel-client.exe','operator-ui-manifest.json','unins000.exe','unins000.dat')) {
     $item = Get-Item -LiteralPath (Join-Path $expectedRoot $relative) -Force

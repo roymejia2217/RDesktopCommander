@@ -2,7 +2,8 @@
 //! The installed operator policy gates protected session admission. The
 //! independently issued host transport and installer remain separate boundaries.
 pub use crate::windows_interaction_authorization::{
-    request_issued_operator_window, request_operator_window, OperatorWindowSelection,
+    request_issued_operator_window, request_issued_operator_window_diagnosed,
+    request_operator_window, OperatorWindowSelection,
 };
 use crate::{
     windows_interaction_session::{SessionLease, SessionRevocation},
@@ -61,6 +62,7 @@ enum LifecycleFailure {
     Cleanup,
     OperatorPolicy,
     OperatorAdmission,
+    OperatorAdmissionStage(crate::windows_interaction_authorization::OperatorAdmissionFailure),
 }
 
 impl LifecycleFailure {
@@ -75,6 +77,7 @@ impl LifecycleFailure {
             Self::Cleanup => 36,
             Self::OperatorPolicy => 37,
             Self::OperatorAdmission => 38,
+            Self::OperatorAdmissionStage(stage) => stage as u32,
         }
     }
 }
@@ -272,7 +275,7 @@ fn run_operator_authorized_session() -> Result<(), IdentityDenied> {
         // requires worker-session consent before any granting receipt.
         let selection = policy
             .receive(proposal, pipe, &controls.pending)
-            .map_err(|_| LifecycleFailure::OperatorAdmission)?;
+            .map_err(LifecycleFailure::OperatorAdmissionStage)?;
         controls
             .bind(selection.revocation())
             .map_err(|_| LifecycleFailure::Revoked)?;

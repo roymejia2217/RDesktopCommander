@@ -237,7 +237,11 @@ and worker session drift deny. The operator's B/C receipts never renew the
 underlying session grant.
 
 The candidate launcher separates account-authenticated proposals from granting
-receipts. It checks the connector's kernel account, logon and session against
+receipts. The public console command and the service-issued headless client are
+separate fixed binaries in the same protected operator directory. Commissioning
+pins both images and denies missing or additional entries. The package manifest
+requires Windows CUI for the public command and Windows GUI for the issued
+client; the latter creates no console or interactive desktop window. It checks the connector's kernel account, logon and session against
 a verified limited primary token, launches the fixed protected operator image,
 and retains the actual process/thread handles and job. Only that issued child
 may use the grant pipe; its selection must match the original proposal exactly.

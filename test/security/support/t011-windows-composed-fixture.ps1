@@ -90,8 +90,9 @@ function Initialize-ComposedFixture {
     }
     $composed.Client = Join-Path $operatorDir 'jdc-interaction-scm-proof.exe'
     Copy-ComposedFile (Join-Path $native 'jdc-interaction-scm-proof.exe') $composed.Client @($account.SID)
-    $issuedOperatorExe = Join-Path $issuedOperatorDir 'RDesktopCommander.InteractionOperator.exe'
-    Copy-ComposedFile (Join-Path $native 'rdc-interaction-operator.exe') $issuedOperatorExe @($account.SID)
+    $issuedOperatorExe = Join-Path $issuedOperatorDir 'RDesktopCommander.IssuedInteractionOperator.exe'
+    Copy-ComposedFile (Join-Path $native 'rdc-interaction-issued-operator.exe') $issuedOperatorExe @($account.SID)
+    Copy-ComposedFile (Join-Path $native 'rdc-interaction-operator.exe') (Join-Path $issuedOperatorDir 'RDesktopCommander.InteractionOperator.exe') @($account.SID)
     Set-ExactRoot $issuedOperatorDir @($account.SID) -Final
     $workerExe = Join-Path $workerDir 'RDesktopCommander.InteractionWorker.exe'
     $fixtureExe = Join-Path $fixtureDir 'RDesktopCommander.InteractionFixture.exe'

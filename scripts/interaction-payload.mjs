@@ -16,6 +16,7 @@ export const INTERACTION_PAYLOAD_FILES = Object.freeze([
   'interaction-operator/RDesktopCommander.InteractionOperator.exe',
   'interaction-worker/RDesktopCommander.InteractionWorker.exe',
   'interaction-commission/RDesktopCommander.InteractionCommission.exe',
+  'interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe',
 ]);
 const directories = Object.freeze(['interaction-host', 'interaction-host/dist', 'interaction-operator', 'interaction-worker', 'interaction-commission']);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -47,16 +48,26 @@ async function regular(root, path, maximum) {
   }
   assert.fail('Empty interaction payload path');
 }
-function pe64(bytes) {
+function pe64(bytes, subsystem) {
   assert.ok(bytes.length >= 64 && bytes.readUInt16LE(0) === 0x5a4d, 'Expected Windows PE');
   const offset = bytes.readUInt32LE(60);
   assert.ok(offset >= 64 && offset <= bytes.length - 26 && bytes.readUInt32LE(offset) === 0x4550 &&
     bytes.readUInt16LE(offset + 4) === 0x8664 && bytes.readUInt16LE(offset + 24) === 0x20b,
     'Expected AMD64 PE32+ executable');
+  if (subsystem !== undefined) {
+    const optionalHeaderBytes = bytes.readUInt16LE(offset + 20);
+    assert.ok(optionalHeaderBytes >= 70 && offset + 24 + optionalHeaderBytes <= bytes.length,
+      'Invalid PE subsystem header');
+    assert.equal(bytes.readUInt16LE(offset + 24 + 68), subsystem, 'Unexpected operator PE subsystem');
+  }
 }
 async function record(root, path) {
   const bytes = await regular(root, path, 180 * 1024 * 1024);
-  if (path.endsWith('.exe')) pe64(bytes);
+  if (path.endsWith('.exe')) {
+    const subsystem = path === 'interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe' ? 2 :
+      path === 'interaction-operator/RDesktopCommander.InteractionOperator.exe' ? 3 : undefined;
+    pe64(bytes, subsystem);
+  }
   return {path, byteLength:bytes.length, sha256:hash(bytes)};
 }
 async function inventory(root, {installed = false, hasManifest = false} = {}) {

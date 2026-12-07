@@ -150,7 +150,7 @@ test('Windows mutation probe preserves the primary error and skips unneeded clea
 test('native interaction payload is installed only in the protected candidate and independently checked', () => {
   const block = installer.match(/#ifdef JDC_PROTECTED_INSTALL\s*Source: "\{#InteractionPayloadDir\}\\RDesktopCommander\.InteractionLauncher\.exe";[\s\S]*?#endif/);
   assert.ok(block);
-  for (const name of ['RDesktopCommander.InteractionHost.exe','interaction-host.bundle.mjs','RDesktopCommander.InteractionOperator.exe','RDesktopCommander.InteractionWorker.exe','RDesktopCommander.InteractionCommission.exe','interaction-payload-manifest.json']) assert.ok(block[0].includes(name), name);
+  for (const name of ['RDesktopCommander.InteractionHost.exe','interaction-host.bundle.mjs','RDesktopCommander.InteractionOperator.exe','RDesktopCommander.IssuedInteractionOperator.exe','RDesktopCommander.InteractionWorker.exe','RDesktopCommander.InteractionCommission.exe','interaction-payload-manifest.json']) assert.ok(block[0].includes(name), name);
   assert.match(block[0], /Source: "\{#InputDir\}\\runtime\\node\.exe"; DestDir: "\{app\}\\interaction-host\\runtime"/);
   assert.doesNotMatch(block[0], /server\.key|interaction-policy\.json|interaction-services\.receipt|scm-proof/);
   assert.match(workflow, /-InteractionWorkerSha256/);

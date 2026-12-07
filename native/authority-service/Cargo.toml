@@ -57,6 +57,10 @@ name = "rdc-interaction-operator"
 path = "src/windows_interaction_operator_main.rs"
 
 [[bin]]
+name = "rdc-interaction-issued-operator"
+path = "src/windows_interaction_issued_operator_main.rs"
+
+[[bin]]
 name = "rdc-interaction-commission"
 path = "src/windows_interaction_commission_main.rs"
 

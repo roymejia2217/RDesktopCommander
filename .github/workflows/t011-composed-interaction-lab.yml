@@ -82,7 +82,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.91.1 build --locked --manifest-path $manifest --features scm-interaction-proof --bin jdc-interaction-scm-proof
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.91.1 build --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator
+          cargo +1.91.1 build --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($kind in @('Fixture','Worker')) {
             $base = 'companion/windows-ui/RDesktopCommander.Interaction' + $kind

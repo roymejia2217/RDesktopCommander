@@ -124,7 +124,7 @@ test('protected installer consumes exact native interaction artifact, without pr
   assert.match(build.run, /node scripts\/build-interaction-host\.mjs/);
   assert.match(build.run, /dotnet restore \$project --locked-mode/);
   assert.match(build.run, /dotnet publish \$project -c Release --no-restore/);
-  for (const binary of ['rdc-interaction-launcher', 'rdc-interaction-host', 'rdc-interaction-operator', 'rdc-interaction-commission']) assert.ok(build.run.includes('--bin ' + binary));
+  for (const binary of ['rdc-interaction-launcher', 'rdc-interaction-host', 'rdc-interaction-operator', 'rdc-interaction-issued-operator', 'rdc-interaction-commission']) assert.ok(build.run.includes('--bin ' + binary));
   const download = consumer.steps[position(consumer.steps, 'interaction_payload_download')];
   const verify = consumer.steps[position(consumer.steps, 'interaction_payload_verify')];
   assert.match(download.with['artifact-ids'], /needs\.windows-interaction-payload\.outputs\.artifact_id/);

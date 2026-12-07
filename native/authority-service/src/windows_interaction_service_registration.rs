@@ -1070,7 +1070,7 @@ impl CommissionFailure {
 struct PreparedRegistration {
     root: PathBuf,
     policy: OperatorPolicy,
-    _payloads: [File; 4],
+    _payloads: [File; 5],
     manager: ServiceManager,
     instance: String,
     plan: RegistrationPlan,
@@ -1108,6 +1108,12 @@ impl PreparedRegistration {
             policy.operator_sid(),
         )
         .map_err(|_| F::OperatorCustody)?;
+        let issued_operator = CrossSessionInteractionWorker::open_payload(
+            &operator_dir.join("RDesktopCommander.IssuedInteractionOperator.exe"),
+            false,
+            policy.operator_sid(),
+        )
+        .map_err(|_| F::OperatorCustody)?;
         HostPayload::check_required_layout(&root.join("interaction-host")).map_err(|error| {
             match error {
                 HostLayoutFailure::Payload => F::HostPayload,
@@ -1135,7 +1141,13 @@ impl PreparedRegistration {
             _lock: lock,
             root,
             policy,
-            _payloads: [worker_dir_pin, worker, operator_dir_pin, operator],
+            _payloads: [
+                worker_dir_pin,
+                worker,
+                operator_dir_pin,
+                operator,
+                issued_operator,
+            ],
             manager,
             instance,
             plan,

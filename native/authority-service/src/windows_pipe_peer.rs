@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     mem::{size_of, MaybeUninit},
-    os::windows::io::{AsRawHandle, BorrowedHandle},
+    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     ptr,
 };
 use windows_sys::Win32::{
@@ -182,6 +182,33 @@ pub(crate) fn observe_client_logon_after_read(
             authentication,
         })
     })
+}
+
+/// Retain the kernel-observed proposal connector for primary-token queries.
+/// This handle proves neither trusted issuance nor authorization.
+pub(crate) fn retain_proposal_connector(
+    pipe: BorrowedHandle<'_>,
+) -> Result<OwnedHandle, IdentityDenied> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let mut pid = 0;
+    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
+        return Err(IdentityDenied);
+    }
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(IdentityDenied);
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    verify_live_issued_peer_after_read(pipe, process.as_handle())?;
+    Ok(process)
 }
 
 /// Match the actual connected named-pipe origin against a *real, retained*

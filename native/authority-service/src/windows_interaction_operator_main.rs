@@ -1,9 +1,9 @@
 #[cfg(windows)]
+mod windows_interaction_operator_args;
+#[cfg(windows)]
 mod native {
     use jdc_authority_service::{
-        windows_interaction_lifecycle::{
-            request_issued_operator_window, request_operator_window, OperatorWindowSelection,
-        },
+        windows_interaction_lifecycle::{request_operator_window, OperatorWindowSelection},
         IdentityDenied,
     };
     use std::{
@@ -11,44 +11,8 @@ mod native {
         process::ExitCode,
     };
 
-    fn canonical_number<T: std::str::FromStr + ToString>(s: &str) -> Result<T, IdentityDenied> {
-        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(IdentityDenied);
-        }
-        let value: T = s.parse().map_err(|_| IdentityDenied)?;
-        if value.to_string() != s {
-            return Err(IdentityDenied);
-        }
-        Ok(value)
-    }
-
     fn parse_selection(args: &[String]) -> Result<OperatorWindowSelection, IdentityDenied> {
-        let [command, session, pid, hwnd, created, seconds, channel] = args else {
-            return Err(IdentityDenied);
-        };
-        if !matches!(command.as_str(), "approve" | "--issued-approval")
-            || channel.len() != 32
-            || !channel
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(IdentityDenied);
-        }
-        let mut id = [0; 16];
-        for (i, byte) in id.iter_mut().enumerate() {
-            *byte =
-                u8::from_str_radix(&channel[i * 2..i * 2 + 2], 16).map_err(|_| IdentityDenied)?;
-        }
-        let selection = OperatorWindowSelection {
-            session_id: canonical_number(session)?,
-            process_id: canonical_number(pid)?,
-            window: canonical_number(hwnd)?,
-            process_creation_time: canonical_number(created)?,
-            duration_seconds: canonical_number(seconds)?,
-            channel: id,
-        };
-        selection.validate()?;
-        Ok(selection)
+        super::windows_interaction_operator_args::parse_selection(args, "approve")
     }
 
     fn confirm_and_submit(
@@ -88,16 +52,7 @@ mod native {
             eprintln!("Invalid selection. {USAGE}");
             return ExitCode::from(2);
         };
-        // The server, not this flag, decides whether this is the exact
-        // child that it created and retained. This mode grants no capability
-        // to a manually launched copy and never displays an approval prompt.
-        if args[0] == "--issued-approval" {
-            return if request_issued_operator_window(&selection).is_ok() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(4)
-            };
-        }
+        // The public command only submits proposals after human confirmation.
         let input = io::stdin();
         let output = io::stdout();
         if !input.is_terminal() || !output.is_terminal() {
@@ -174,6 +129,9 @@ mod native {
                 assert!(parse_selection(&invalid).is_err());
             }
             assert!(parse_selection(&args[..6]).is_err());
+            let mut issued = args;
+            issued[0] = "--issued-approval".into();
+            assert!(parse_selection(&issued).is_err());
         }
 
         #[test]

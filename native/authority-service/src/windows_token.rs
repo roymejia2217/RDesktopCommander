@@ -329,8 +329,15 @@ fn open_current_process_token() -> Result<Handle, TokenUnverifiable> {
 }
 
 fn open_process_token(process: HANDLE) -> Result<Handle, TokenUnverifiable> {
+    open_process_token_with_access(process, TOKEN_QUERY)
+}
+
+fn open_process_token_with_access(
+    process: HANDLE,
+    access: u32,
+) -> Result<Handle, TokenUnverifiable> {
     let mut raw: HANDLE = ptr::null_mut();
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
+    if unsafe { OpenProcessToken(process, access, &mut raw) } == 0 || raw.is_null() {
         return Err(TokenUnverifiable);
     }
     Ok(Handle(raw))
@@ -1337,15 +1344,9 @@ impl OperatorProposalToken {
         worker: &[u8],
     ) -> Result<Self, crate::IdentityDenied> {
         use crate::{windows_pipe_peer as peer, IdentityDenied};
-        use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::{
-            Security::{
-                DuplicateTokenEx, SecurityIdentification, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-            },
-            System::{
-                Pipes::GetNamedPipeClientProcessId,
-                Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
-            },
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::Security::{
+            DuplicateTokenEx, SecurityIdentification, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
         };
         require_interaction_launcher_identity().map_err(|_| IdentityDenied)?;
         let observed = peer::observe_client_logon_after_read(pipe)?;
@@ -1356,35 +1357,10 @@ impl OperatorProposalToken {
         {
             return Err(IdentityDenied);
         }
-        let mut pid = 0u32;
-        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
-            return Err(IdentityDenied);
-        }
-        let raw = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                pid,
-            )
-        };
-        if raw.is_null() {
-            return Err(IdentityDenied);
-        }
-        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-        peer::verify_live_issued_peer_after_read(pipe, process.as_handle())?;
-        let mut raw = ptr::null_mut();
-        if unsafe {
-            OpenProcessToken(
-                process.as_raw_handle(),
-                TOKEN_QUERY | TOKEN_DUPLICATE,
-                &mut raw,
-            )
-        } == 0
-            || raw.is_null()
-        {
-            return Err(IdentityDenied);
-        }
-        let source = Handle(raw);
+        let process = peer::retain_proposal_connector(pipe)?;
+        let source =
+            open_process_token_with_access(process.as_raw_handle(), TOKEN_QUERY | TOKEN_DUPLICATE)
+                .map_err(|_| IdentityDenied)?;
         let stamp = observe_interactive_worker_token(source.0, observed.session)
             .map_err(|_| IdentityDenied)?;
         if !operator_proposal_matches(&stamp, &observed, operator, worker)

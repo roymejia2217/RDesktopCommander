@@ -285,31 +285,40 @@ impl IssuedOperator {
     pub(crate) fn launch(
         token: crate::windows_token::OperatorProposalToken,
         proposal: &crate::windows_interaction_authorization::OperatorRequest,
-    ) -> Result<Self, IdentityDenied> {
+    ) -> Result<Self, crate::windows_interaction_authorization::OperatorAdmissionFailure> {
+        use crate::windows_interaction_authorization::OperatorAdmissionFailure as F;
         crate::windows_token::require_interaction_launcher_identity()
-            .map_err(|_| IdentityDenied)?;
-        let launcher = std::env::current_exe().map_err(|_| IdentityDenied)?;
+            .map_err(|_| F::IssueIdentity)?;
+        let launcher = std::env::current_exe().map_err(|_| F::IssuePayload)?;
         let directory = launcher
             .parent()
-            .ok_or(IdentityDenied)?
+            .ok_or(F::IssuePayload)?
             .join("interaction-operator");
-        let image = directory.join("RDesktopCommander.InteractionOperator.exe");
+        let image = directory.join("RDesktopCommander.IssuedInteractionOperator.exe");
         let directory_pin =
-            CrossSessionInteractionWorker::open_payload(&directory, true, token.user_sid())?;
+            CrossSessionInteractionWorker::open_payload(&directory, true, token.user_sid())
+                .map_err(|_| F::IssuePayload)?;
         let image_pin =
-            CrossSessionInteractionWorker::open_payload(&image, false, token.user_sid())?;
-        let job = crate::windows_sdk_job::SdkJob::new_local()?;
+            CrossSessionInteractionWorker::open_payload(&image, false, token.user_sid())
+                .map_err(|_| F::IssuePayload)?;
+        let job = crate::windows_sdk_job::SdkJob::new_local().map_err(|_| F::IssueJob)?;
         let mut child = CrossSessionInteractionWorker::create_suspended_for_token(
             token.borrow_handle(),
             &image,
             &proposal.issued_arguments(),
             &job,
             true,
-        )?;
-        token.verify_child(child.process_handle())?;
-        job.verify_member(child.process_handle())?;
-        child.primary_thread_identity()?;
-        child.resume()?;
+        )
+        .map_err(|_| F::Issue)?;
+        token
+            .verify_child(child.process_handle())
+            .map_err(|_| F::IssueChildToken)?;
+        job.verify_member(child.process_handle())
+            .map_err(|_| F::IssueJob)?;
+        child
+            .primary_thread_identity()
+            .map_err(|_| F::IssueThread)?;
+        child.resume().map_err(|_| F::IssueResume)?;
         let issued = Self {
             job,
             child,
@@ -317,10 +326,39 @@ impl IssuedOperator {
             _directory: directory_pin,
             _image: image_pin,
         };
-        issued.check_live()?;
+        issued.check_startup_live()?;
         Ok(issued)
     }
 
+    fn check_startup_live(
+        &self,
+    ) -> Result<(), crate::windows_interaction_authorization::OperatorAdmissionFailure> {
+        use crate::windows_interaction_authorization::OperatorAdmissionFailure as F;
+        let observed = self
+            .token
+            .verify_child(self.child.process_handle())
+            .map_err(|_| F::IssueLiveToken)
+            .and_then(|_| {
+                self.job
+                    .verify_member(self.child.process_handle())
+                    .map_err(|_| F::IssueLiveJob)
+            });
+        if let Err(stage) = observed {
+            if let Ok(code) = self.child.exit_code() {
+                return Err(issued_operator_exit_failure(code));
+            }
+            return Err(stage);
+        }
+        if let Ok(code) = self.child.exit_code() {
+            return Err(issued_operator_exit_failure(code));
+        }
+        if unsafe { WaitForSingleObject(self.child.process_handle().as_raw_handle(), 0) }
+            != windows_sys::Win32::Foundation::WAIT_TIMEOUT
+        {
+            return Err(F::IssueLive);
+        }
+        Ok(())
+    }
     pub(crate) fn process_handle(&self) -> BorrowedHandle<'_> {
         self.child.process_handle()
     }
@@ -335,6 +373,24 @@ impl IssuedOperator {
             return Err(IdentityDenied);
         }
         Ok(())
+    }
+}
+
+fn issued_operator_exit_failure(
+    code: u32,
+) -> crate::windows_interaction_authorization::OperatorAdmissionFailure {
+    use crate::windows_interaction_authorization::OperatorAdmissionFailure as F;
+    match code {
+        2 | 21 => F::IssueChildArguments,
+        22 | 23 => F::IssueChildConnectService,
+        24 => F::IssueChildObserveService,
+        25 => F::IssueChildConnectPipe,
+        26 => F::IssueChildAttestPipe,
+        27 => F::IssueChildWrite,
+        28..=31 => F::IssueChildReceipt,
+        4 | 20 => F::IssueChildProtocol,
+        0xc0000142 | 0xc0000135 | 0xc000007b | 0xc0000005 => F::IssueChildInitialization,
+        _ => F::IssueChildUnexpectedExit,
     }
 }
 
@@ -1689,6 +1745,18 @@ impl Drop for IssuedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn issued_operator_early_exit_is_never_a_readiness_verdict() {
+        use crate::windows_interaction_authorization::OperatorAdmissionFailure as F;
+        assert_eq!(issued_operator_exit_failure(0), F::IssueChildUnexpectedExit);
+        assert_eq!(issued_operator_exit_failure(2), F::IssueChildArguments);
+        assert_eq!(issued_operator_exit_failure(25), F::IssueChildConnectPipe);
+        assert_eq!(
+            issued_operator_exit_failure(0xc0000142),
+            F::IssueChildInitialization
+        );
+    }
+
     #[test]
     fn issued_operator_never_requests_worker_interactive_desktop() {
         assert_eq!(interaction_launch_desktop(true).unwrap(), vec![0]);

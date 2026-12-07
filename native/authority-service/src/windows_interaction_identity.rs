@@ -79,6 +79,10 @@ fn policy_objects(root: &Path) -> Vec<(PathBuf, bool)> {
             root.join("interaction-operator/RDesktopCommander.InteractionOperator.exe"),
             false,
         ),
+        (
+            root.join("interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe"),
+            false,
+        ),
     ]
 }
 fn role_acl(pair: &IdentityPair, index: usize) -> Result<Descriptor, IdentityDenied> {
@@ -116,18 +120,27 @@ fn policy_pin(path: &Path) -> Result<(File, IdentityPair), IdentityDenied> {
 fn inventory_role_directory(
     root: &Path,
     role: &str,
-    executable: &str,
+    executables: &[&str],
 ) -> Result<(), IdentityDenied> {
     let folder = root.join(role);
-    let mut entries = fs::read_dir(&folder).map_err(|_| IdentityDenied)?;
-    let entry = entries
-        .next()
-        .ok_or(IdentityDenied)?
-        .map_err(|_| IdentityDenied)?;
-    if entry.file_name() != OsStr::new(executable) || entries.next().is_some() {
-        return Err(IdentityDenied);
+    let mut expected = executables
+        .iter()
+        .copied()
+        .map(OsStr::new)
+        .collect::<Vec<_>>();
+    for entry in fs::read_dir(&folder).map_err(|_| IdentityDenied)? {
+        let name = entry.map_err(|_| IdentityDenied)?.file_name();
+        let index = expected
+            .iter()
+            .position(|item| *item == name.as_os_str())
+            .ok_or(IdentityDenied)?;
+        expected.swap_remove(index);
     }
-    Ok(())
+    if expected.is_empty() {
+        Ok(())
+    } else {
+        Err(IdentityDenied)
+    }
 }
 struct RolePin {
     file: File,
@@ -142,15 +155,18 @@ fn pin_roles(
     inventory_role_directory(
         root,
         "interaction-worker",
-        "RDesktopCommander.InteractionWorker.exe",
+        &["RDesktopCommander.InteractionWorker.exe"],
     )?;
     inventory_role_directory(
         root,
         "interaction-operator",
-        "RDesktopCommander.InteractionOperator.exe",
+        &[
+            "RDesktopCommander.InteractionOperator.exe",
+            "RDesktopCommander.IssuedInteractionOperator.exe",
+        ],
     )?;
     let admin = Descriptor::parse(RECEIPT_ACL)?;
-    let mut objects = Vec::with_capacity(6);
+    let mut objects = Vec::with_capacity(policy_objects(root).len());
     for (index, (path, directory)) in policy_objects(root).iter().enumerate() {
         let file = open_host_acl_object(path, *directory)?;
         if !directory && file.metadata().map_err(|_| IdentityDenied)?.len() == 0 {
@@ -343,6 +359,23 @@ mod tests {
     }
 
     #[test]
+    fn operator_directory_requires_exact_console_and_issued_images() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("interaction-operator");
+        fs::create_dir(&directory).unwrap();
+        let expected = [
+            "RDesktopCommander.InteractionOperator.exe",
+            "RDesktopCommander.IssuedInteractionOperator.exe",
+        ];
+        fs::write(directory.join(expected[0]), b"fixture").unwrap();
+        assert!(inventory_role_directory(root.path(), "interaction-operator", &expected).is_err());
+        fs::write(directory.join(expected[1]), b"fixture").unwrap();
+        assert!(inventory_role_directory(root.path(), "interaction-operator", &expected).is_ok());
+        fs::write(directory.join("extra.exe"), b"fixture").unwrap();
+        assert!(inventory_role_directory(root.path(), "interaction-operator", &expected).is_err());
+    }
+
+    #[test]
     fn identity_roles_reject_same_account_and_noncanonical_sid() {
         let operator = "S-1-5-21-10-20-30-1001";
         let worker = "S-1-5-21-10-20-30-1002";
@@ -372,6 +405,7 @@ mod tests {
             "RDesktopCommander.InteractionLauncher.exe",
             "interaction-worker/RDesktopCommander.InteractionWorker.exe",
             "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe",
             "interaction-host/RDesktopCommander.InteractionHost.exe",
             "interaction-host/runtime/node.exe",
             "interaction-host/dist/interaction-host.bundle.mjs",
@@ -433,6 +467,7 @@ mod tests {
         for path in [
             "RDesktopCommander.InteractionLauncher.exe",
             "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe",
             "interaction-worker/RDesktopCommander.InteractionWorker.exe",
             "interaction-host/RDesktopCommander.InteractionHost.exe",
         ] {
@@ -636,6 +671,7 @@ mod tests {
             "RDesktopCommander.InteractionLauncher.exe",
             "interaction-worker/RDesktopCommander.InteractionWorker.exe",
             "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe",
         ] {
             create_file(&root.join(name), &safe);
         }
@@ -653,6 +689,7 @@ mod tests {
             "RDesktopCommander.InteractionLauncher.exe",
             "interaction-worker/RDesktopCommander.InteractionWorker.exe",
             "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe",
         ] {
             create_file(&bad.join(name), &safe);
         }
@@ -674,6 +711,7 @@ mod tests {
             "RDesktopCommander.InteractionLauncher.exe",
             "interaction-worker/RDesktopCommander.InteractionWorker.exe",
             "interaction-operator/RDesktopCommander.InteractionOperator.exe",
+            "interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe",
         ] {
             enrollment::new_file(&root.join(name), b"fixture").unwrap();
         }

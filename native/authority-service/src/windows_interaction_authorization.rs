@@ -249,6 +249,48 @@ fn request_worker_wts_consent(
     worker_wts_consent_verdict(delivered, response, cancellation.is_revoked())
 }
 
+// Stable SCM diagnostics disclose only the failed admission stage. They are
+// never authorization evidence and do not carry account, token or frame data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum OperatorAdmissionFailure {
+    RolePolicy = 160,
+    ProposalConnect = 161,
+    ProposalRead = 162,
+    ProposalIdentity = 163,
+    ProposalFrame = 164,
+    ProposalToken = 165,
+    ProposalAck = 166,
+    Issue = 167,
+    IssuedFrame = 168,
+    Selection = 169,
+    Consent = 170,
+    IssueIdentity = 171,
+    IssuePayload = 172,
+    IssueJob = 173,
+    IssueChildToken = 174,
+    IssueThread = 175,
+    IssueResume = 176,
+    IssueLive = 177,
+    IssueLiveToken = 178,
+    IssueLiveJob = 179,
+    IssueChildArguments = 180,
+    IssueChildProtocol = 181,
+    IssueChildInitialization = 182,
+    IssueChildUnexpectedExit = 183,
+    IssueChildConnectService = 184,
+    IssueChildObserveService = 185,
+    IssueChildConnectPipe = 186,
+    IssueChildAttestPipe = 187,
+    IssueChildWrite = 188,
+    IssueChildReceipt = 189,
+}
+impl From<IdentityDenied> for OperatorAdmissionFailure {
+    fn from(_: IdentityDenied) -> Self {
+        Self::Selection
+    }
+}
+
 fn receive_authenticated_request(
     pipe: &InteractionPipe,
     cancellation: &SessionRevocation,
@@ -256,11 +298,25 @@ fn receive_authenticated_request(
     operator: &[u8],
     worker: &[u8],
 ) -> Result<OperatorRequest, IdentityDenied> {
+    receive_authenticated_request_diagnosed(pipe, cancellation, deadline, operator, worker)
+        .map_err(|_| IdentityDenied)
+}
+
+fn receive_authenticated_request_diagnosed(
+    pipe: &InteractionPipe,
+    cancellation: &SessionRevocation,
+    deadline: std::time::Instant,
+    operator: &[u8],
+    worker: &[u8],
+) -> Result<OperatorRequest, OperatorAdmissionFailure> {
     use crate::windows_bounded_pipe_io as io;
     use std::ptr;
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-    io::connect_cancellable(pipe.handle(), deadline, Some(cancellation.event()))?;
+    use OperatorAdmissionFailure as F;
+    io::connect_cancellable(pipe.handle(), deadline, Some(cancellation.event()))
+        .map_err(|_| F::ProposalConnect)?;
     let mut frame = [0u8; REQUEST_BYTES];
+    let mut identity_failed = false;
     io::read_checked_cancellable(
         pipe.handle(),
         &mut frame,
@@ -268,10 +324,19 @@ fn receive_authenticated_request(
         Some(cancellation.event()),
         &mut |_| {},
         || {
-            let peer = crate::windows_pipe_peer::observe_client_sid_after_read(pipe.handle())?;
-            require_operator(operator, worker, &peer)
+            let result = crate::windows_pipe_peer::observe_client_sid_after_read(pipe.handle())
+                .and_then(|peer| require_operator(operator, worker, &peer));
+            identity_failed = result.is_err();
+            result
         },
-    )?;
+    )
+    .map_err(|_| {
+        if identity_failed {
+            F::ProposalIdentity
+        } else {
+            F::ProposalRead
+        }
+    })?;
     let mut queued = 0u32;
     if unsafe {
         PeekNamedPipe(
@@ -286,11 +351,11 @@ fn receive_authenticated_request(
         || queued != 0
         || cancellation.is_revoked()
     {
-        return Err(IdentityDenied);
+        return Err(F::ProposalFrame);
     }
     // The listener is consumed after this request. Later bytes cannot grant
     // another selection or extend the authorized session.
-    OperatorRequest::decode(&frame)
+    OperatorRequest::decode(&frame).map_err(|_| F::ProposalFrame)
 }
 
 /// A matching Windows account SID is only a proposal, never an issued grant.
@@ -799,18 +864,22 @@ impl OperatorPolicy {
         proposal: InteractionPipe,
         pipe: InteractionPipe,
         cancellation: &SessionRevocation,
-    ) -> Result<OperatorSelection, IdentityDenied> {
+    ) -> Result<OperatorSelection, OperatorAdmissionFailure> {
         use crate::{
             windows_bounded_pipe_io as io, windows_issued_client::IssuedOperator,
             windows_token::OperatorProposalToken,
         };
+        use OperatorAdmissionFailure as F;
         // Revalidate the actual SAM roles before issuing anything. An
         // account-only request can propose a selection, never grant it.
         crate::windows_interaction_service_registration::check_provisioned_identities(
-            &crate::windows_interaction_pipe::sid_string(&self.operator)?,
-            &crate::windows_interaction_pipe::sid_string(&self.worker)?,
-        )?;
-        let proposed = receive_authenticated_request(
+            &crate::windows_interaction_pipe::sid_string(&self.operator)
+                .map_err(|_| F::RolePolicy)?,
+            &crate::windows_interaction_pipe::sid_string(&self.worker)
+                .map_err(|_| F::RolePolicy)?,
+        )
+        .map_err(|_| F::RolePolicy)?;
+        let proposed = receive_authenticated_request_diagnosed(
             &proposal,
             cancellation,
             io::deadline(Duration::from_secs(30))?,
@@ -821,13 +890,16 @@ impl OperatorPolicy {
             proposal.handle(),
             &self.operator,
             &self.worker,
-        )?;
+        )
+        .map_err(|_| F::ProposalToken)?;
         if cancellation.is_revoked() {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         // P is only a proposal progress marker. No capability or secret is
         // sent to this pipe; all granting receipts use the issued-child pipe.
-        proposal.write(b"P", io::deadline(Duration::from_secs(5))?)?;
+        proposal
+            .write(b"P", io::deadline(Duration::from_secs(5))?)
+            .map_err(|_| F::ProposalAck)?;
         let issued = IssuedOperator::launch(operator_token, &proposed)?;
         let request = receive_issued_operator_request(
             &pipe,
@@ -836,9 +908,12 @@ impl OperatorPolicy {
             &self.operator,
             &self.worker,
             Some(issued.process_handle()),
-        )?;
-        proposed.require_exact_proposal(&request)?;
-        issued.check_live()?;
+        )
+        .map_err(|_| F::IssuedFrame)?;
+        proposed
+            .require_exact_proposal(&request)
+            .map_err(|_| F::IssuedFrame)?;
+        issued.check_live().map_err(|_| F::IssuedFrame)?;
         proposal.write(b"I", io::deadline(Duration::from_secs(5))?)?;
         let lease = SessionLease::admit(
             request.session,
@@ -846,7 +921,7 @@ impl OperatorPolicy {
         )?;
         let token = InteractiveWorkerToken::acquire(&lease).map_err(|_| IdentityDenied)?;
         if token.user_sid() != self.worker {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         let raw = unsafe {
             OpenProcess(
@@ -856,7 +931,7 @@ impl OperatorPolicy {
             )
         };
         if raw.is_null() {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         let selected = unsafe { OwnedHandle::from_raw_handle(raw) };
         let (mut created, mut exited, mut kernel, mut user) = (
@@ -875,17 +950,17 @@ impl OperatorPolicy {
             )
         } == 0
         {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
         if ticks != request.created as u64 {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         token
             .verify_worker(selected.as_handle(), &lease)
             .map_err(|_| IdentityDenied)?;
         if cancellation.is_revoked() {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         // The operator SID alone is not user consent. Require the independent
         // worker-session owner to affirm via the Windows WTS OS message broker
@@ -896,13 +971,13 @@ impl OperatorPolicy {
             b"P",
             crate::windows_bounded_pipe_io::deadline(Duration::from_secs(5))?,
         )?;
-        request_worker_wts_consent(&request, cancellation)?;
+        request_worker_wts_consent(&request, cancellation).map_err(|_| F::Consent)?;
         token
             .verify_worker(selected.as_handle(), &lease)
             .map_err(|_| IdentityDenied)?;
         issued.check_live()?;
         if cancellation.is_revoked() {
-            return Err(IdentityDenied);
+            return Err(F::Selection);
         }
         // W is only a progress witness on the proposal pipe, not the A/B
         // authorization exchange. The protected child alone receives A.
@@ -970,7 +1045,15 @@ pub fn request_operator_window(selection: &OperatorWindowSelection) -> Result<()
 pub fn request_issued_operator_window(
     selection: &OperatorWindowSelection,
 ) -> Result<(), IdentityDenied> {
-    request_window_checked(selection, false, true, |_| {})
+    request_issued_operator_window_diagnosed(selection).map_err(|_| IdentityDenied)
+}
+
+/// A fixed non-sensitive client stage code. It is not admission evidence.
+pub fn request_issued_operator_window_diagnosed(
+    selection: &OperatorWindowSelection,
+) -> Result<(), u8> {
+    let mut stage = 0;
+    request_window_checked(selection, false, true, |value| stage = value).map_err(|_| 20 + stage)
 }
 
 fn operator_ready_deadline(seconds: u32) -> Result<std::time::Instant, IdentityDenied> {
@@ -1312,6 +1395,40 @@ pub(super) struct GrantedSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_failure_codes_distinguish_proposal_from_issuance_and_consent() {
+        use OperatorAdmissionFailure as F;
+        let stages = [
+            F::RolePolicy,
+            F::ProposalConnect,
+            F::ProposalRead,
+            F::ProposalIdentity,
+            F::ProposalFrame,
+            F::ProposalToken,
+            F::ProposalAck,
+            F::Issue,
+            F::IssuedFrame,
+            F::Selection,
+            F::Consent,
+        ];
+        let codes: std::collections::HashSet<_> = stages.iter().map(|v| *v as u32).collect();
+        assert_eq!(codes.len(), stages.len());
+        assert!(codes.iter().all(|code| (160..=170).contains(code)));
+        let issuance = [
+            F::IssueIdentity,
+            F::IssuePayload,
+            F::IssueJob,
+            F::IssueChildToken,
+            F::IssueThread,
+            F::IssueResume,
+            F::IssueLive,
+        ];
+        assert_eq!(
+            issuance.map(|v| v as u32),
+            [171, 172, 173, 174, 175, 176, 177]
+        );
+    }
 
     #[test]
     fn issued_operator_command_is_bound_to_exact_canonical_proposal() {
