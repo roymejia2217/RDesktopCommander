@@ -1282,6 +1282,71 @@ mod tests {
         }
     }
 
+    // Real test-harness subprocess, not an in-process thread or mocked SID.
+    #[test]
+    fn independent_same_sid_operator_client_subprocess() {
+        use std::io::{Read, Write};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION,
+            SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+        };
+        let Ok(name) = std::env::var("RDC_TEST_UNTRUSTED_OPERATOR_PIPE") else {
+            return;
+        };
+        let mut pipe = OpenOptions::new()
+            .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+            .open(name)
+            .unwrap();
+        let frame = OperatorWindowSelection {
+            session_id: 1,
+            process_id: 42,
+            window: 123,
+            process_creation_time: 456,
+            duration_seconds: 60,
+            channel: [0xa5; 16],
+        }
+        .encode()
+        .unwrap();
+        pipe.write_all(&frame).unwrap();
+        let _ = pipe.read(&mut [0u8; 1]);
+    }
+
+    #[test]
+    fn independent_unissued_same_sid_process_must_not_authorize_an_operator_selection() {
+        use crate::windows_bounded_pipe_io as io;
+        use std::process::{Command, Stdio};
+        let actual = crate::windows_pipe_peer::observe_process_sid().unwrap();
+        let worker = sid(1002);
+        assert_ne!(actual, worker);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(r"\\.\pipe\RDC-410-foreign-{}-{stamp}", std::process::id());
+        let pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "windows_interaction_authorization::tests::independent_same_sid_operator_client_subprocess"])
+            .env("RDC_TEST_UNTRUSTED_OPERATOR_PIPE", &name)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().unwrap();
+        let cancellation = SessionRevocation::new(0).unwrap();
+        let verdict = receive_authenticated_request(
+            &pipe,
+            &cancellation,
+            io::deadline(Duration::from_secs(8)).unwrap(),
+            &actual,
+            &worker,
+        );
+        drop(pipe);
+        assert!(
+            child.wait().unwrap().success(),
+            "real foreign client process failed"
+        );
+        assert!(verdict.is_err(),
+            "SECURITY GAP: an independently spawned process with the operator SID gained selection authority");
+    }
+
     #[test]
     fn operator_request_is_exactly_one_bounded_window_selection() {
         let mut bytes = [0u8; 48];
