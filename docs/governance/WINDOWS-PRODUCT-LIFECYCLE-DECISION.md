@@ -20,10 +20,20 @@ This is a **shipping-product contract**, not a procedure for an agent to configu
 4. A supported per-user existing installation is migrated by a versioned, owner-confirmed
    one-time transaction before the prior uninstall registration is retired. Neither migration
    nor upgrade silently adopts an unidentified installation, service, account or secret.
-5. Use the **existing official tunnel-client** with its supported profile and control-plane
-   APIs. Do not create a second remote tunnel or a custom provider protocol just for
-   Computer Use. Publish scoped tools on the ChatGPT-facing main MCP surface only through
-   a natively authenticated, independently authorized broker; no ambient shell/UI capability.
+5. The full Windows application and Computer Use lifecycle must be **locally usable
+   independently of any OpenAI Platform tunnel, subscription, hosted plugin or cloud login**.
+   The existing official `tunnel-client` remains an optional private development connector,
+   never a silently shared transport, per-device vendor credential or distribution promise.
+   OpenAI's Secure MCP Tunnel does not support public plugin submission/distribution:
+   https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+   Desktop-only local MCP plugin submission currently requires an approved/allowlisted
+   partner and a supported desktop session:
+   https://developers.openai.com/plugins/deploy/desktop-only
+   Public ChatGPT distribution is a **separately gated integration** using an officially
+   supported authenticated HTTPS MCP endpoint, or an authorized desktop-local plugin.
+   No public proxy, API key expense or extra tunnel is added without a product decision.
+   In every mode, only the natively authorized broker may expose scoped Computer Use
+   tools; never grant ambient shell/UI access or treat plain MCP transport as consent.
 ## Installation and activation
 
 6. Installation is standard GUI EXE + one OS elevation when the protected feature is chosen.
