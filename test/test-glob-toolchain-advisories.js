@@ -20,6 +20,19 @@ test('GHSA-g3hv-75wg-m249: no vulnerable minimatch 7.x-10.x remains', () => {
   });
   assert.deepEqual(affected, [], 'Dev toolchain must not pin vulnerable minimatch');
 });
+test('GHSA-3924-r96c-gp9w: vulnerable minimatch cache versions are absent', () => {
+  const affected = versions.filter(({ version }) => /^11\.0\.[6-9]$/.test(version));
+  assert.deepEqual(affected, [], 'minimatch 11.0.6 through 11.0.9 must not be locked');
+});
+test('GHSA-c6wh-w8c3-cv3g: current glob toolchain uses patched absolute ignore handling', () => {
+  const current = Object.entries(lock.packages)
+    .filter(([key, info]) => /(?:^|\/)node_modules\/glob$/.test(key) && /^14\./.test(info.version));
+  assert.ok(current.length > 0);
+  assert.ok(current.every(([, info]) => {
+    const [, minor, patch] = info.version.split('.').map(Number);
+    return minor > 0 || patch >= 6;
+  }));
+});
 test('legacy glob consumers retain their compatible minimatch versions', () => {
   // Do not globally force a breaking v11 onto ExcelJS/glob7/archiver.
   const legacy = versions.filter(({ version }) => /^([3456])\./.test(version));
