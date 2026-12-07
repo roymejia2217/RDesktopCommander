@@ -1,6 +1,7 @@
 //! Windows LSA local-private secret storage, pinned to an installation nonce.
 //! Does not create accounts, guess other apps' keys or consume request-supplied paths.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::{
     ptr,
     sync::atomic::{compiler_fence, Ordering},
@@ -53,6 +54,66 @@ impl OperatorSecret {
             difference |= a ^ b;
         }
         difference == 0
+    }
+    pub(crate) fn digest_for(&self, instance: &str) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"RDesktopCommander operator ownership v1");
+        hash.update(instance.as_bytes());
+        for unit in &self.0 {
+            hash.update(unit.to_le_bytes());
+        }
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+    pub(crate) fn generate() -> Result<Self, IdentityDenied> {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let mut entropy = [0u8; 32];
+        let result = unsafe {
+            BCryptGenRandom(
+                ptr::null_mut(),
+                entropy.as_mut_ptr(),
+                entropy.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if result != 0 {
+            entropy.fill(0);
+            return Err(IdentityDenied);
+        }
+        let mut bytes = [0u8; 69];
+        let alphabet = b"0123456789abcdef";
+        for (index, byte) in entropy.iter().enumerate() {
+            bytes[index * 2] = alphabet[usize::from(byte >> 4)];
+            bytes[index * 2 + 1] = alphabet[usize::from(byte & 15)];
+        }
+        bytes[64..].copy_from_slice(b"Aa1!Z");
+        let secret = Self::from_ascii(&bytes);
+        for b in &mut entropy {
+            unsafe { ptr::write_volatile(b, 0) };
+        }
+        for b in &mut bytes {
+            unsafe { ptr::write_volatile(b, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+        secret
+    }
+    pub(crate) fn with_nul_terminated<R>(&self, use_password: impl FnOnce(*mut u16) -> R) -> R {
+        struct TemporaryWide(Vec<u16>);
+        impl Drop for TemporaryWide {
+            fn drop(&mut self) {
+                for unit in &mut self.0 {
+                    unsafe { ptr::write_volatile(unit, 0) };
+                }
+                compiler_fence(Ordering::SeqCst);
+            }
+        }
+        let mut wide = TemporaryWide(self.0.clone());
+        wide.0.push(0);
+        use_password(wide.0.as_mut_ptr())
     }
 }
 impl Drop for OperatorSecret {
@@ -134,7 +195,7 @@ impl LocalOperatorVault {
         }
         Self::open_protected()
     }
-    fn open_protected() -> Result<Self, IdentityDenied> {
+    pub(super) fn open_protected() -> Result<Self, IdentityDenied> {
         let guard = CommissionLock::acquire()?;
         let policy = Policy::open()?;
         Ok(Self {

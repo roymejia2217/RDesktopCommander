@@ -9,6 +9,7 @@ pub(crate) struct DecommissionSnapshot {
     pub enrollment: bool,
     pub inbox: bool,
     pub policy: bool,
+    pub operator: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DecommissionStage {
@@ -16,6 +17,7 @@ pub(crate) enum DecommissionStage {
     RetireEnrollment,
     RetireInbox,
     RetireIdentities,
+    RetireOperator,
     Complete,
 }
 pub(crate) fn next_decommission_stage(
@@ -39,6 +41,9 @@ pub(crate) fn next_decommission_stage(
     if state.policy {
         return Ok(DecommissionStage::RetireIdentities);
     }
+    if state.operator {
+        return Ok(DecommissionStage::RetireOperator);
+    }
     Ok(DecommissionStage::Complete)
 }
 fn present(root: &Path, name: &str) -> bool {
@@ -59,6 +64,8 @@ fn inspect_installed(root: &Path) -> Result<DecommissionSnapshot, IdentityDenied
         inbox: present(root, "interaction-commission/enrollment-inbox"),
         policy: present(root, "interaction-policy.json")
             || present(root, "interaction-policy.pending"),
+        operator: present(root, "interaction-operator-account.receipt")
+            || present(root, "interaction-operator-account.pending"),
     })
 }
 /// One native administrative transaction, resumable after a verified stage.
@@ -68,7 +75,7 @@ pub fn decommission_owned_interaction() -> Result<(), IdentityDenied> {
     let root = fixed_root()?;
     // These are progress transitions, never periodic checks of a running job.
     // Four mutations are possible; the fifth observation proves completion.
-    for _ in 0..5 {
+    for _ in 0..6 {
         let snapshot = inspect_installed(&root)?;
         match next_decommission_stage(snapshot)? {
             DecommissionStage::RetireServices => {
@@ -82,6 +89,9 @@ pub fn decommission_owned_interaction() -> Result<(), IdentityDenied> {
             DecommissionStage::RetireEnrollment => enrollment::discard_enrollment()?,
             DecommissionStage::RetireInbox => enrollment::discard_enrollment_inbox()?,
             DecommissionStage::RetireIdentities => identity::discard_identities()?,
+            DecommissionStage::RetireOperator => {
+                operator_account::retire_installed_operator()?;
+            }
             DecommissionStage::Complete => return Ok(()),
         }
     }

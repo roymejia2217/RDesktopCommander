@@ -68,6 +68,22 @@ jobs:
           $vaultCode = $LASTEXITCODE
           $vaultResult | Write-Output
           if ($vaultCode -ne 0 -or $vaultResult -notcontains 'WINDOWS_LOCAL_LSA_SECRET_ROUNDTRIP_COLLISION_AND_REMOVAL_PASS_NONRELEASE') { throw 'Native Windows LSA secret ownership and removal acceptance failed' }
+          $operatorAccountResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_owned_operator_provision_reentry_and_clean_retirement -- --ignored --exact --nocapture)
+          $operatorAccountCode = $LASTEXITCODE
+          $operatorAccountResult | Write-Output
+          if ($operatorAccountCode -ne 0 -or $operatorAccountResult -notcontains 'WINDOWS_NATIVE_OPERATOR_ACCOUNT_CREATE_REENTER_RETIRE_PASS_NONRELEASE') { throw 'Native SAM operator account lifecycle acceptance failed' }
+          $operatorRecoveryResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_native_operator_resumes_disabled_precommit_account_and_retires -- --ignored --exact --nocapture)
+          $operatorRecoveryCode = $LASTEXITCODE
+          $operatorRecoveryResult | Write-Output
+          if ($operatorRecoveryCode -ne 0 -or $operatorRecoveryResult -notcontains 'WINDOWS_NATIVE_OPERATOR_INTERRUPTED_PRECOMMIT_RECOVERY_PASS_NONRELEASE') { throw 'Native SAM operator interrupted-enrollment recovery acceptance failed' }
+          $operatorPostcommitResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_native_operator_resumes_disabled_committed_account_and_retires -- --ignored --exact --nocapture)
+          $operatorPostcommitCode = $LASTEXITCODE
+          $operatorPostcommitResult | Write-Output
+          if ($operatorPostcommitCode -ne 0 -or $operatorPostcommitResult -notcontains 'WINDOWS_NATIVE_OPERATOR_POSTCOMMIT_RECOVERY_PASS_NONRELEASE') { throw 'Native SAM operator interrupted-postcommit recovery acceptance failed' }
+          $operatorForeignResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_native_operator_refuses_same_name_foreign_account_without_receipt -- --ignored --exact --nocapture)
+          $operatorForeignCode = $LASTEXITCODE
+          $operatorForeignResult | Write-Output
+          if ($operatorForeignCode -ne 0 -or $operatorForeignResult -notcontains 'WINDOWS_NATIVE_OPERATOR_FOREIGN_ACCOUNT_REFUSAL_PASS_NONRELEASE') { throw 'Native SAM operator foreign-identity collision refusal failed' }
           $env:RDC_TEST_LOCAL_WORKER_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $workerSidResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture)
           $workerSidCode = $LASTEXITCODE

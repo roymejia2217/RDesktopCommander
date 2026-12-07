@@ -170,6 +170,13 @@ pub(super) fn validate_local_user(
     sid: &[u8],
     require_standard: bool,
 ) -> Result<(), IdentityDenied> {
+    validate_local_user_status(sid, require_standard, false)
+}
+pub(super) fn validate_local_user_status(
+    sid: &[u8],
+    require_standard: bool,
+    allow_disabled: bool,
+) -> Result<(), IdentityDenied> {
     let name = account_name(sid)?;
     let mut raw = ptr::null_mut();
     let status = unsafe { NetUserGetInfo(ptr::null(), name.as_ptr(), 4, &mut raw) };
@@ -185,7 +192,20 @@ pub(super) fn validate_local_user(
     if observed_sid.is_null()
         || unsafe { IsValidSid(observed_sid) } == 0
         || unsafe { EqualSid(observed_sid, sid.as_ptr().cast_mut().cast()) } == 0
-        || !user_flags_eligible(flags, privilege, require_standard)
+        || !((allow_disabled
+            && require_standard
+            && flags & UF_ACCOUNTDISABLE != 0
+            && privilege == windows_sys::Win32::NetworkManagement::NetManagement::USER_PRIV_GUEST
+            && user_flags_eligible(flags & !UF_ACCOUNTDISABLE, USER_PRIV_USER, true))
+            || user_flags_eligible(
+                if allow_disabled {
+                    flags & !UF_ACCOUNTDISABLE
+                } else {
+                    flags
+                },
+                privilege,
+                require_standard,
+            ))
     {
         return Err(IdentityDenied);
     }

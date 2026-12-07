@@ -88,6 +88,23 @@ fn decommission_sequence_is_resumable_and_rejects_unowned_service_state() {
         .unwrap(),
         DecommissionStage::RetireIdentities
     );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            operator: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireOperator
+    );
+    assert_eq!(
+        next_decommission_stage(DecommissionSnapshot {
+            operator: true,
+            policy: true,
+            ..base
+        })
+        .unwrap(),
+        DecommissionStage::RetireIdentities
+    );
 }
 
 #[test]

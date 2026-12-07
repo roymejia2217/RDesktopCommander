@@ -58,11 +58,36 @@ duplicate-store rejection, wrong-secret removal denial, exact removal and
 post-removal absence against the real Windows security subsystem. No secret
 value enters the CLI, UI, test output, ChatGPT or the repository.
 
-**Not yet a shipping lifecycle:** this is a native storage primitive.
-Installation still does not create the product-owned local SAM operator,
-securely bind its SID to an immutable account receipt, issue mTLS credentials
-or invoke automatic retirement from the Inno uninstaller. Do not claim a
-complete activation/uninstall from the vault's stand-alone acceptance.
+**Native account lifecycle now implemented and independently accepted.**
+The Rust coordinator pairs that vault with a locally created Windows SAM
+operator using documented NetUserAdd/NetUserSetInfo/NetUserDel and group APIs.
+The account starts disabled with a CSPRNG-generated password and gains
+membership in the locale-resolved built-in Users group. A protected
+`interaction-operator-account.pending` ownership witness is written before
+creating the account. Its cryptographic LSA proof, canonical per-installation
+identifier and Windows-issued SID are verified before the finalized
+`interaction-operator-account.receipt` permits enablement.
+
+Four real Windows acceptance cases verify full provision/reentry/
+retirement, recovery from an interrupted disabled precommit stage, recovery
+after the durable SID receipt but before enablement, and refusal to adopt a
+same-named foreign SAM account without a trusted ownership receipt. All
+verify real test-account removal and no orphan SAM identities.
+The coordinator retires the exact owned account after SCM services and
+authorization policy are retired, and Windows DeleteProfileW handles an
+owned SID-bound profile rather than recursive path deletion. A foreign SAM
+account or missing ownership proof is rejected. Windows may report a freshly
+created **disabled** account as USER_PRIV_GUEST until it joins Users; only
+this exact preactivation state is temporarily admitted, not an enabled guest
+or an administrator account. The Windows native CI payload producer requires
+these real acceptance cases as build gates.
+
+**Still not a shipping lifecycle:** the current Inno protected candidate
+blocks uninstallation with either account ownership witness, rather than
+silently abandoning an LSA secret or a SAM account. The installer has not
+yet invoked this native coordinator for automated activation/uninstall;
+per-device PKI issuance, migration, active native service lifecycle,
+UI setup and end-to-end installer acceptance remain release prerequisites.
 
 ## Independent local identity preparation and retirement
 

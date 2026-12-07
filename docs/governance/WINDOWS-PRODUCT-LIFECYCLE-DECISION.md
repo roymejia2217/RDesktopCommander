@@ -107,6 +107,18 @@ The same exact signed Windows artifact must pass these on isolated clean Windows
 
 ## Current evidence, NOT a release approval
 
+The native Rust coordinator now implements the local Windows operator SAM/LSA
+identity lifecycle with protected pending and committed ownership receipts,
+Windows-issued SID verification, cryptographically random private passwords,
+and exact owned retirement. Real Windows elevated acceptance has passed clean
+provision -> reentry -> full retirement, interrupted precommit recovery and
+interrupted postcommit recovery, with zero operator-account residue. The
+protected Inno candidate now refuses uninstall when an operator-account
+ownership receipt remains. These are partial product-level controls;
+**the installer does not yet invoke the native coordinator automatically**.
+Per-installation local PKI, worker consent activation, unified app installer
+and tested activated uninstall remain unfulfilled.
+
 The existing unpublished protected candidate's **unactivated** install/uninstall passed:
 exit 0, exact product files and uninstall registration removed, no service/account, current
 main RDC runtime and tunnel unaffected. Ad hoc external experimental PKI produced during

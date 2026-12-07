@@ -16,6 +16,9 @@ use host_bootstrap::host_pre_enrollment_objects;
 fn validate_selected_identities(pair: &IdentityPair) -> Result<(), IdentityDenied> {
     validate_existing_policy(&pair.operator, &pair.worker)
 }
+pub(super) fn validate_pre_activation_operator(sid: &[u8]) -> Result<(), IdentityDenied> {
+    accounts::validate_local_user_status(sid, true, true)
+}
 pub(super) fn validate_existing_policy(
     operator: &[u8],
     worker: &[u8],

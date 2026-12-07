@@ -17,6 +17,30 @@ test('Windows interaction artifact requires real LSA secret lifecycle acceptance
   assert.match(nativePayloadWorkflow, /\$vaultCode -ne 0/);
 });
 
+test('native Windows account lifecycle must pass real SAM and interrupted-recovery acceptance before artifact publication', () => {
+  for (const marker of [
+    'real_owned_operator_provision_reentry_and_clean_retirement',
+    'real_native_operator_resumes_disabled_precommit_account_and_retires',
+    'real_native_operator_resumes_disabled_committed_account_and_retires',
+    'real_native_operator_refuses_same_name_foreign_account_without_receipt',
+    'WINDOWS_NATIVE_OPERATOR_ACCOUNT_CREATE_REENTER_RETIRE_PASS_NONRELEASE',
+    'WINDOWS_NATIVE_OPERATOR_INTERRUPTED_PRECOMMIT_RECOVERY_PASS_NONRELEASE',
+    'WINDOWS_NATIVE_OPERATOR_POSTCOMMIT_RECOVERY_PASS_NONRELEASE',
+    'WINDOWS_NATIVE_OPERATOR_FOREIGN_ACCOUNT_REFUSAL_PASS_NONRELEASE',
+  ]) {
+    assert.ok(nativePayloadWorkflow.includes(marker), 'Missing native account lifecycle CI gate: ' + marker);
+  }
+  assert.match(nativePayloadWorkflow, /\$operatorAccountCode -ne 0/);
+  assert.match(nativePayloadWorkflow, /\$operatorRecoveryCode -ne 0/);
+  assert.match(nativePayloadWorkflow, /\$operatorPostcommitCode -ne 0/);
+  assert.match(nativePayloadWorkflow, /\$operatorForeignCode -ne 0/);
+});
+
+test('protected Windows uninstaller refuses unretired operator account ownership receipts', () => {
+  assert.match(installer, /CommissioningObjectAbsent\(ExpandConstant\('\{app\}\\interaction-operator-account\.pending'\)\)/);
+  assert.match(installer, /CommissioningObjectAbsent\(ExpandConstant\('\{app\}\\interaction-operator-account\.receipt'\)\)/);
+});
+
 test('the protected candidate requires explicit admin installation to a distinct fixed machine root', () => {
   assert.match(installer, /#ifdef JDC_PROTECTED_INSTALL[\s\S]*?PrivilegesRequired=admin/);
   assert.match(installer, /DefaultDirName=\{autopf\}\\RDesktopCommander Managed Candidate/);

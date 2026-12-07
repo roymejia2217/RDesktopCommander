@@ -67,6 +67,9 @@ pub use quiescence::quiesce_owned_services;
 pub(crate) use quiescence::{quiescence_action, QuiescenceAction};
 #[path = "windows_interaction_credential_vault.rs"]
 mod credential_vault;
+#[path = "windows_interaction_operator_account.rs"]
+mod operator_account;
+pub use operator_account::{provision_installed_operator, retire_installed_operator};
 #[path = "windows_interaction_decommission.rs"]
 mod decommission;
 pub use credential_vault::{LocalOperatorVault, OperatorSecret, OperatorSecretKey};
