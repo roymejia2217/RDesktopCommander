@@ -81,6 +81,19 @@ test('native installed coordinator allows silent installer retirement only with 
   assert.match(native, /return ExitCode::from\(4\)/);
 });
 
+test('installed Computer Use allows later interactive local activation without reinstalling', () => {
+  const native = read('../native/authority-service/src/windows_interaction_commission_main.rs');
+  assert.match(native, /"activate-local"/);
+  assert.match(native, /if activate_local && !require_installer_administrator\(\)/);
+  assert.match(native, /if !input\.is_terminal\(\) \|\| !output\.is_terminal\(\)/);
+  assert.match(native, /answer != b"CONFIRM\\n"/);
+  assert.match(native, /if activate_local \{[\s\S]*registration::activate_installed_local\(\)/);
+  assert.match(native, /ProcessIdToSessionId/);
+  assert.match(nativePayloadWorkflow, /WINDOWS_NATIVE_LOCAL_ACTIVATION_NONINTERACTIVE_REFUSED_PASS_NONRELEASE/);
+  assert.match(nativePayloadWorkflow, /activation_requires_exactly_one_explicit_command/);
+  assert.match(nativePayloadWorkflow, /\$LASTEXITCODE -ne 3/);
+});
+
 test('protected installer offers explicit local Computer Use provisioning with native opt-in and no silent enrollment', () => {
   const native = read('../native/authority-service/src/windows_interaction_commission_main.rs');
   assert.match(installer, /\[Tasks\][\s\S]*Name: "computeruse";[^\r\n]*Flags: unchecked/);

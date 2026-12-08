@@ -25,6 +25,11 @@ fn require_installer_administrator() -> bool {
 }
 
 #[cfg(windows)]
+fn is_explicit_local_activation(args: &[std::ffi::OsString]) -> bool {
+    matches!(args, [command] if command.as_os_str() == std::ffi::OsStr::new("activate-local"))
+}
+
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use jdc_authority_service::windows_interaction_service_registration as registration;
     use std::io::{self, BufRead, IsTerminal, Write};
@@ -68,11 +73,15 @@ fn main() -> std::process::ExitCode {
         };
     }
     if args == ["--help"] {
-        println!("rdc-interaction-commission check-identities <operator SID> <worker SID> | prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | quiesce-owned | decommission-owned | remove-stopped");
+        println!(
+            "rdc-interaction-commission activate-local | decommission-owned | check-identities <operator SID> <worker SID> | prepare-identities <operator SID> <worker SID> | prepare-inbox | stage-inbox <issuer-directory> | import-enrollment | verify-enrollment | discard-enrollment | discard-inbox | discard-identities | check | register | quiesce-owned | remove-stopped"
+        );
         println!(
             "Check reports prerequisites only; it does not enroll identities or start services."
         );
-        println!("Registration and removal require a locally prepared protected installation and administrative consent.");
+        println!(
+            "Registration and removal require a locally prepared protected installation and administrative consent."
+        );
         return ExitCode::SUCCESS;
     }
     let prepare = args.len() == 3
@@ -84,9 +93,11 @@ fn main() -> std::process::ExitCode {
         && args[1].to_str().is_some()
         && args[2].to_str().is_some();
     let stage_issuer = args.len() == 2 && args[0] == "stage-inbox";
+    let activate_local = is_explicit_local_activation(&args);
     if !prepare
         && !check_roles
         && !stage_issuer
+        && !activate_local
         && (args.len() != 1
             || (args[0] != "check"
                 && args[0] != "register"
@@ -113,13 +124,19 @@ fn main() -> std::process::ExitCode {
     if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 || session == 0 {
         return ExitCode::from(3);
     }
+    if activate_local && !require_installer_administrator() {
+        eprintln!("E_INTERACTION_LOCAL_ADMIN_REQUIRED");
+        return ExitCode::from(4);
+    }
     if check_roles {
         return match registration::check_provisioned_identities(
             args[1].to_str().unwrap(),
             args[2].to_str().unwrap(),
         ) {
             Ok(()) => {
-                println!("IDENTITY_ROLES_ELIGIBLE: both independently provisioned local SAM accounts validated; no installed objects changed.");
+                println!(
+                    "IDENTITY_ROLES_ELIGIBLE: both independently provisioned local SAM accounts validated; no installed objects changed."
+                );
                 ExitCode::SUCCESS
             }
             Err(_) => {
@@ -138,9 +155,13 @@ fn main() -> std::process::ExitCode {
         return match verdict {
             Ok(()) => {
                 if verify_tls {
-                    println!("ENROLLMENT_READINESS_VERIFIED: installed TLS and host custody valid; no listener, service or session started.");
+                    println!(
+                        "ENROLLMENT_READINESS_VERIFIED: installed TLS and host custody valid; no listener, service or session started."
+                    );
                 } else {
-                    println!("PREREQUISITES_PRESENT: no service or session started. Host custody and TLS still require independent verification.");
+                    println!(
+                        "PREREQUISITES_PRESENT: no service or session started. Host custody and TLS still require independent verification."
+                    );
                 }
                 ExitCode::SUCCESS
             }
@@ -166,6 +187,8 @@ fn main() -> std::process::ExitCode {
             "Disable and stop exactly the receipt-owned interaction services, verifying both stopped?"
         } else if decommission {
             "Retire all verified and owned Computer Use services, keys, enrollment and identity policy?"
+        } else if activate_local {
+            "Activate local Computer Use for the physically logged-on Windows console user? Creates protected identities, local TLS and stopped services; does not authorize a session."
         } else if prepare {
             "Bind two existing, distinct local Windows identities with protected read-only executable custody?"
         } else if retire_identities {
@@ -206,6 +229,9 @@ fn main() -> std::process::ExitCode {
     } else if decommission {
         registration::decommission_owned_interaction()
             .map_err(|_| "E_INTERACTION_DECOMMISSION_INCOMPLETE")
+    } else if activate_local {
+        registration::activate_installed_local()
+            .map_err(|_| "E_INTERACTION_LOCAL_ACTIVATION_INCOMPLETE")
     } else if prepare {
         registration::prepare_identities(args[1].to_str().unwrap(), args[2].to_str().unwrap())
             .map_err(|_| "E_INTERACTION_IDENTITY_PREPARATION_INCOMPLETE")
@@ -242,6 +268,28 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+#[cfg(all(test, windows))]
+mod local_activation_cli_tests {
+    use super::is_explicit_local_activation;
+    use std::ffi::OsString;
+
+    #[test]
+    fn activation_requires_exactly_one_explicit_command() {
+        assert!(is_explicit_local_activation(&[OsString::from(
+            "activate-local"
+        )]));
+        for denied in [
+            vec![],
+            vec![OsString::from("--installer-provision")],
+            vec![OsString::from("activate-local"), OsString::from("--silent")],
+            vec![OsString::from("ACTIVATE-LOCAL")],
+            vec![OsString::from("activate-local --installer-provision")],
+        ] {
+            assert!(!is_explicit_local_activation(&denied));
+        }
+    }
+}
+
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
     std::process::ExitCode::FAILURE

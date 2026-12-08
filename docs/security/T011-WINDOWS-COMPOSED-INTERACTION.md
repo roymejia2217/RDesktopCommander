@@ -20,6 +20,16 @@ The composed driver verifies the fixed fixture process, creation time, session, 
 
 The proof-only binary and fixtures are not production artifacts. The acceptance does not provision the shipping installer, configure persistent credentials, enable a managed ingress, or authorize a release.
 
+## Post-install local Computer Use activation (nonrelease)
+
+After a protected candidate has been installed without selecting Computer Use, the physically logged-on Windows console user can enable its local prerequisites **without reinstalling**. Open an elevated interactive Windows terminal in that same console session and run:
+
+`& "C:\Program Files\RDesktopCommander Managed Candidate\interaction-commission\RDesktopCommander.InteractionCommission.exe" activate-local`
+
+Read the stated operation and type `CONFIRM` at the terminal. The native coordinator independently checks the real administrator token and derives the worker identity from the active Windows console, not from user-provided arguments. Unattended, remote service-session and non-console activation is refused. A successful command creates verified, receipt-owned local identities and TLS material and registers demand-start services; **it does not start a Computer Use session or grant remote control**. To retire these resources, use the same elevated interactive native command with `decommission-owned`, confirm and verify retirement before uninstalling.
+
+This path does not substitute for an independent per-session worker consent, a real SDK action, the separately reviewed ChatGPT provider channel, code signing or release eligibility. The existing native operator UI remains read-only until its authorization boundary is independently accepted.
+
 ## Dedicated CI lab (infrastructure prerequisite)
 
 The reusable workflow `.github/workflows/t011-composed-interaction-lab.yml` runs only from a separate private repository with an explicit manual dispatch. Pin the reusable workflow itself to an independently reviewed full commit SHA. Pass the reviewed RDC source SHA in `source_sha`. Configure the caller's `rdc-interactive-lab` environment with required independent reviewers, prohibit self-approval, and restrict deployment branches. An independent environment administrator must set the protected environment variable `RDC_REVIEWED_SOURCE_SHA` to the exact reviewed 40-character lowercase commit SHA before dispatch; a missing, malformed, or mismatched value fails before checkout. Do not define this variable at repository or organization scope, and do not grant the dispatching identity permission to change it. These settings must be verified in the private caller; the public workflow cannot establish them itself.

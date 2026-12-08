@@ -42,6 +42,18 @@ jobs:
           $manifest = 'native/authority-service/Cargo.toml'
           cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator --bin rdc-interaction-commission
           if ($LASTEXITCODE -ne 0) { throw 'Native interaction build failed' }
+          # Post-install activation uses the same native identity/TLS owner as
+          # wizard opt-in, but must never grant a session from an automation pipe.
+          $activationTest = @(cargo +1.91.1 test --locked --manifest-path $manifest --bin rdc-interaction-commission local_activation_cli_tests::activation_requires_exactly_one_explicit_command -- --exact)
+          $activationCode = $LASTEXITCODE
+          $activationTest | Write-Output
+          if ($activationCode -ne 0 -or !(@($activationTest | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed' }).Count)) { throw 'Local activation argument isolation failed' }
+          $commission = 'native/authority-service/target/release/rdc-interaction-commission.exe'
+          & $commission activate-local
+          if ($LASTEXITCODE -ne 3) { throw 'Local activation accepted an unattended CI console' }
+          & $commission activate-local --silent
+          if ($LASTEXITCODE -ne 2) { throw 'Local activation accepted unreviewed arguments' }
+          Write-Output 'WINDOWS_NATIVE_LOCAL_ACTIVATION_NONINTERACTIVE_REFUSED_PASS_NONRELEASE'
           $registrationResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture)
           $registrationCode = $LASTEXITCODE
           $registrationResult | Write-Output
