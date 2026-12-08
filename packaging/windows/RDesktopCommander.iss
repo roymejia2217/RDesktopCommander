@@ -101,6 +101,20 @@ Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc
 
 #ifdef JDC_PROTECTED_INSTALL
 [Code]
+var
+  ComputerUsePostInstallFailed: Boolean;
+
+{ Inno cannot abort an already running ssPostInstall transition. Report any
+  failed opt-in enrollment as a nonzero installer process exit instead of a
+  misleading success; preserve owner receipts for exact recovery. }
+function GetCustomSetupExitCode: Integer;
+begin
+  if ComputerUsePostInstallFailed then
+    Result := 42
+  else
+    Result := 0;
+end;
+
 function GetFileAttributesW(lpFileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
@@ -334,6 +348,7 @@ begin
   if WizardSilent or not WizardIsTaskSelected('computeruse') then exit;
   if not IsAdminInstallMode then begin
     Log('E_PROTECTED_INTERACTION_ADMIN_REQUIRED');
+    ComputerUsePostInstallFailed := True;
     exit;
   end;
   { PrepareToInstall owns the native mutex to protect the file install;
@@ -342,6 +357,7 @@ begin
   ReleaseInteractionLock;
   if not RunNativeInteractionProvisioning then begin
     Log('E_PROTECTED_INTERACTION_PROVISIONING_FAILED');
+    ComputerUsePostInstallFailed := True;
     { On a fresh install, automatically attempt exact-owned retirement.
       A foreign or unverifiable object is preserved for safe recovery. }
     if not RunNativeInteractionRetirement then
@@ -353,6 +369,7 @@ begin
   end;
   if not AcquireInteractionLock then begin
     Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    ComputerUsePostInstallFailed := True;
     SuppressibleMsgBox('Computer Use registration could not be verified because commissioning is busy. The installation is preserved for safe recovery.', mbError, MB_OK, IDOK);
     exit;
   end;
@@ -360,6 +377,7 @@ begin
      or not InteractionServicesPresent then begin
     ReleaseInteractionLock;
     Log('E_PROTECTED_INTERACTION_POSTINSTALL_UNVERIFIED');
+    ComputerUsePostInstallFailed := True;
     if not RunNativeInteractionRetirement then
       Log('E_PROTECTED_INTERACTION_ROLLBACK_OWNERSHIP_UNVERIFIED')
     else

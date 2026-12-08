@@ -44,10 +44,10 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     assert.equal(acceptance['continue-on-error'], undefined);
     assert.equal(acceptance.if, undefined);
     assert.equal(acceptance.outputs, undefined);
-    const checkout = workflow.jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@'));
-    assert.match(checkout.uses, /^actions[/]checkout@[a-f0-9]{40}$/);
-    assert.equal(checkout.with.repository, 'roymejia2217/RDesktopCommander');
-    assert.equal(checkout.with.ref, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    const source = workflow.jobs.source;
+    assert.ok(source.steps.every(step => !step.uses?.startsWith('actions/checkout@')));
+    const acquire = source.steps[1];
+    assert.equal(acquire.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
     const reviewed = acceptance.steps.find(step => step.name === 'Require independently approved immutable source');
     assert.ok(reviewed);
     const downloaded = acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
@@ -56,7 +56,7 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     assert.equal(reviewed.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
     assert.match(reviewed.run, /\$env:REVIEWED_SHA -cnotmatch '\^\[0-9a-f\]\{40\}\$'/);
     assert.match(reviewed.run, /\$env:REQUESTED_SHA -cne \$env:REVIEWED_SHA/);
-    assert.equal(checkout.with['persist-credentials'], false);
+    assert.ok(!acquire.uses, 'Only reviewed SHA acquisition may run in hosted source job');
     assert.ok(acceptance.steps.every(step => !/upload-artifact|publish|deploy/.test(step.uses ?? '')));
     const run = acceptance.steps.find(step => step.name === 'Require real effect and complete cleanup');
     assert.ok(run, 'Composed lab proof must remain mandatory');
@@ -73,14 +73,14 @@ test('protected environment approves exact source before hosted checkout', { ski
     const { source } = load().jobs;
     assert.equal(source.environment, 'rdc-interactive-lab');
     const gate = source.steps[0];
-    const checkout = source.steps[1];
+    const acquire = source.steps[1];
     assert.equal(gate.name, 'Require independent source approval before checkout');
     assert.equal(gate.env.REQUESTED_SHA, '${{ inputs.source_sha }}');
     assert.equal(gate.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
     assert.match(gate.run, /test "\$REQUESTED_SHA" = "\$REVIEWED_SHA"/);
     assert.match(gate.run, /\^\[0-9a-f\]\{40\}\$/);
-    assert.equal(checkout.with.ref, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
-    assert.equal(checkout.with['persist-credentials'], false);
+    assert.equal(acquire.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.equal(acquire.name, 'Acquire protected SHA on ephemeral hosted runner');
 });
 
 test('source approval gate independently refuses unapproved commits before checkout', () => {
@@ -105,6 +105,21 @@ test('source approval gate independently refuses unapproved commits before check
     }
 });
 
+test('reviewed source acquisition uses exact protected Git fetch after approval, never Actions checkout', () => {
+    const source = load().jobs.source;
+    assert.ok(!source.steps.some(step => step.uses?.startsWith('actions/checkout@')),
+        'No reusable workflow job may call actions/checkout on dynamically selected source');
+    const acquisition = source.steps[1];
+    assert.equal(acquisition.name, 'Acquire protected SHA on ephemeral hosted runner');
+    assert.equal(acquisition.shell, 'bash');
+    assert.equal(acquisition.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.ok(acquisition.run.includes('git init -q "$GITHUB_WORKSPACE"'));
+    assert.ok(acquisition.run.includes('fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"'));
+    assert.ok(acquisition.run.includes('checkout -q --detach FETCH_HEAD'));
+    assert.ok(acquisition.run.includes('test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$REVIEWED_SHA"'));
+    assert.ok(!acquisition.run.includes('$REQUESTED_SHA'));
+});
+
 test('reviewed source is checked out only on an ephemeral hosted runner and transferred with immutable provenance', () => {
     const { admission, source, acceptance } = load().jobs;
     assert.ok(source, 'Dedicated hosted source producer is required');
@@ -112,10 +127,9 @@ test('reviewed source is checked out only on an ephemeral hosted runner and tran
     assert.equal(source.needs, 'admission');
     assert.equal(source.environment, 'rdc-interactive-lab');
     assert.deepEqual(acceptance.needs, ['admission', 'source']);
-    const hostedCheckout = source.steps.find(step => step.uses?.startsWith('actions/checkout@'));
-    assert.match(hostedCheckout.uses, /^actions[/]checkout@[a-f0-9]{40}$/);
-    assert.equal(hostedCheckout.with.repository, 'roymejia2217/RDesktopCommander');
-    assert.equal(hostedCheckout.with['persist-credentials'], false);
+    const hostedAcquisition = source.steps[1];
+    assert.equal(hostedAcquisition.name, 'Acquire protected SHA on ephemeral hosted runner');
+    assert.ok(source.steps.every(step => !step.uses?.startsWith('actions/checkout@')));
     assert.ok(!acceptance.steps.some(step => step.uses?.startsWith('actions/checkout@')),
         'Self-hosted runner must never checkout caller-selected source directly');
     const upload = source.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));

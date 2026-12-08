@@ -124,6 +124,27 @@ test('protected GUI provisioning rejects a partial SCM pair and retires incomple
   assert.doesNotMatch(setup, /if CommissioningObjectAbsent\([\s\S]*or InteractionServicesAbsent then begin/);
 });
 
+test('protected opt-in provisioning failure exits nonzero instead of claiming installer success', () => {
+  assert.match(installer, /var\s+ComputerUsePostInstallFailed:\s*Boolean;/);
+  const custom = installer.match(/function GetCustomSetupExitCode: Integer;[\s\S]*?\nend;/)?.[0];
+  assert.ok(custom, 'Inno success exit must be overridden after failed protected enrollment');
+  assert.match(custom, /if ComputerUsePostInstallFailed then\s+Result := 42/);
+  assert.match(custom, /else\s+Result := 0/);
+  assert.match(installer.slice(installer.indexOf('procedure CurStepChanged(')),
+    /if not IsAdminInstallMode then begin\s+Log\('E_PROTECTED_INTERACTION_ADMIN_REQUIRED'\);\s+ComputerUsePostInstallFailed := True;/,
+    'Selecting protected provisioning without admin must never yield installer success');
+  for (const failure of [
+    'E_PROTECTED_INTERACTION_PROVISIONING_FAILED',
+    'E_PROTECTED_INTERACTION_COMMISSIONING_BUSY',
+    'E_PROTECTED_INTERACTION_POSTINSTALL_UNVERIFIED',
+  ]) {
+    const start = installer.indexOf(`Log('${failure}')`, installer.indexOf('procedure CurStepChanged('));
+    assert.ok(start > 0, 'Expected real postinstall failure branch: ' + failure);
+    assert.match(installer.slice(start, start + 150), /ComputerUsePostInstallFailed := True;/,
+      'Every failed protected postinstall operation must signal nonzero setup result: ' + failure);
+  }
+});
+
 test('Windows native local PKI and private receipts require disposable real OS acceptance before artifact publication', () => {
   for (const marker of [
     'native_programdata_private_receipts_have_fixed_acl_and_no_directory_residue',

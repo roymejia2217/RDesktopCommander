@@ -134,7 +134,13 @@ is never marked Computer Use ready unless both launcher and host SCM
 members exist; a partial pair, missing private root or denied SCM lookup
 triggers verified retirement, not a false-positive success. If rollback
 cannot prove ownership, all unmatched material is preserved for recovery
-and the installer explicitly reports failure.
+and the installer explicitly reports failure. Inno Setup cannot abort its
+already entered `ssPostInstall` phase, so failed opt-in enrollment or failed
+post-enrollment verification sets a dedicated failure state; its documented
+`GetCustomSetupExitCode` returns **42** instead of zero after those errors.
+The ordinary unselected Computer Use task does not enter that failure state.
+A nonzero installer exit does not falsely claim that the base package was
+rolled back: any owner-verifiable remainder stays installed for safe recovery.
 
 The normal protected Inno uninstaller now calls the same native registrar
 with `--installer-retire` before taking the commissioning mutex. Only an

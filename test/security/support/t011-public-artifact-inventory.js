@@ -178,7 +178,7 @@ function validatePrivateLabSourceArtifactPolicy(lab, artifact) {
       }) || !Array.isArray(source.steps) || source.steps.length !== 4) {
     reject('private lab source producer requires an isolated unprivileged reviewed identity');
   }
-  const [sourceApproval, checkout, fingerprint, upload] = source.steps;
+  const [sourceApproval, acquisition, fingerprint, upload] = source.steps;
   if (sourceApproval?.name !== 'Require independent source approval before checkout' ||
       sourceApproval.env?.REQUESTED_SHA !== '${{ inputs.source_sha }}' ||
       sourceApproval.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
@@ -186,10 +186,16 @@ function validatePrivateLabSourceArtifactPolicy(lab, artifact) {
       !sourceApproval.run?.includes('[[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]') ||
       !sourceApproval.run?.includes('test "$REQUESTED_SHA" = "$REVIEWED_SHA"') ||
       sourceApproval['continue-on-error'] !== undefined ||
-      checkout.uses !== PINNED_CHECKOUT ||
-      checkout.with?.repository !== 'roymejia2217/RDesktopCommander' ||
-      checkout.with?.ref !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
-      checkout.with?.['persist-credentials'] !== false ||
+      acquisition?.name !== 'Acquire protected SHA on ephemeral hosted runner' ||
+      acquisition.shell !== 'bash' ||
+      acquisition.uses !== undefined ||
+      acquisition.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
+      !acquisition.run?.includes('git init -q "$GITHUB_WORKSPACE"') ||
+      !acquisition.run.includes('test -z "$(find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)"') ||
+      !acquisition.run.includes('git -C "$GITHUB_WORKSPACE" -c protocol.allow=never -c protocol.https.allow=always fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"') ||
+      !acquisition.run.includes('git -C "$GITHUB_WORKSPACE" -c core.fsmonitor=false checkout -q --detach FETCH_HEAD') ||
+      !acquisition.run.includes('test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$REVIEWED_SHA"') ||
+      source.steps.some(step => step.uses?.startsWith('actions/checkout@')) ||
       fingerprint.id !== 'fingerprint' || fingerprint.shell !== 'bash' ||
       fingerprint.env?.SOURCE_SHA !== '${{ inputs.source_sha }}' ||
       !fingerprint.run?.includes('test "$(git rev-parse HEAD)" = "$SOURCE_SHA"') ||

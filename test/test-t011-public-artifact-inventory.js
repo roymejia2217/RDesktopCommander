@@ -66,7 +66,7 @@ mustReject('private lab source transfer rejects public or prolonged archive rete
   labUpload(docs).with['retention-days'] = 7;
 });
 mustReject('private lab source transfer must remain pinned to the exact reviewed SHA', docs => {
-  lab(docs).jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref = 'main';
+  lab(docs).jobs.source.steps[1].env.REVIEWED_SHA = 'main';
 });
 mustReject('private lab must use protected environment before checkout', docs => {
   delete lab(docs).jobs.source.environment;
@@ -75,8 +75,13 @@ mustReject('private lab must reject an unreviewed input SHA before checkout', do
   lab(docs).jobs.source.steps[0].run = 'echo approved';
 });
 mustReject('private lab source may not checkout caller nominated commit even after approval', docs => {
-  lab(docs).jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@'))
-    .with.ref = '${{ inputs.source_sha }}';
+  lab(docs).jobs.source.steps[1].run = lab(docs).jobs.source.steps[1].run.replace(
+    'fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"',
+    'fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REQUESTED_SHA"');
+});
+mustReject('private lab denies a dynamic actions checkout in the hosted source step', docs => {
+  lab(docs).jobs.source.steps[1].uses =
+    'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803';
 });
 mustReject('private lab must refuse an unbound artifact identity', docs => {
   lab(docs).jobs.acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))

@@ -50,12 +50,21 @@ jobs:
           set -euo pipefail
           [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$REQUESTED_SHA" = "$REVIEWED_SHA"
-      - name: Checkout candidate in unprivileged hosted environment
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: roymejia2217/RDesktopCommander
-          ref: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
-          persist-credentials: false
+      - name: Acquire protected SHA on ephemeral hosted runner
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -d "$GITHUB_WORKSPACE"
+          test -z "$(find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)"
+          # No Actions checkout interprets a caller-controlled ref. The SHA is
+          # admitted by the protected environment before this fetch executes.
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" -c protocol.allow=never -c protocol.https.allow=always fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"
+          git -C "$GITHUB_WORKSPACE" -c core.fsmonitor=false checkout -q --detach FETCH_HEAD
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$REVIEWED_SHA"
       - name: Attest exact Git checkout and create source archive
         id: fingerprint
         env:
