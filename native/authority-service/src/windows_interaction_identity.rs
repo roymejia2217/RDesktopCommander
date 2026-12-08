@@ -97,7 +97,17 @@ fn role_acl(pair: &IdentityPair, index: usize) -> Result<Descriptor, IdentityDen
     } else {
         &pair.operator_text
     };
-    Descriptor::parse(&format!("{RECEIPT_ACL}(A;;0x1200a9;;;{role})"))
+    // Only the installed root contains ordinary inherited maintenance
+    // descendants (native commissioner, uninstaller, runtime and package
+    // metadata). Preserve inheritable SYSTEM/Administrators custody there.
+    // Protected worker/operator objects still receive their own exact
+    // noninheriting DACLs, and the worker's RX root ACE never propagates.
+    let base = if index == 0 {
+        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    } else {
+        RECEIPT_ACL
+    };
+    Descriptor::parse(&format!("{base}(A;;0x1200a9;;;{role})"))
 }
 fn policy_pin(path: &Path) -> Result<(File, IdentityPair), IdentityDenied> {
     let file = enrollment::admin_pin(path, false)?;
@@ -379,6 +389,45 @@ mod tests {
         assert!(inventory_role_directory(root.path(), "interaction-operator", &expected).is_ok());
         fs::write(directory.join("extra.exe"), b"fixture").unwrap();
         assert!(inventory_role_directory(root.path(), "interaction-operator", &expected).is_err());
+    }
+
+    #[test]
+    fn installed_role_root_preserves_admin_inheritance_for_unmodified_maintenance_files() {
+        // The installer, native commissioner and runtime are not themselves
+        // assigned worker/operator role ACLs. They must keep inherited SYSTEM
+        // and Administrators access after the root is protected. Without OI/CI
+        // admin entries, Windows resolves their inherited DACL to *zero* ACEs
+        // and even the official receipt-owned uninstaller becomes inaccessible.
+        let pair =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
+        let root = role_acl(&pair, 0).unwrap();
+        let entries = root.aces().unwrap();
+        assert_eq!(entries.len(), 3, "root retains exact three-role ACL");
+        let inherited = entries
+            .iter()
+            .map(|ace| ace[1] & 0x03) // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inherited.iter().filter(|&&flag| flag == 0x03).count(),
+            2,
+            "SYSTEM and Administrators must propagate read/write maintenance custody"
+        );
+        assert_eq!(
+            inherited.iter().filter(|&&flag| flag == 0).count(),
+            1,
+            "the interactive worker must not inherit into private descendants"
+        );
+        for index in 1..8 {
+            assert!(
+                role_acl(&pair, index)
+                    .unwrap()
+                    .aces()
+                    .unwrap()
+                    .iter()
+                    .all(|ace| ace[1] & 0x03 == 0),
+                "role-specific files and directories must remain noninheriting"
+            );
+        }
     }
 
     #[test]
