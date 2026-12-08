@@ -79,6 +79,12 @@ mustReject('private lab source may not escalate permissions or run on protected 
   lab(docs).jobs.source['runs-on'] = ['self-hosted','Windows'];
 });
 
+mustReject('private lab rejects ambient tar executable shadowing on Windows', docs => {
+  const verify = lab(docs).jobs.acceptance.steps.find(step =>
+    step.name === 'Verify and unpack immutable reviewed source');
+  verify.run = verify.run.replace('& $tar -xzf $archive', '& tar.exe -xzf $archive');
+});
+
 test('portable artifact policy uses stable step identities independent of display titles', () => {
   const docs = clone();
   const job = acceptance(docs);

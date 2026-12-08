@@ -226,6 +226,11 @@ function validatePrivateLabSourceArtifactPolicy(lab, artifact) {
       checked.env?.SOURCE_ARCHIVE_SHA256 !== '${{ needs.source.outputs.archive_sha256 }}' ||
       !checked.run?.includes('E_LAB_SOURCE_DIGEST') ||
       !checked.run.includes('E_LAB_SOURCE_ARCHIVE_UNSAFE') ||
+      !checked.run.includes("$tar = Join-Path $env:SystemRoot 'System32/tar.exe'") ||
+      !checked.run.includes('& $tar -tf $archive') ||
+      !checked.run.includes('& $tar -tvf $archive') ||
+      !checked.run.includes('& $tar -xzf $archive') ||
+      checked.run.includes('& tar.exe') ||
       !checked.run.includes('git -C $env:GITHUB_WORKSPACE rev-parse HEAD') ||
       !checked.run.includes('git -c core.fsmonitor=false -C $env:GITHUB_WORKSPACE status --porcelain') ||
       !steps.find(step => step.name === 'Verify exact source and clean interactive lab')?.run?.includes(

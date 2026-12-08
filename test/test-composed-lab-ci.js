@@ -11,6 +11,18 @@ const root = path.resolve(import.meta.dirname, '..');
 const file = path.join(root, '.github/workflows/t011-composed-interaction-lab.yml');
 const load = () => parse(fs.readFileSync(file, 'utf8'), { uniqueKeys: true });
 
+// Git pre-push supplies repository-local GIT_* overrides to child processes.
+// A test-created repository must never inherit those pointers.
+function isolatedFixtureEnvironment(env) {
+    return Object.fromEntries(Object.entries(env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+}
+
+test('Git fixture subprocess environment discards inherited repository context', () => {
+    const fixture = isolatedFixtureEnvironment({ PATH: 'existing-path', GIT_DIR: 'parent-repo',
+        GIT_INDEX_FILE: 'parent-index', GIT_CONFIG_COUNT: '1', git_work_tree: 'parent-tree' });
+    assert.deepEqual(fixture, { PATH: 'existing-path' });
+});
+
 test('composed interaction CI is reusable only, isolated, and never an ordinary public PR job', () => {
     const workflow = load();
     assert.deepEqual(Object.keys(workflow.on), ['workflow_call']);
@@ -83,6 +95,8 @@ test('reviewed source is checked out only on an ephemeral hosted runner and tran
 });
 
 test('approved artifact round-trip verifies Git identity and rejects tampering before extraction', { skip: process.platform !== 'win32' }, () => {
+    const cleanEnv = isolatedFixtureEnvironment(process.env);
+    assert.deepEqual(Object.keys(cleanEnv).filter(key => key.toUpperCase().startsWith('GIT_')), []);
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rdc-reviewed-lab-'));
     try {
         const source = path.join(scratch, 'source');
@@ -92,8 +106,13 @@ test('approved artifact round-trip verifies Git identity and rejects tampering b
         const rejected = path.join(scratch, 'rejected');
         const hooked = path.join(scratch, 'hooked');
         for (const dir of [source, download, accepted, rejected, hooked]) fs.mkdirSync(dir, { recursive: true });
+        const windowsTar = path.join(process.env.SystemRoot, 'System32', 'tar.exe');
+        assert.ok(fs.existsSync(windowsTar), 'Windows system tar must exist');
+        const gitTarDir = path.join(process.env.ProgramFiles, 'Git', 'usr', 'bin');
+        const hostilePath = fs.existsSync(path.join(gitTarDir, 'tar.exe'))
+            ? gitTarDir + path.delimiter + process.env.PATH : process.env.PATH;
         const invoke = (tool, args, options = {}) => spawnSync(tool, args, {
-            encoding: 'utf8', timeout: 30000, ...options,
+            encoding: 'utf8', timeout: 30000, env: { ...cleanEnv, PATH: hostilePath }, ...options,
         });
         assert.equal(invoke('git', ['init', '-q', source]).status, 0);
         // Simulate an inherited signing policy: the disposable fixture must
@@ -112,14 +131,14 @@ test('approved artifact round-trip verifies Git identity and rejects tampering b
         const sha = invoke('git', ['-C', source, 'rev-parse', 'HEAD']).stdout.trim();
         assert.match(sha, /^[a-f0-9]{40}$/);
         const archive = path.join(download, 'rdc-reviewed-source.tar.gz');
-        const initialArchive = invoke('tar.exe', ['-czf', archive, '-C', source, '.']);
+        const initialArchive = invoke(windowsTar, ['-czf', archive, '-C', source, '.']);
         assert.ifError(initialArchive.error);
         assert.equal(initialArchive.status, 0, initialArchive.stderr + initialArchive.stdout);
         let digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
         const gate = load().jobs.acceptance.steps.find(step => step.name === 'Verify and unpack immutable reviewed source');
         const check = workspace => invoke('powershell.exe',
             ['-NoProfile', '-NonInteractive', '-Command', gate.run], { env: {
-                ...process.env, RUNNER_TEMP: runner, GITHUB_WORKSPACE: workspace,
+                ...cleanEnv, PATH: hostilePath, RUNNER_TEMP: runner, GITHUB_WORKSPACE: workspace,
                 REQUESTED_SHA: sha, REVIEWED_SHA: sha, SOURCE_ARTIFACT_ID: '123',
                 SOURCE_ARCHIVE_SHA256: digest,
             } });
@@ -140,7 +159,7 @@ test('approved artifact round-trip verifies Git identity and rejects tampering b
         fs.writeFileSync(hook, '@echo off\r\necho RAN>"' + marker + '"\r\n');
         assert.equal(invoke('git', ['-C', source, 'config', 'core.fsmonitor',
             hook.replaceAll('\\', '/')]).status, 0);
-        const reArchive = invoke('tar.exe', ['-czf', archive, '-C', source, '.']);
+        const reArchive = invoke(windowsTar, ['-czf', archive, '-C', source, '.']);
         assert.ifError(reArchive.error);
         assert.equal(reArchive.status, 0, reArchive.stderr + reArchive.stdout);
         digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');

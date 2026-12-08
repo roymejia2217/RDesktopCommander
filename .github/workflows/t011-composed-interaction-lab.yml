@@ -107,12 +107,14 @@ jobs:
               (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SOURCE_ARCHIVE_SHA256) {
             throw 'E_LAB_SOURCE_DIGEST'
           }
-          $entries = @(& tar.exe -tf $archive)
+          $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
+          if (!(Test-Path -LiteralPath $tar -PathType Leaf)) { throw 'E_LAB_WINDOWS_TAR_REQUIRED' }
+          $entries = @(& $tar -tf $archive)
           if ($LASTEXITCODE -ne 0 -or $entries.Count -lt 2 -or
               @($entries | Where-Object { $_ -match '(^/|^\\|^[A-Za-z]:|(^|/)\.\.(/|$)|\\)' }).Count -ne 0) {
             throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
           }
-          $listing = @(& tar.exe -tvf $archive)
+          $listing = @(& $tar -tvf $archive)
           if ($LASTEXITCODE -ne 0 -or $listing.Count -ne $entries.Count -or
               @($listing | Where-Object { $_ -notmatch '^[-d]' }).Count -ne 0) {
             throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
@@ -121,7 +123,7 @@ jobs:
               @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force).Count -ne 0) {
             throw 'E_LAB_SOURCE_WORKSPACE_NOT_EMPTY'
           }
-          & tar.exe -xzf $archive -C $env:GITHUB_WORKSPACE
+          & $tar -xzf $archive -C $env:GITHUB_WORKSPACE
           if ($LASTEXITCODE -ne 0 -or
               @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Recurse -Force |
                 Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) {
