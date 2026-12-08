@@ -43,7 +43,8 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     assert.match(reviewed.run, /\$env:REQUESTED_SHA -cne \$env:REVIEWED_SHA/);
     assert.equal(checkout.with['persist-credentials'], false);
     assert.ok(acceptance.steps.every(step => !/upload-artifact|publish|deploy/.test(step.uses ?? '')));
-    const run = acceptance.steps.at(-1);
+    const run = acceptance.steps.find(step => step.name === 'Require real effect and complete cleanup');
+    assert.ok(run, 'Composed lab proof must remain mandatory');
     assert.match(run.run, /-DedicatedLabFixture/);
     for (const marker of ['T011_WINDOWS_COMPOSED_INTERACTION_EFFECT_PASS_NONRELEASE',
         'T011_WINDOWS_COMPOSED_INTERACTION_CLEANUP_PASS_NONRELEASE']) {
@@ -92,6 +93,43 @@ test('dedicated lab entrypoint denies non-lab execution before staging', { skip:
         assert.notEqual(child.status, 0);
         assert.match(child.stderr, /E_COMPOSED_DEDICATED_LAB_REQUIRED/);
         assert.doesNotMatch(child.stdout, /HOST_FIXTURE_PROTECTED_PAYLOAD_READY/);
+    }
+});
+
+test('independent lab proves actual SCM service effect and terminal cleanup, not only composed host', () => {
+    const { acceptance } = load().jobs;
+    const final = acceptance.steps.at(-1);
+    assert.equal(final.name, 'Require real SCM cross-session effect and complete cleanup');
+    assert.equal(final.shell, 'powershell');
+    assert.equal(final.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.match(final.run, /t011-windows-interaction-scm-acceptance\.ps1 -DedicatedLabFixture/);
+    assert.match(final.run, /if \(\$code -ne 0\) \{ exit \$code \}/);
+    assert.match(final.run, /T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE/);
+    assert.match(final.run, /T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE/);
+    assert.equal(final['continue-on-error'], undefined);
+    assert.ok(!acceptance.steps.some(step => step.if && /always\(\)|failure\(\)/.test(step.if)));
+});
+
+test('dedicated SCM proof entrypoint denies public and hosted runners before creating any resources', { skip: process.platform !== 'win32' }, () => {
+    const script = path.join(root, 'test/security/t011-windows-interaction-scm-acceptance.ps1');
+    const base = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'self-hosted',
+        GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REPOSITORY: 'private-lab/rdc-proof',
+        RDC_REVIEWED_SOURCE_SHA: 'a'.repeat(40) };
+    for (const change of [
+        { GITHUB_ACTIONS: 'false' },
+        { RUNNER_ENVIRONMENT: 'github-hosted' },
+        { GITHUB_EVENT_NAME: 'pull_request' },
+        { GITHUB_REPOSITORY: 'roymejia2217/RDesktopCommander' },
+        { GITHUB_REPOSITORY: '' },
+        { RDC_REVIEWED_SOURCE_SHA: '' },
+    ]) {
+        const child = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script, '-DedicatedLabFixture'], {
+            env: { ...process.env, ...base, ...change }, encoding: 'utf8', timeout: 30000,
+        });
+        assert.ifError(child.error);
+        assert.notEqual(child.status, 0);
+        assert.match(child.stderr, /E_INTERACTION_DEDICATED_LAB_REQUIRED|E_INTERACTION_LAB_SOURCE_NOT_REVIEWED/);
+        assert.doesNotMatch(child.stdout, /LOCAL_FIXED_INTERACTION_FIXTURE_NONRELEASE/);
     }
 });
 

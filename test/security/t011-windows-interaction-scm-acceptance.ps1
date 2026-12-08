@@ -1,13 +1,35 @@
 # Non-release acceptance: hosted Windows VM or explicitly authorized local
 # fixed-fixture proof. Never a production install or arbitrary window grant.
-param([switch]$LocalInteractiveFixture, [ValidateRange(20,120)][int]$ActivationTimeoutSeconds = 20)
+param([switch]$LocalInteractiveFixture, [switch]$DedicatedLabFixture,
+  [ValidateRange(20,120)][int]$ActivationTimeoutSeconds = 20)
 $ErrorActionPreference = 'Stop'
 $hosted = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
-if ($env:OS -ne 'Windows_NT' -or (!$hosted -and !$LocalInteractiveFixture) -or
+# The positive SCM proof may run only after independent approval on a
+# disposable privately managed interactive Windows runner. It is never
+# admitted by the public pull_request workflow.
+if ($DedicatedLabFixture) {
+  if ($LocalInteractiveFixture -or $env:OS -ne 'Windows_NT' -or
+      $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'self-hosted' -or
+      $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+      !$env:GITHUB_REPOSITORY -or
+      $env:GITHUB_REPOSITORY -ieq 'roymejia2217/RDesktopCommander') {
+    throw 'E_INTERACTION_DEDICATED_LAB_REQUIRED'
+  }
+  $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+  $reviewed = $env:RDC_REVIEWED_SOURCE_SHA
+  if ($reviewed -cnotmatch '^[0-9a-f]{40}$' -or
+      (git -C $repoRoot rev-parse HEAD).Trim() -cne $reviewed -or
+      (git -C $repoRoot status --porcelain)) {
+    throw 'E_INTERACTION_LAB_SOURCE_NOT_REVIEWED'
+  }
+  Write-Output 'DEDICATED_PRIVATE_LAB_SCM_FIXTURE_NONRELEASE'
+} elseif ($env:OS -ne 'Windows_NT' -or (!$hosted -and !$LocalInteractiveFixture) -or
     ($LocalInteractiveFixture -and $env:GITHUB_ACTIONS -eq 'true')) {
   throw 'E_INTERACTION_ACCEPTANCE_DISPOSABLE_RUNNER_REQUIRED'
 }
-if (!$LocalInteractiveFixture -and $ActivationTimeoutSeconds -ne 20) { throw 'E_INTERACTION_LOCAL_ACTIVATION_ONLY' }
+if (!$LocalInteractiveFixture -and !$DedicatedLabFixture -and $ActivationTimeoutSeconds -ne 20) {
+  throw 'E_INTERACTION_LOCAL_ACTIVATION_ONLY'
+}
 if ($LocalInteractiveFixture) {
   Write-Output 'LOCAL_FIXED_INTERACTION_FIXTURE_NONRELEASE'
 }

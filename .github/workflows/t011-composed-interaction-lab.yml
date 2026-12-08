@@ -104,3 +104,22 @@ jobs:
               $result -cnotcontains 'T011_WINDOWS_COMPOSED_INTERACTION_CLEANUP_PASS_NONRELEASE') {
             throw 'E_COMPOSED_LAB_VERDICT_MISSING'
           }
+      - name: Require real SCM cross-session effect and complete cleanup
+        shell: powershell
+        env:
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+          RDC_REVIEWED_SOURCE_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REVIEWED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $env:REVIEWED_SHA) {
+            throw 'E_LAB_SCM_SOURCE_NOT_INDEPENDENTLY_APPROVED'
+          }
+          $result = @(powershell.exe -NoProfile -File test/security/t011-windows-interaction-scm-acceptance.ps1 -DedicatedLabFixture)
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0) { exit $code }
+          if ($result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE' -or
+              $result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE') {
+            throw 'E_LAB_SCM_ACTUAL_EFFECT_OR_TERMINAL_CLEANUP_MISSING'
+          }
