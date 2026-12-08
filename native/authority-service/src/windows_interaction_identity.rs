@@ -858,9 +858,19 @@ mod tests {
         discard_policy_at(&root).unwrap();
         assert!(!root.join("interaction-policy.json").exists());
         assert!(!root.join("interaction-policy.pending").exists());
-        for (path, directory) in policy_objects(&root) {
+        for (index, (path, directory)) in policy_objects(&root).into_iter().enumerate() {
             let file = open_host_acl_object(&path, directory).unwrap();
-            assert!(file_has_acl(&file, &admin).unwrap());
+            let expected = admin_restoration_acl(index).unwrap();
+            assert!(
+                file_has_acl(&file, &expected).unwrap(),
+                "retired object must have its exact maintenance ACL: {}",
+                path.display()
+            );
+            assert!(
+                !file_has_acl(&file, &role_acl(&pair, index).unwrap()).unwrap(),
+                "retired object must not retain role grants: {}",
+                path.display()
+            );
         }
         println!("WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE");
     }
