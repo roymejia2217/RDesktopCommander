@@ -40,7 +40,7 @@ test('native acceptance cannot omit the clean-install TLS issuance and retiremen
   assert.match(build.run, /\$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'/);
 });
 
-test('only the six explicitly reviewed public artifact upload surfaces are allowed', () => {
+test('only six reviewed public uploads and one private source-only lab transfer are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
     Object.entries(data.jobs).flatMap(([job, config]) =>
@@ -52,10 +52,33 @@ test('only the six explicitly reviewed public artifact upload surfaces are allow
     'distribution-candidate.yml/portable-candidate',
     'linux-operator-ui-bundle.yml/native-gui',
     't011-capability-feasibility.yml/native-probe',
+    't011-composed-interaction-lab.yml/source',
     'windows-interaction-payload.yml/payload',
     'windows-operator-ui-bundle.yml/native-gui',
   ]);
 });
+const lab = docs => docs['t011-composed-interaction-lab.yml'];
+const labUpload = docs => findUpload(lab(docs).jobs.source);
+mustReject('private lab source transfer cannot export the Windows protected runtime tree', docs => {
+  labUpload(docs).with.path = '${{ runner.temp }}';
+});
+mustReject('private lab source transfer rejects public or prolonged archive retention', docs => {
+  labUpload(docs).with['retention-days'] = 7;
+});
+mustReject('private lab source transfer must remain pinned to the exact reviewed SHA', docs => {
+  lab(docs).jobs.source.steps[0].with.ref = 'main';
+});
+mustReject('private lab must refuse an unbound artifact identity', docs => {
+  lab(docs).jobs.acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))
+    .with['artifact-ids'] = '${{ github.run_id }}';
+});
+mustReject('private lab must not add another artifact upload', docs => {
+  lab(docs).jobs.source.steps.push(structuredClone(labUpload(docs)));
+});
+mustReject('private lab source may not escalate permissions or run on protected Windows', docs => {
+  lab(docs).jobs.source['runs-on'] = ['self-hosted','Windows'];
+});
+
 test('portable artifact policy uses stable step identities independent of display titles', () => {
   const docs = clone();
   const job = acceptance(docs);

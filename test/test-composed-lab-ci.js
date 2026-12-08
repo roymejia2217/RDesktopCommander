@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
@@ -24,19 +26,20 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     assert.match(gate.run, /test "\$CALLER_PRIVATE" = true/);
     assert.match(gate.run, /test "\$CALLER_EVENT" = workflow_dispatch/);
     assert.match(gate.run, /test "\$CALLER_REPO" != roymejia2217\/RDesktopCommander/);
-    assert.equal(acceptance.needs, 'admission');
+    assert.deepEqual(acceptance.needs, ['admission', 'source']);
     assert.deepEqual(acceptance['runs-on'], ['self-hosted','Windows','X64','rdc-disposable-ui-lab']);
     assert.equal(acceptance.environment, 'rdc-interactive-lab');
     assert.equal(acceptance['continue-on-error'], undefined);
     assert.equal(acceptance.if, undefined);
     assert.equal(acceptance.outputs, undefined);
-    const checkout = acceptance.steps.find(step => step.uses?.startsWith('actions/checkout@'));
-    assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
+    const checkout = workflow.jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    assert.match(checkout.uses, /^actions[/]checkout@[a-f0-9]{40}$/);
     assert.equal(checkout.with.repository, 'roymejia2217/RDesktopCommander');
-    assert.equal(checkout.with.ref, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.equal(checkout.with.ref, '${{ inputs.source_sha }}');
     const reviewed = acceptance.steps.find(step => step.name === 'Require independently approved immutable source');
     assert.ok(reviewed);
-    assert.ok(acceptance.steps.indexOf(reviewed) < acceptance.steps.indexOf(checkout));
+    const downloaded = acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+    assert.ok(acceptance.steps.indexOf(reviewed) < acceptance.steps.indexOf(downloaded));
     assert.equal(reviewed.env.REQUESTED_SHA, '${{ inputs.source_sha }}');
     assert.equal(reviewed.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
     assert.match(reviewed.run, /\$env:REVIEWED_SHA -cnotmatch '\^\[0-9a-f\]\{40\}\$'/);
@@ -54,7 +57,90 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     assert.equal(run['continue-on-error'], undefined);
 });
 
-test('independently approved source gate rejects absent, malformed and mismatched reviews before checkout', { skip: process.platform !== 'win32' }, () => {
+test('reviewed source is checked out only on an ephemeral hosted runner and transferred with immutable provenance', () => {
+    const { admission, source, acceptance } = load().jobs;
+    assert.ok(source, 'Dedicated hosted source producer is required');
+    assert.equal(source['runs-on'], 'ubuntu-24.04');
+    assert.equal(source.needs, 'admission');
+    assert.deepEqual(acceptance.needs, ['admission', 'source']);
+    const hostedCheckout = source.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    assert.match(hostedCheckout.uses, /^actions[/]checkout@[a-f0-9]{40}$/);
+    assert.equal(hostedCheckout.with.repository, 'roymejia2217/RDesktopCommander');
+    assert.equal(hostedCheckout.with['persist-credentials'], false);
+    assert.ok(!acceptance.steps.some(step => step.uses?.startsWith('actions/checkout@')),
+        'Self-hosted runner must never checkout caller-selected source directly');
+    const upload = source.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+    const download = acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+    assert.ok(upload && download, 'Immutable artifact transfer is required');
+    assert.match(upload.with.name, /^reviewed-source-/);
+    assert.equal(download.with['artifact-ids'], '${{ needs.source.outputs.artifact_id }}');
+    const gate = acceptance.steps.find(step => step.name === 'Verify and unpack immutable reviewed source');
+    assert.ok(gate);
+    assert.match(gate.run, /E_LAB_SOURCE_DIGEST/);
+    assert.match(gate.run, /E_LAB_SOURCE_ARCHIVE_UNSAFE/);
+    assert.match(gate.run, /git -C \$env:GITHUB_WORKSPACE rev-parse HEAD/);
+    assert.ok(acceptance.steps.indexOf(gate) < acceptance.steps.findIndex(step => step.run?.includes('npm ci')));
+});
+
+test('approved artifact round-trip verifies Git identity and rejects tampering before extraction', { skip: process.platform !== 'win32' }, () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rdc-reviewed-lab-'));
+    try {
+        const source = path.join(scratch, 'source');
+        const runner = path.join(scratch, 'runner');
+        const download = path.join(runner, 'rdc-reviewed-source');
+        const accepted = path.join(scratch, 'accepted');
+        const rejected = path.join(scratch, 'rejected');
+        const hooked = path.join(scratch, 'hooked');
+        for (const dir of [source, download, accepted, rejected, hooked]) fs.mkdirSync(dir, { recursive: true });
+        const invoke = (tool, args, options = {}) => spawnSync(tool, args, {
+            encoding: 'utf8', timeout: 30000, ...options,
+        });
+        assert.equal(invoke('git', ['init', '-q', source]).status, 0);
+        fs.writeFileSync(path.join(source, 'README.md'), 'Exact reviewed laboratory source.\n');
+        assert.equal(invoke('git', ['-C', source, 'add', '--', 'README.md']).status, 0);
+        assert.equal(invoke('git', ['-C', source, '-c', 'user.name=RDC Test',
+            '-c', 'user.email=rdc-test@example.invalid', 'commit', '-qm', 'Test artifact source']).status, 0);
+        const sha = invoke('git', ['-C', source, 'rev-parse', 'HEAD']).stdout.trim();
+        assert.match(sha, /^[a-f0-9]{40}$/);
+        const archive = path.join(download, 'rdc-reviewed-source.tar.gz');
+        assert.equal(invoke('tar.exe', ['-czf', archive, '-C', source, '.']).status, 0);
+        let digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+        const gate = load().jobs.acceptance.steps.find(step => step.name === 'Verify and unpack immutable reviewed source');
+        const check = workspace => invoke('powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', gate.run], { env: {
+                ...process.env, RUNNER_TEMP: runner, GITHUB_WORKSPACE: workspace,
+                REQUESTED_SHA: sha, REVIEWED_SHA: sha, SOURCE_ARTIFACT_ID: '123',
+                SOURCE_ARCHIVE_SHA256: digest,
+            } });
+        const positive = check(accepted);
+        assert.ifError(positive.error);
+        assert.equal(positive.status, 0, positive.stdout + positive.stderr);
+        assert.equal(invoke('git', ['-C', accepted, 'rev-parse', 'HEAD']).stdout.trim(), sha);
+        fs.appendFileSync(archive, Buffer.from('tampered'));
+        const negative = check(rejected);
+        assert.ifError(negative.error);
+        assert.notEqual(negative.status, 0);
+        assert.match(negative.stderr, /E_LAB_SOURCE_DIGEST/);
+        assert.deepEqual(fs.readdirSync(rejected), []);
+        // Even a digest-matching archive may carry executable Git metadata.
+        // Validation must not execute core.fsmonitor from an imported .git/config.
+        const marker = path.join(scratch, 'unexpected-git-monitor-executed.txt');
+        const hook = path.join(scratch, 'untrusted-monitor.cmd');
+        fs.writeFileSync(hook, '@echo off\r\necho RAN>"' + marker + '"\r\n');
+        assert.equal(invoke('git', ['-C', source, 'config', 'core.fsmonitor',
+            hook.replaceAll('\\', '/')]).status, 0);
+        assert.equal(invoke('tar.exe', ['-czf', archive, '-C', source, '.']).status, 0);
+        digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+        const maliciousMetadata = check(hooked);
+        assert.ifError(maliciousMetadata.error);
+        assert.equal(maliciousMetadata.status, 0, maliciousMetadata.stdout + maliciousMetadata.stderr);
+        assert.equal(fs.existsSync(marker), false, 'Imported Git metadata must never execute external monitors');
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('independently approved source gate rejects absent, malformed and mismatched reviews before privileged archive admission', { skip: process.platform !== 'win32' }, () => {
     const gate = load().jobs.acceptance.steps.find(step => step.name === 'Require independently approved immutable source');
     const approved = 'a'.repeat(40);
     for (const [requested, reviewed, allowed] of [

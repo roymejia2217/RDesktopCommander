@@ -160,6 +160,80 @@ function validateLinuxOperatorUiArtifactPolicy(nativeUi, portable) {
   }
 }
 
+// Separate private, approved source transfer. This is NOT a seventh public
+// distribution artifact and may never export interaction keys or native payloads.
+function validatePrivateLabSourceArtifactPolicy(lab, artifact) {
+  const { admission, source, acceptance } = lab?.jobs ?? {};
+  if (!lab || JSON.stringify(Object.keys(lab.on ?? {})) !== '["workflow_call"]' ||
+      JSON.stringify(lab.permissions) !== '{"contents":"read"}' ||
+      lab.on?.workflow_call?.inputs?.source_sha?.required !== true ||
+      Object.keys(lab.jobs ?? {}).sort().join(',') !== 'acceptance,admission,source' ||
+      admission?.['runs-on'] !== 'ubuntu-24.04' ||
+      source?.['runs-on'] !== 'ubuntu-24.04' || source.needs !== 'admission' ||
+      source.permissions !== undefined || source.environment !== undefined ||
+      source['continue-on-error'] !== undefined ||
+      JSON.stringify(source.outputs) !== JSON.stringify({
+        artifact_id: '${{ steps.upload.outputs.artifact-id }}',
+        archive_sha256: '${{ steps.fingerprint.outputs.sha256 }}',
+      }) || !Array.isArray(source.steps) || source.steps.length !== 3) {
+    reject('private lab source producer requires an isolated unprivileged reviewed identity');
+  }
+  const [checkout, fingerprint, upload] = source.steps;
+  if (checkout.uses !== PINNED_CHECKOUT ||
+      checkout.with?.repository !== 'roymejia2217/RDesktopCommander' ||
+      checkout.with?.ref !== '${{ inputs.source_sha }}' ||
+      checkout.with?.['persist-credentials'] !== false ||
+      fingerprint.id !== 'fingerprint' || fingerprint.shell !== 'bash' ||
+      fingerprint.env?.SOURCE_SHA !== '${{ inputs.source_sha }}' ||
+      !fingerprint.run?.includes('test "$(git rev-parse HEAD)" = "$SOURCE_SHA"') ||
+      !fingerprint.run.includes('test -z "$(git -c core.fsmonitor=false status --porcelain)"') ||
+      !fingerprint.run.includes('tar -czf "$archive" -C "$GITHUB_WORKSPACE" .') ||
+      !fingerprint.run.includes('sha256sum "$archive"') ||
+      upload !== artifact?.step || upload.id !== 'upload' ||
+      upload.uses !== PINNED_UPLOAD ||
+      JSON.stringify(upload.with) !== JSON.stringify({
+        name: 'reviewed-source-${{ inputs.source_sha }}',
+        path: '${{ runner.temp }}/rdc-reviewed-source.tar.gz',
+        'if-no-files-found': 'error', 'retention-days': 1, 'compression-level': 0,
+      }) || source.steps.some(step => step['continue-on-error'] !== undefined)) {
+    reject('private lab upload requires exact immutable source and one-day reviewed archive');
+  }
+  if (acceptance?.environment !== 'rdc-interactive-lab' ||
+      JSON.stringify(acceptance.needs) !== JSON.stringify(['admission', 'source']) ||
+      JSON.stringify(acceptance['runs-on']) !==
+        JSON.stringify(['self-hosted', 'Windows', 'X64', 'rdc-disposable-ui-lab']) ||
+      !Array.isArray(acceptance.steps) ||
+      acceptance.steps.some(step => step.uses?.startsWith('actions/checkout@'))) {
+    reject('protected lab may not checkout untrusted source or skip independently approved gates');
+  }
+  const steps = acceptance.steps;
+  const approved = steps.find(step => step.name === 'Require independently approved immutable source');
+  const download = steps.find(step => step.name === 'Download immutable approved source archive');
+  const checked = steps.find(step => step.name === 'Verify and unpack immutable reviewed source');
+  const build = steps.find(step => step.name === 'Build locked test and production binaries');
+  if (!approved || !download || !checked || !build ||
+      !(steps.indexOf(approved) < steps.indexOf(download) &&
+        steps.indexOf(download) < steps.indexOf(checked) &&
+        steps.indexOf(checked) < steps.indexOf(build)) ||
+      approved.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
+      approved.env?.REQUESTED_SHA !== '${{ inputs.source_sha }}' ||
+      download.uses !== PINNED_DOWNLOAD ||
+      JSON.stringify(download.with) !== JSON.stringify({
+        'artifact-ids': '${{ needs.source.outputs.artifact_id }}',
+        path: '${{ runner.temp }}/rdc-reviewed-source',
+      }) ||
+      checked.env?.SOURCE_ARTIFACT_ID !== '${{ needs.source.outputs.artifact_id }}' ||
+      checked.env?.SOURCE_ARCHIVE_SHA256 !== '${{ needs.source.outputs.archive_sha256 }}' ||
+      !checked.run?.includes('E_LAB_SOURCE_DIGEST') ||
+      !checked.run.includes('E_LAB_SOURCE_ARCHIVE_UNSAFE') ||
+      !checked.run.includes('git -C $env:GITHUB_WORKSPACE rev-parse HEAD') ||
+      !checked.run.includes('git -c core.fsmonitor=false -C $env:GITHUB_WORKSPACE status --porcelain') ||
+      !steps.find(step => step.name === 'Verify exact source and clean interactive lab')?.run?.includes(
+        'git -c core.fsmonitor=false status --porcelain')) {
+    reject('private lab requires exact artifact digest and prior source approval before execution');
+  }
+}
+
 // Restrict the native interaction overlay to the reviewed nonrelease producer.
 function validateInteractionArtifactPolicy(doc, portable) {
   const stage = '${{ runner.temp }}/rdc-interaction-payload';
@@ -343,12 +417,15 @@ export function validatePublicArtifactInventory(workflows) {
     entry.jobName === 'native-gui');
   const interactionUploads = uploads.filter(entry =>
     entry.workflowName === 'windows-interaction-payload.yml' && entry.jobName === 'payload');
-  if (uploads.length !== 6 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
+  const privateLabUploads = uploads.filter(entry =>
+    entry.workflowName === 't011-composed-interaction-lab.yml' && entry.jobName === 'source');
+  if (uploads.length !== 7 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
       portableProducerUploads.length !== 1 ||
       portableAcceptanceUploads.length !== 1 ||
       operatorUploads.length !== 1 || linuxUiUploads.length !== 1) {
     reject('unreviewed upload action or wrong workflow/job');
   }
+  validatePrivateLabSourceArtifactPolicy(workflows['t011-composed-interaction-lab.yml'], privateLabUploads[0]);
   const candidate = portableProducerUploads[0];
   const installer = portableAcceptanceUploads[0];
   if (candidate.step.with?.name !== 'UNPUBLISHED-jdc-portable-' + matrixTarget ||

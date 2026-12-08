@@ -28,8 +28,46 @@ jobs:
           test "$CALLER_EVENT" = workflow_dispatch
           test "$CALLER_REPO" != roymejia2217/RDesktopCommander
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-  acceptance:
+  # Source acquisition executes only on an ephemeral hosted runner. No
+  # caller-selected git checkout is allowed on the privileged Windows lab.
+  source:
     needs: admission
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ steps.fingerprint.outputs.sha256 }}
+    steps:
+      - name: Checkout candidate in unprivileged hosted environment
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: roymejia2217/RDesktopCommander
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Attest exact Git checkout and create source archive
+        id: fingerprint
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git -c core.fsmonitor=false status --porcelain)"
+          # Include shallow Git metadata for independent source verification.
+          archive="$RUNNER_TEMP/rdc-reviewed-source.tar.gz"
+          tar -czf "$archive" -C "$GITHUB_WORKSPACE" .
+          echo "sha256=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer immutable source only to the reviewed lab
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reviewed-source-${{ inputs.source_sha }}
+          path: ${{ runner.temp }}/rdc-reviewed-source.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  acceptance:
+    needs: [admission, source]
     runs-on: [self-hosted, Windows, X64, rdc-disposable-ui-lab]
     environment: rdc-interactive-lab
     timeout-minutes: 30
@@ -44,19 +82,62 @@ jobs:
           if ($env:REVIEWED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:REQUESTED_SHA -cne $env:REVIEWED_SHA) {
             throw 'E_LAB_SOURCE_NOT_INDEPENDENTLY_APPROVED'
           }
-      - name: Checkout reviewed source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Download immutable approved source archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          repository: roymejia2217/RDesktopCommander
-          ref: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
-          persist-credentials: false
+          artifact-ids: ${{ needs.source.outputs.artifact_id }}
+          path: ${{ runner.temp }}/rdc-reviewed-source
+      - name: Verify and unpack immutable reviewed source
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+          SOURCE_ARTIFACT_ID: ${{ needs.source.outputs.artifact_id }}
+          SOURCE_ARCHIVE_SHA256: ${{ needs.source.outputs.archive_sha256 }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUESTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:REVIEWED_SHA -cne $env:REQUESTED_SHA -or
+              $env:SOURCE_ARTIFACT_ID -notmatch '^[1-9][0-9]{0,19}$' -or
+              $env:SOURCE_ARCHIVE_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'E_LAB_SOURCE_IDENTITY'
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'rdc-reviewed-source/rdc-reviewed-source.tar.gz'
+          if (!(Test-Path -LiteralPath $archive -PathType Leaf) -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SOURCE_ARCHIVE_SHA256) {
+            throw 'E_LAB_SOURCE_DIGEST'
+          }
+          $entries = @(& tar.exe -tf $archive)
+          if ($LASTEXITCODE -ne 0 -or $entries.Count -lt 2 -or
+              @($entries | Where-Object { $_ -match '(^/|^\\|^[A-Za-z]:|(^|/)\.\.(/|$)|\\)' }).Count -ne 0) {
+            throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
+          }
+          $listing = @(& tar.exe -tvf $archive)
+          if ($LASTEXITCODE -ne 0 -or $listing.Count -ne $entries.Count -or
+              @($listing | Where-Object { $_ -notmatch '^[-d]' }).Count -ne 0) {
+            throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
+          }
+          if (!(Test-Path -LiteralPath $env:GITHUB_WORKSPACE -PathType Container) -or
+              @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force).Count -ne 0) {
+            throw 'E_LAB_SOURCE_WORKSPACE_NOT_EMPTY'
+          }
+          & tar.exe -xzf $archive -C $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0 -or
+              @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Recurse -Force |
+                Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) {
+            throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.git') -PathType Container) -or
+              (git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim() -cne $env:REVIEWED_SHA -or
+              (git -c core.fsmonitor=false -C $env:GITHUB_WORKSPACE status --porcelain)) { throw 'E_LAB_SOURCE' }
       - name: Verify exact source and clean interactive lab
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA -or (git status --porcelain)) { throw 'E_LAB_SOURCE' }
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA -or
+              (git -c core.fsmonitor=false status --porcelain)) { throw 'E_LAB_SOURCE' }
           if ((Get-Process -Id $PID).SessionId -eq 0 -or ![Environment]::UserInteractive) { throw 'E_LAB_INTERACTIVE_REQUIRED' }
           if (!(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe') -PathType Leaf)) { throw 'E_LAB_OPENSSL_REQUIRED' }
           if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA -ne 1) { throw 'E_LAB_UAC_REQUIRED' }
