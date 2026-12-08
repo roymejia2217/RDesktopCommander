@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { approvedRuntimeNativeAddon } from '../scripts/approved-runtime-native-addons.mjs';
 import { test } from 'node:test';
 import { appendFile, chmod, copyFile, lstat, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -48,6 +49,28 @@ async function withFixture(callback) {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
+
+test('locked Sharp release exactly matches the approved Windows and Linux native payload paths', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
+  const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url)));
+  const expected = '0.35.5';
+  assert.equal(pkg.dependencies.sharp, expected, 'Native Sharp runtime must be an exact reviewed pin');
+  assert.equal(lock.packages[''].dependencies.sharp, expected);
+  assert.equal(lock.packages['node_modules/sharp'].version, expected);
+  for (const [target, nativePackage] of [
+    ['win32-x64', 'sharp-win32-x64'],
+    ['linux-x64', 'sharp-linux-x64'],
+  ]) {
+    const key = `@img/${nativePackage}`;
+    const release = lock.packages[`node_modules/${key}`];
+    assert.equal(release?.version, expected, `The ${target} runtime must match the reviewed Sharp release`);
+    assert.equal(lock.packages['node_modules/sharp'].optionalDependencies[key], expected);
+    const binary = `node_modules/${key}/lib/${nativePackage}-${expected}.node`;
+    assert.equal(approvedRuntimeNativeAddon(binary, target), true, `Approved native path: ${binary}`);
+    assert.equal(approvedRuntimeNativeAddon(binary.replace(expected, '0.35.6'), target), false,
+      'A newer unreviewed package must never be admitted solely by a semver range');
+  }
+});
 
 test('candidate contains runtime, license and complete offline SHA-256 file inventory', async () => {
   await withFixture(async options => {
