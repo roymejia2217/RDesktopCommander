@@ -12,6 +12,8 @@ import { watch } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { request } from 'node:https';
 import * as runtime from '../../dist/server.js';
+import { createMainChannelComputerGateway } from '../../dist/security/main-channel-computer-gateway.js';
+import { createIssuedScopedComputerSession } from '../../dist/handlers/scoped-computer.js';
 import { makeFixturePki, requestFixtureEndpoint, closePinnedFixtureServer } from './support/t011-pinned-mcp-https.mjs';
 import * as transportFixture from './support/t011-official-tunnel-read.mjs';
 import * as issuedFixture from './support/t011-issued-sdk-native-read.mjs';
@@ -454,4 +456,116 @@ for (const domainRead of [false, true]) test('runtime managed HTTPS endpoint pin
     }
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('real official tunnel main channel combines ordinary tools with a revocable framed native Computer Use session', { timeout: 60000 }, async () => {
+  const binary = process.env.JDC_T011_OFFICIAL_TUNNEL_BIN;
+  const gateway = createMainChannelComputerGateway();
+  const fromNative = new PassThrough();
+  const toNative = new PassThrough();
+  const id = 'a'.repeat(32);
+  const act = { snapshotId: id, elementId: 'e1', kind: 'invoke' };
+  const snapshot = {
+    snapshotId: id, capturedAt: '2026-12-08T12:00:00.000Z', sessionId: 1,
+    foregroundProcessId: 42, foregroundProcessName: 'fixture', foregroundTitle: 'Fixture',
+    foregroundBounds: { x: 0, y: 0, width: 100, height: 100 }, truncated: false,
+    elements: [{ id: 'e1', name: 'Approved button', automationId: null, controlType: 'Button',
+      className: null, enabled: true, offscreen: false, keyboardFocusable: true,
+      hasKeyboardFocus: false, bounds: { x: 0, y: 0, width: 10, height: 10 },
+      patterns: ['Invoke'], depth: 0, parentId: null }], screenshot: null,
+  };
+  const frames = [];
+  let releases = 0;
+  toNative.on('data', frame => {
+    assert.equal(frame.readUInt32BE(0), frame.length - 4);
+    const request = JSON.parse(frame.subarray(4).toString());
+    frames.push(request);
+    const bytes = Buffer.from(JSON.stringify(request.method === 'inspect'
+      ? { status: 'snapshot', snapshot } : { status: 'applied' }));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(bytes.length);
+    fromNative.write(Buffer.concat([header, bytes]));
+  });
+  const issued = createIssuedScopedComputerSession(fromNative, toNative, () => { releases++; });
+  try {
+    await transportFixture.withOfficialTunnelSdk(binary,
+      async pki => runtime.startManagedMcpListener(
+        runtime.createMainChannelMcpHttpsEndpoint(pki, gateway), 0),
+      () => assert.equal(frames.length, 0),
+      async sdk => {
+        const tools = (await sdk.listTools()).tools.map(t => t.name);
+        for (const name of ['tunnel_probe', 'computer_inspect', 'computer_inspect_scoped',
+          'computer_interact', 'start_process']) assert.ok(tools.includes(name), name);
+        const preconsent = await sdk.callTool({ name: 'computer_interact', arguments: act });
+        assert.equal(preconsent.structuredContent.error.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+        assert.equal(frames.length, 0);
+        gateway.admit(issued);
+        const inspected = await sdk.callTool({
+          name: 'computer_inspect_scoped', arguments: { action: 'snapshot', includeScreenshot: false },
+        });
+        assert.equal(inspected.structuredContent.snapshotId, id);
+        const applied = await sdk.callTool({ name: 'computer_interact', arguments: act });
+        assert.equal(applied.structuredContent.status, 'applied');
+        assert.deepEqual(frames.map(r => r.method), ['inspect', 'act']);
+        const probe = await sdk.callTool({ name: 'tunnel_probe',
+          arguments: { challenge: 'd'.repeat(32) } });
+        assert.equal(probe.structuredContent.challenge, 'd'.repeat(32));
+        gateway.revoke();
+        assert.equal((await sdk.callTool({ name: 'computer_interact', arguments: act }))
+          .structuredContent.error.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+        assert.equal((await sdk.listTools()).tools.some(t => t.name === 'start_process'), true);
+      });
+  } finally {
+    gateway.revoke();
+    issued.close();
+  }
+  assert.equal(releases, 1);
+  assert.equal(fromNative.destroyed, true);
+  assert.equal(toNative.destroyed, true);
+});
+
+test('main-channel native admission waits for completed ownership retirement before reissue', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const first = new AbortController();
+  const second = new AbortController();
+  let finish;
+  const closing = new Promise(resolve => { finish = resolve; });
+  let closeCalls = 0;
+  gateway.admit({
+    execute: async () => ({ status: 'denied' }),
+    signal: first.signal,
+    close() { closeCalls++; return closing; },
+  });
+  const retirement = gateway.revoke();
+  assert.equal(typeof retirement?.then, 'function');
+  assert.throws(() => gateway.admit({
+    execute: async () => ({ status: 'applied' }), signal: second.signal, close() {},
+  }), /E_COMPUTER_SHUTDOWN_IN_PROGRESS/);
+  assert.equal(closeCalls, 1);
+  finish();
+  await retirement;
+  gateway.admit({ execute: async () => ({ status: 'denied' }), signal: second.signal,
+    close() {} });
+  await gateway.revoke();
+  assert.equal(closeCalls, 1);
+});
+
+test('main-channel failed native retirement permanently seals reuse until independent recovery', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const first = new AbortController();
+  const second = new AbortController();
+  let closeCalls = 0;
+  gateway.admit({
+    execute: async () => ({ status: 'denied' }), signal: first.signal,
+    close() { closeCalls++; return Promise.reject(Error('secret machine details')); },
+  });
+  await assert.rejects(gateway.revoke(), /E_COMPUTER_SHUTDOWN_UNVERIFIED/);
+  assert.throws(() => gateway.admit({
+    execute: async () => ({ status: 'applied' }), signal: second.signal, close() {},
+  }), /E_COMPUTER_SHUTDOWN_UNVERIFIED/);
+  assert.equal(closeCalls, 1);
+  assert.equal((await gateway.dispatch('computer_interact',
+    { snapshotId: 'a'.repeat(32), elementId: 'e1', kind: 'invoke' },
+    new AbortController().signal)).structuredContent.error.code,
+    'E_COMPUTER_AUTHORITY_UNAVAILABLE');
 });

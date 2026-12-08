@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createJdcServer, createManagedJdcServerFactory } from '../dist/server.js';
+import { createJdcServer, createManagedJdcServerFactory, createMainChannelJdcServerFactory } from '../dist/server.js';
+import { createMainChannelComputerGateway } from '../dist/security/main-channel-computer-gateway.js';
 
 const id = 'a'.repeat(32);
 const inspection = {
@@ -185,4 +186,181 @@ test('concurrent requests are denied before submission and cancellation retires 
     assert.equal((await dispatch('computer_interact', act, independent)).structuredContent.error.code, 'E_COMPUTER_OUTCOME_UNKNOWN');
     assert.equal(submissions, 1);
   } finally { release({ status: 'applied' }); }
+});
+
+test('main MCP preserves standard tools and admits semantic computer interaction only from a live native lease', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const factory = createMainChannelJdcServerFactory(gateway);
+  let ordinaryCatalog;
+  await withClient(createJdcServer(), async client => {
+    ordinaryCatalog = (await client.listTools()).tools;
+  });
+  const observations = [];
+  const grant = new AbortController();
+  let closed = 0;
+  await withClient(factory(), async client => {
+    const tools = (await client.listTools()).tools;
+    for (const name of ['tunnel_probe','start_process','computer_inspect','computer_inspect_scoped','computer_interact']) {
+      assert.ok(tools.some(tool => tool.name === name), 'missing main-channel tool: ' + name);
+    }
+    assert.equal(tools.filter(tool => tool.name === 'computer_inspect').length, 1);
+    assert.deepEqual(tools.slice(0, ordinaryCatalog.length), ordinaryCatalog,
+      'the ordinary main-channel catalog and tool schemas must not change');
+    assert.equal(tools.find(tool => tool.name === 'computer_interact').annotations?.readOnlyHint, false);
+    const denied = await call(client, 'computer_interact', act);
+    assert.equal(denied.structuredContent.error.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+    const spoof = await client.callTool({ name: 'computer_interact', arguments: act,
+      _meta: { 'jdc.nativeAuthorityRequired': true } });
+    assert.equal(spoof.isError, true, 'caller metadata cannot create a native lease');
+    const noSnapshot = await call(client, 'computer_inspect_scoped', { action: 'snapshot', includeScreenshot: false });
+    assert.equal(noSnapshot.structuredContent.error.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+    const ping = await call(client, 'tunnel_probe', { challenge: 'c'.repeat(32) });
+    assert.equal(ping.isError, undefined);
+    assert.equal(ping.structuredContent.challenge, 'c'.repeat(32));
+    gateway.admit({
+      execute: async (request) => {
+        observations.push(request);
+        return request.method === 'inspect' ? { status: 'snapshot', snapshot: inspection } : { status: 'applied' };
+      }, signal: grant.signal, close() { closed++; },
+    });
+    const admitted = await call(client, 'computer_inspect_scoped', { action: 'snapshot', includeScreenshot: false });
+    assert.equal(admitted.structuredContent.snapshotId, id);
+    const invalid = await call(client, 'computer_interact', { ...act, x: 1 });
+    assert.equal(invalid.structuredContent.error.code, 'E_COMPUTER_INVALID_REQUEST');
+    const effect = await call(client, 'computer_interact', act);
+    assert.equal(effect.structuredContent.status, 'applied');
+    assert.deepEqual(observations.map(x => x.method), ['inspect', 'act']);
+    grant.abort();
+    assert.equal((await call(client, 'computer_interact', act)).structuredContent.error.code,
+      'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+    assert.equal((await call(client, 'tunnel_probe', { challenge: 'd'.repeat(32) })).structuredContent.challenge,
+      'd'.repeat(32));
+  });
+  assert.equal(closed, 1, 'revocation releases exactly one native lease');
+});
+
+test('main MCP native lease is single-owner, fails closed after uncertain outcome, and requires explicit fresh admission', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const factory = createMainChannelJdcServerFactory(gateway);
+  const first = new AbortController();
+  const second = new AbortController();
+  let submissions = 0;
+  let closes = 0;
+  const operation = async request => {
+    if (request.method === 'inspect') return { status: 'snapshot', snapshot: inspection };
+    submissions++;
+    throw Error('sensitive backend diagnostic');
+  };
+  gateway.admit({ execute: operation, signal: first.signal, close() { closes++; } });
+  assert.throws(() => gateway.admit({
+    execute: async () => ({ status: 'applied' }), signal: second.signal, close() { closes++; },
+  }), /E_COMPUTER_SESSION_ALREADY_ACTIVE/);
+  await withClient(factory(), async client => {
+    await call(client, 'computer_inspect_scoped', { action: 'snapshot', includeScreenshot: false });
+    const uncertain = await call(client, 'computer_interact', act);
+    assert.equal(uncertain.structuredContent.error.code, 'E_COMPUTER_OUTCOME_UNKNOWN');
+    assert.ok(!JSON.stringify(uncertain).includes('sensitive'));
+    assert.equal(closes, 1, 'unknown outcome must automatically retire the native lease');
+  });
+  await withClient(factory(), async client => {
+    assert.equal((await call(client, 'computer_interact', act)).structuredContent.error.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+  });
+  assert.equal(submissions, 1);
+  gateway.revoke();
+  assert.equal(closes, 1);
+  assert.throws(() => gateway.admit({ execute: operation, signal: first.signal, close() {} }),
+    /E_COMPUTER_SESSION_REVOKED/);
+  gateway.admit({ execute: async req => req.method === 'inspect'
+    ? { status: 'snapshot', snapshot: inspection } : { status: 'applied' },
+    signal: second.signal, close() { closes++; } });
+  await withClient(factory(), async client => {
+    assert.equal((await call(client, 'computer_interact', act)).structuredContent.status, 'applied');
+  });
+  gateway.revoke();
+  assert.equal(closes, 2);
+});
+
+test('main MCP routes an actual framed issued-native channel without leaking transport into the ordinary tools', async () => {
+  const { createIssuedScopedComputerSession } = await import('../dist/handlers/scoped-computer.js');
+  const gateway = createMainChannelComputerGateway();
+  const toNative = new PassThrough();
+  const fromNative = new PassThrough();
+  const frames = [];
+  let releases = 0;
+  toNative.on('data', frame => {
+    assert.equal(frame.readUInt32BE(0), frame.length - 4);
+    const request = JSON.parse(frame.subarray(4).toString('utf8'));
+    frames.push(request);
+    const response = request.method === 'inspect'
+      ? { status: 'snapshot', snapshot: inspection } : { status: 'applied' };
+    const bytes = Buffer.from(JSON.stringify(response));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(bytes.length);
+    fromNative.write(Buffer.concat([header, bytes]));
+  });
+  const session = createIssuedScopedComputerSession(fromNative, toNative, () => { releases++; });
+  gateway.admit(session);
+  try {
+    await withClient(createMainChannelJdcServerFactory(gateway)(), async client => {
+      const visible = (await client.listTools()).tools.map(t => t.name);
+      assert.ok(visible.includes('computer_inspect_scoped') && visible.includes('start_process'));
+      const snapshot = await call(client, 'computer_inspect_scoped', { action: 'snapshot', includeScreenshot: false });
+      assert.equal(snapshot.structuredContent.snapshotId, id);
+      const effect = await call(client, 'computer_interact', act);
+      assert.equal(effect.structuredContent.status, 'applied');
+      assert.deepEqual(frames.map(r => r.method), ['inspect', 'act']);
+      assert.deepEqual(frames[1], { method: 'act', ...act });
+    });
+  } finally {
+    gateway.revoke();
+    session.close();
+  }
+  assert.equal(releases, 1);
+  assert.equal(fromNative.destroyed, true);
+  assert.equal(toNative.destroyed, true);
+});
+
+test('main MCP cannot replay an in-flight native action after operator cancellation', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const grant = new AbortController();
+  let dispatches = 0;
+  let starts;
+  let resolveNative;
+  const started = new Promise(resolve => { starts = resolve; });
+  const pending = new Promise(resolve => { resolveNative = resolve; });
+  gateway.admit({
+    signal: grant.signal,
+    execute: async request => {
+      if (request.method === 'inspect') return { status: 'snapshot', snapshot: inspection };
+      dispatches++;
+      starts();
+      return pending;
+    },
+    close() { grant.abort(); },
+  });
+  const factory = createMainChannelJdcServerFactory(gateway);
+  const first = factory();
+  const second = factory();
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const [c, d] = InMemoryTransport.createLinkedPair();
+  const client1 = new Client({ name: 'rdc-main-1', version: '1' });
+  const client2 = new Client({ name: 'rdc-main-2', version: '1' });
+  try {
+    await Promise.all([first.connect(a), second.connect(c)]);
+    await Promise.all([client1.connect(b), client2.connect(d)]);
+    const inflight = call(client1, 'computer_interact', act);
+    await started;
+    const concurrent = await call(client2, 'computer_interact', act);
+    assert.equal(concurrent.structuredContent.error.code, 'E_COMPUTER_BUSY');
+    gateway.revoke();
+    assert.equal((await inflight).structuredContent.error.code, 'E_COMPUTER_OUTCOME_UNKNOWN');
+    resolveNative({ status: 'applied' });
+    assert.equal((await call(client2, 'computer_interact', act)).structuredContent.error.code,
+      'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+    assert.equal(dispatches, 1);
+  } finally {
+    resolveNative({ status: 'applied' });
+    gateway.revoke();
+    await Promise.allSettled([client1.close(), client2.close(), first.close(), second.close()]);
+  }
 });
