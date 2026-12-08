@@ -29,7 +29,18 @@ function mustReject(title, mutate) {
   });
 }
 
-test('only the five explicitly reviewed public artifact upload surfaces are allowed', () => {
+test('native acceptance cannot omit the clean-install TLS issuance and retirement fixture', () => {
+  const source = fs.readFileSync(path.join(root, 'test/security/t011-staged-enrollment.test.mjs'), 'utf8');
+  assert.match(source, /real clean-installed host and identities import and retire independently issued TLS credentials/);
+  assert.match(source, /real_clean_install_to_independent_crypto_enrollment_and_retirement/);
+  assert.match(source, /WINDOWS_INTERACTION_CLEAN_INSTALL_CRYPTO_RETIREMENT_PASS_NONRELEASE/);
+  assert.match(source, /RDC_NATIVE_ENROLLMENT_ACCEPTANCE/);
+  const build = originals['windows-interaction-payload.yml'].jobs.payload.steps.find(s => s.id === 'native_interaction_build');
+  assert.match(build.run, /node --test test\/security\/t011-staged-enrollment\.test\.mjs/);
+  assert.match(build.run, /\$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'/);
+});
+
+test('only six reviewed public uploads and one private source-only lab transfer are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
     Object.entries(data.jobs).flatMap(([job, config]) =>
@@ -41,9 +52,54 @@ test('only the five explicitly reviewed public artifact upload surfaces are allo
     'distribution-candidate.yml/portable-candidate',
     'linux-operator-ui-bundle.yml/native-gui',
     't011-capability-feasibility.yml/native-probe',
+    't011-composed-interaction-lab.yml/source',
+    'windows-interaction-payload.yml/payload',
     'windows-operator-ui-bundle.yml/native-gui',
   ]);
 });
+const lab = docs => docs['t011-composed-interaction-lab.yml'];
+const labUpload = docs => findUpload(lab(docs).jobs.source);
+mustReject('private lab source transfer cannot export the Windows protected runtime tree', docs => {
+  labUpload(docs).with.path = '${{ runner.temp }}';
+});
+mustReject('private lab source transfer rejects public or prolonged archive retention', docs => {
+  labUpload(docs).with['retention-days'] = 7;
+});
+mustReject('private lab source transfer must remain pinned to the exact reviewed SHA', docs => {
+  lab(docs).jobs.source.steps[1].env.REVIEWED_SHA = 'main';
+});
+mustReject('private lab must use protected environment before checkout', docs => {
+  delete lab(docs).jobs.source.environment;
+});
+mustReject('private lab must reject an unreviewed input SHA before checkout', docs => {
+  lab(docs).jobs.source.steps[0].run = 'echo approved';
+});
+mustReject('private lab source may not checkout caller nominated commit even after approval', docs => {
+  lab(docs).jobs.source.steps[1].run = lab(docs).jobs.source.steps[1].run.replace(
+    'fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"',
+    'fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REQUESTED_SHA"');
+});
+mustReject('private lab denies a dynamic actions checkout in the hosted source step', docs => {
+  lab(docs).jobs.source.steps[1].uses =
+    'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803';
+});
+mustReject('private lab must refuse an unbound artifact identity', docs => {
+  lab(docs).jobs.acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))
+    .with['artifact-ids'] = '${{ github.run_id }}';
+});
+mustReject('private lab must not add another artifact upload', docs => {
+  lab(docs).jobs.source.steps.push(structuredClone(labUpload(docs)));
+});
+mustReject('private lab source may not escalate permissions or run on protected Windows', docs => {
+  lab(docs).jobs.source['runs-on'] = ['self-hosted','Windows'];
+});
+
+mustReject('private lab rejects ambient tar executable shadowing on Windows', docs => {
+  const verify = lab(docs).jobs.acceptance.steps.find(step =>
+    step.name === 'Verify and unpack immutable reviewed source');
+  verify.run = verify.run.replace('& $tar -xzf $archive', '& tar.exe -xzf $archive');
+});
+
 test('portable artifact policy uses stable step identities independent of display titles', () => {
   const docs = clone();
   const job = acceptance(docs);
@@ -322,4 +378,162 @@ mustReject('reject Linux GUI downloaded under unapproved artifact name', docs =>
 mustReject('reject Linux candidate that skips installed hash verification', docs => {
   acceptance(docs).steps.find(s => s.name === 'Verify Debian install and remove')
     .run = 'sudo dpkg -i candidate.deb && sudo dpkg -r r-desktop-commander';
+});
+
+const interactionJob = docs => docs['windows-interaction-payload.yml'].jobs.payload;
+const interactionUpload = docs => findUpload(interactionJob(docs));
+const interactionBuild = docs => interactionJob(docs).steps.find(s => s.id === 'native_interaction_build');
+const interactionDownload = docs => acceptance(docs).steps.find(s => s.id === 'interaction_payload_download');
+const interactionVerify = docs => acceptance(docs).steps.find(s => s.id === 'interaction_payload_verify');
+
+mustReject('rejects native interaction artifact exporting an arbitrary root', docs => {
+  interactionUpload(docs).with.path = '${{ runner.temp }}/';
+});
+mustReject('rejects native interaction upload overwrite or longer retention', docs => {
+  interactionUpload(docs).with.overwrite = true;
+});
+mustReject('rejects native interaction producer importing an uncontrolled source', docs => {
+  interactionJob(docs).steps.find(s => s.uses?.startsWith('actions/checkout@')).with.ref = 'main';
+});
+mustReject('rejects native interaction payload proof feature or staging of keys', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('--release --locked', '--release --locked --features scm-interaction-proof');
+});
+mustReject('rejects native interaction payload missing verification before upload', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('scripts/interaction-payload.mjs verify', 'scripts/interaction-payload.mjs create');
+});
+mustReject('rejects native interaction payload without the real host custody test', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without the mandatory host custody verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction payload without real identity policy acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_identity_policy_is_recoverable_and_uses_minimum_roles', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without mandatory identity policy verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$identityResult -notcontains 'WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction payload without real installer ACL bootstrap', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without real Program Files ACL acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl', 'unrelated_test');
+});
+test('native producer must prove and clean up a real password-required local SAM operator', () => {
+  const run = interactionBuild(originals).run;
+  assert.match(run, /real_local_operator_and_worker_accounts_are_independently_admitted/);
+  assert.match(run, /WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE/);
+  assert.match(run, /& \$net user \$accountName \/passwordreq:yes/);
+  assert.match(run, /Add-LocalGroupMember -SID 'S-1-5-32-545'/);
+  assert.match(run, /Get-LocalGroupMember -SID 'S-1-5-32-545'/);
+  assert.match(run, /Remove-LocalUser -SID \$operatorSid/);
+  assert.match(run, /finally \{/);
+});
+mustReject('rejects native payload without real local two-SAM-role proof', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_local_operator_and_worker_accounts_are_independently_admitted', 'unrelated_test');
+});
+mustReject('rejects native payload when real SAM role verdict is bypassed', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native payload without mandatory password flag', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    '& $net user $accountName /passwordreq:yes', 'Write-Output fake');
+});
+mustReject('rejects temporary operator assigned to Administrators instead of Users', docs => {
+  const build = interactionBuild(docs);
+  build.run = build.run.replace("Add-LocalGroupMember -SID 'S-1-5-32-545'",
+    "Add-LocalGroupMember -SID 'S-1-5-32-544'");
+});
+mustReject('rejects omitted exact SID membership attestation for local Users', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'if ($boundUsers.Count -ne 1)', 'if ($false)');
+});
+mustReject('rejects missing Users group cleanup verification after account deletion', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'if ($orphan.Count -ne 0)', 'if ($false)');
+});
+mustReject('rejects native payload without owned disposable account retirement', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'Remove-LocalUser -SID $operatorSid', 'Write-Output fake');
+});
+mustReject('rejects moving disposable account retirement after native artifact publication', docs => {
+  const build = interactionBuild(docs);
+  const cleanup = 'Remove-LocalUser -SID $operatorSid -ErrorAction Stop';
+  build.run = build.run.replace(cleanup, '') + '\n' + cleanup;
+});
+mustReject('rejects moving real SAM role admission after native artifact creation', docs => {
+  const build = interactionBuild(docs);
+  const line = '$roleResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture)';
+  build.run = build.run.replace(line, '') + '\n' + line;
+});
+mustReject('rejects floating cached Node 24 in native interaction producer', docs => {
+  interactionJob(docs).steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version'] = 24;
+});
+mustReject('rejects floating cached Node 24 in portable producer', docs => {
+  candidate(docs).steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version'] = 24;
+});
+mustReject('rejects native interaction payload without real worker SAM acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_local_worker_account_sid_is_verified_against_windows_sam', 'unrelated_test');
+});
+mustReject('rejects native interaction producer without actual clean-install host bootstrap', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_installed_host_bootstrap_hardens_only_exact_safe_files', 'unrelated_test');
+});
+mustReject('rejects native interaction producer bypassing host bootstrap verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction producer without combined clean-install bootstrap', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_clean_install_prepares_host_and_identities_in_one_transaction', 'unrelated_test');
+});
+mustReject('rejects native interaction producer bypassing combined bootstrap verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction payload without real issuer inbox custody acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    'real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent', 'unrelated_test');
+});
+mustReject('rejects native interaction payload bypassing issuer inbox lifecycle verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace(
+    "$issuerInboxResult -notcontains 'WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction payload without real enrollment staging acceptance', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace('real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites', 'unrelated_test');
+});
+mustReject('rejects native interaction payload without enrollment staging verdict', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE'", '$false');
+});
+mustReject('rejects native interaction producer without mandatory cryptographic enrollment', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'", "$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '0'");
+});
+mustReject('rejects native interaction producer masking cryptographic enrollment failures', docs => {
+  interactionBuild(docs).run = interactionBuild(docs).run.replace("if ($LASTEXITCODE -ne 0) { throw 'Native cryptographic enrollment acceptance failed' }", '');
+});
+mustReject('rejects native interaction upload when producer masks failure', docs => {
+  interactionBuild(docs)['continue-on-error'] = true;
+});
+mustReject('rejects native interaction artifact cross-run or mutable download', docs => {
+  interactionDownload(docs).with['run-id'] = '123456';
+});
+mustReject('rejects native interaction download with unrelated artifact ID', docs => {
+  interactionDownload(docs).with['artifact-ids'] = '${{ needs.portable-candidate.outputs.win_artifact_id }}';
+});
+mustReject('rejects native interaction manifest substitution', docs => {
+  interactionVerify(docs).env.JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256 = '${{ env.UNTRUSTED_DIGEST }}';
+});
+mustReject('rejects native interaction verification after installer compilation', docs => {
+  const steps = acceptance(docs).steps;
+  const i = steps.indexOf(interactionVerify(docs));
+  const [step] = steps.splice(i,1);
+  steps.splice(steps.findIndex(s => s.name === 'Compile Inno Setup installer candidate') + 1,0,step);
+});
+mustReject('rejects native interaction producer exporting manifest identity from a different step', docs => {
+  interactionJob(docs).outputs.manifest_sha256 = '${{ steps.upload.outputs.artifact-id }}';
+});
+mustReject('rejects native interaction caller receiving inherited secrets', docs => {
+  docs['distribution-candidate.yml'].jobs['windows-interaction-payload'].secrets = 'inherit';
 });

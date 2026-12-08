@@ -22,6 +22,8 @@ const LINUX_UI_STAGE = '$' + '{{ runner.temp }}' + '/jdc-operator-ui-linux';
 const PINNED_DOWNLOAD = 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093';
 const PINNED_CHECKOUT = 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803';
 const PINNED_NODE = 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38';
+const NODE_LTS_VERSION = '24.23.0';
+const NODE_COMPATIBILITY_VERSION = '22.19.0';
 
 function validateOperatorUiArtifactPolicy(nativeUi, portable) {
   if (!nativeUi || nativeUi.on !== 'workflow_call' ||
@@ -77,7 +79,7 @@ function validateOperatorUiArtifactPolicy(nativeUi, portable) {
   if (caller?.uses !== './.github/workflows/windows-operator-ui-bundle.yml' ||
       caller.with !== undefined ||
       JSON.stringify(candidateJob?.needs) !==
-        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui']) ||
+        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui', 'windows-interaction-payload']) ||
       download?.uses !== PINNED_DOWNLOAD ||
       download.if !== "matrix.target == 'win32-x64'" ||
       download.with?.name !== conf.name ||
@@ -158,6 +160,215 @@ function validateLinuxOperatorUiArtifactPolicy(nativeUi, portable) {
   }
 }
 
+// Separate private, approved source transfer. This is NOT a seventh public
+// distribution artifact and may never export interaction keys or native payloads.
+function validatePrivateLabSourceArtifactPolicy(lab, artifact) {
+  const { admission, source, acceptance } = lab?.jobs ?? {};
+  if (!lab || JSON.stringify(Object.keys(lab.on ?? {})) !== '["workflow_call"]' ||
+      JSON.stringify(lab.permissions) !== '{"contents":"read"}' ||
+      lab.on?.workflow_call?.inputs?.source_sha?.required !== true ||
+      Object.keys(lab.jobs ?? {}).sort().join(',') !== 'acceptance,admission,source' ||
+      admission?.['runs-on'] !== 'ubuntu-24.04' ||
+      source?.['runs-on'] !== 'ubuntu-24.04' || source.needs !== 'admission' ||
+      source.permissions !== undefined || source.environment !== 'rdc-interactive-lab' ||
+      source['continue-on-error'] !== undefined ||
+      JSON.stringify(source.outputs) !== JSON.stringify({
+        artifact_id: '${{ steps.upload.outputs.artifact-id }}',
+        archive_sha256: '${{ steps.fingerprint.outputs.sha256 }}',
+      }) || !Array.isArray(source.steps) || source.steps.length !== 4) {
+    reject('private lab source producer requires an isolated unprivileged reviewed identity');
+  }
+  const [sourceApproval, acquisition, fingerprint, upload] = source.steps;
+  if (sourceApproval?.name !== 'Require independent source approval before checkout' ||
+      sourceApproval.env?.REQUESTED_SHA !== '${{ inputs.source_sha }}' ||
+      sourceApproval.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
+      sourceApproval.shell !== 'bash' ||
+      !sourceApproval.run?.includes('[[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]') ||
+      !sourceApproval.run?.includes('test "$REQUESTED_SHA" = "$REVIEWED_SHA"') ||
+      sourceApproval['continue-on-error'] !== undefined ||
+      acquisition?.name !== 'Acquire protected SHA on ephemeral hosted runner' ||
+      acquisition.shell !== 'bash' ||
+      acquisition.uses !== undefined ||
+      acquisition.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
+      !acquisition.run?.includes('git init -q "$GITHUB_WORKSPACE"') ||
+      !acquisition.run.includes('test -z "$(find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)"') ||
+      !acquisition.run.includes('git -C "$GITHUB_WORKSPACE" -c protocol.allow=never -c protocol.https.allow=always fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"') ||
+      !acquisition.run.includes('git -C "$GITHUB_WORKSPACE" -c core.fsmonitor=false checkout -q --detach FETCH_HEAD') ||
+      !acquisition.run.includes('test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$REVIEWED_SHA"') ||
+      source.steps.some(step => step.uses?.startsWith('actions/checkout@')) ||
+      fingerprint.id !== 'fingerprint' || fingerprint.shell !== 'bash' ||
+      fingerprint.env?.SOURCE_SHA !== '${{ inputs.source_sha }}' ||
+      !fingerprint.run?.includes('test "$(git rev-parse HEAD)" = "$SOURCE_SHA"') ||
+      !fingerprint.run.includes('test -z "$(git -c core.fsmonitor=false status --porcelain)"') ||
+      !fingerprint.run.includes('tar -czf "$archive" -C "$GITHUB_WORKSPACE" .') ||
+      !fingerprint.run.includes('sha256sum "$archive"') ||
+      upload !== artifact?.step || upload.id !== 'upload' ||
+      upload.uses !== PINNED_UPLOAD ||
+      JSON.stringify(upload.with) !== JSON.stringify({
+        name: 'reviewed-source-${{ inputs.source_sha }}',
+        path: '${{ runner.temp }}/rdc-reviewed-source.tar.gz',
+        'if-no-files-found': 'error', 'retention-days': 1, 'compression-level': 0,
+      }) || source.steps.some(step => step['continue-on-error'] !== undefined)) {
+    reject('private lab upload requires exact immutable source and one-day reviewed archive');
+  }
+  if (acceptance?.environment !== 'rdc-interactive-lab' ||
+      JSON.stringify(acceptance.needs) !== JSON.stringify(['admission', 'source']) ||
+      JSON.stringify(acceptance['runs-on']) !==
+        JSON.stringify(['self-hosted', 'Windows', 'X64', 'rdc-disposable-ui-lab']) ||
+      !Array.isArray(acceptance.steps) ||
+      acceptance.steps.some(step => step.uses?.startsWith('actions/checkout@'))) {
+    reject('protected lab may not checkout untrusted source or skip independently approved gates');
+  }
+  const steps = acceptance.steps;
+  const approved = steps.find(step => step.name === 'Require independently approved immutable source');
+  const download = steps.find(step => step.name === 'Download immutable approved source archive');
+  const checked = steps.find(step => step.name === 'Verify and unpack immutable reviewed source');
+  const build = steps.find(step => step.name === 'Build locked test and production binaries');
+  if (!approved || !download || !checked || !build ||
+      !(steps.indexOf(approved) < steps.indexOf(download) &&
+        steps.indexOf(download) < steps.indexOf(checked) &&
+        steps.indexOf(checked) < steps.indexOf(build)) ||
+      approved.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
+      approved.env?.REQUESTED_SHA !== '${{ inputs.source_sha }}' ||
+      download.uses !== PINNED_DOWNLOAD ||
+      JSON.stringify(download.with) !== JSON.stringify({
+        'artifact-ids': '${{ needs.source.outputs.artifact_id }}',
+        path: '${{ runner.temp }}/rdc-reviewed-source',
+      }) ||
+      checked.env?.SOURCE_ARTIFACT_ID !== '${{ needs.source.outputs.artifact_id }}' ||
+      checked.env?.SOURCE_ARCHIVE_SHA256 !== '${{ needs.source.outputs.archive_sha256 }}' ||
+      !checked.run?.includes('E_LAB_SOURCE_DIGEST') ||
+      !checked.run.includes('E_LAB_SOURCE_ARCHIVE_UNSAFE') ||
+      !checked.run.includes("$tar = Join-Path $env:SystemRoot 'System32/tar.exe'") ||
+      !checked.run.includes('& $tar -tf $archive') ||
+      !checked.run.includes('& $tar -tvf $archive') ||
+      !checked.run.includes('& $tar -xzf $archive') ||
+      checked.run.includes('& tar.exe') ||
+      !checked.run.includes('git -C $env:GITHUB_WORKSPACE rev-parse HEAD') ||
+      !checked.run.includes('git -c core.fsmonitor=false -C $env:GITHUB_WORKSPACE status --porcelain') ||
+      !steps.find(step => step.name === 'Verify exact source and clean interactive lab')?.run?.includes(
+        'git -c core.fsmonitor=false status --porcelain')) {
+    reject('private lab requires exact artifact digest and prior source approval before execution');
+  }
+}
+
+// Restrict the native interaction overlay to the reviewed nonrelease producer.
+function validateInteractionArtifactPolicy(doc, portable) {
+  const stage = '${{ runner.temp }}/rdc-interaction-payload';
+  const id = '${{ needs.windows-interaction-payload.outputs.artifact_id }}';
+  const digest = '${{ needs.windows-interaction-payload.outputs.manifest_sha256 }}';
+  const job = doc.jobs?.payload;
+  const steps = job?.steps;
+  const call = doc.on?.workflow_call;
+  if (JSON.stringify(Object.keys(doc.on ?? {})) !== '["workflow_call"]' ||
+      JSON.stringify(doc.permissions) !== '{"contents":"read"}' ||
+      Object.keys(doc.jobs ?? {}).length !== 1 || !Array.isArray(steps) ||
+      job['runs-on'] !== 'windows-2025' || job.permissions !== undefined ||
+      job.if !== undefined || job.environment !== undefined || job['continue-on-error'] !== undefined ||
+      job.env?.JDC_CANDIDATE_SOURCE_SHA !== SOURCE_SHA ||
+      Object.keys(call ?? {}).some(key => key !== 'outputs') ||
+      call?.outputs?.artifact_id?.value !== '${{ jobs.payload.outputs.artifact_id }}' ||
+      call?.outputs?.manifest_sha256?.value !== '${{ jobs.payload.outputs.manifest_sha256 }}' ||
+      job.outputs?.artifact_id !== '${{ steps.upload.outputs.artifact-id }}' ||
+      job.outputs?.manifest_sha256 !== '${{ steps.native_interaction_build.outputs.manifest_sha256 }}') {
+    reject('native interaction producer identity or output authority changed');
+  }
+  const allowed = [PINNED_CHECKOUT, PINNED_NODE, 'actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68', PINNED_UPLOAD];
+  if (steps.length !== 5 || steps.some(s => s.if !== undefined || s['continue-on-error'] !== undefined ||
+      (s.uses !== undefined && !allowed.includes(s.uses)))) reject('unexpected native interaction producer step');
+  const [checkout, node, dotnet, build, upload] = steps;
+  if (checkout.uses !== PINNED_CHECKOUT || checkout.with?.ref !== SOURCE_SHA ||
+      checkout.with?.['persist-credentials'] !== false || node.uses !== PINNED_NODE ||
+      dotnet.uses !== allowed[2] || dotnet.with?.['global-json-file'] !== 'companion/windows-ui/global.json' ||
+      build.id !== 'native_interaction_build' || build.shell !== 'pwsh' ||
+      !build.run?.includes('cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator --bin rdc-interaction-commission') ||
+      !build.run.includes('WINDOWS_INTERACTION_REGISTRATION_ROLLBACK_PASS_NONRELEASE') ||
+      !build.run.includes('windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture') ||
+      !build.run.includes('windows_interaction_service_registration_tests::real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_identity_policy_is_recoverable_and_uses_minimum_roles -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($identityCode -ne 0 -or $identityResult -notcontains 'WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($bootstrapCode -ne 0 -or $bootstrapResult -notcontains 'WINDOWS_INTERACTION_INSTALLER_ACL_HARDENING_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE')") ||
+      !build.run.includes('New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop') ||
+      !build.run.includes('& $net user $accountName /passwordreq:yes') ||
+      !build.run.includes('Add-LocalGroupMember -SID \'S-1-5-32-545\' -Member "$env:COMPUTERNAME\\$accountName" -ErrorAction Stop') ||
+      !build.run.includes('Get-LocalGroupMember -SID \'S-1-5-32-545\' -ErrorAction Stop') ||
+      !build.run.includes('if ($boundUsers.Count -ne 1) { throw \'Temporary operator Users membership not verified\' }') ||
+      !build.run.includes('Get-LocalUser -SID $operatorSid -ErrorAction Stop') ||
+      !build.run.includes('$env:RDC_TEST_LOCAL_OPERATOR_SID = $operatorSid.Value') ||
+      !build.run.includes('real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture') ||
+      !build.run.includes("$roleCode -ne 0 -or $roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE'") ||
+      !build.run.includes('} finally {') ||
+      !build.run.includes('Remove-LocalUser -SID $operatorSid -ErrorAction Stop') ||
+      !build.run.includes("if ($orphan.Count -ne 0) { throw 'Disposable account local group membership survived removal' }") ||
+      !build.run.includes("'WINDOWS_INTERACTION_LOCAL_IDENTITY_DISPOSAL_PASS_NONRELEASE'") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_installed_host_bootstrap_hardens_only_exact_safe_files -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($hostBootstrapCode -ne 0 -or $hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::identity::tests::real_clean_install_prepares_host_and_identities_in_one_transaction -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($cleanInstallCode -ne 0 -or $cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($issuerInboxCode -ne 0 -or $issuerInboxResult -notcontains 'WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE')") ||
+      !build.run.includes('windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture') ||
+      !build.run.includes("if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE')") ||
+      !build.run.includes("$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'") ||
+      !build.run.includes('node --test test/security/t011-staged-enrollment.test.mjs') ||
+      !build.run.includes("if ($LASTEXITCODE -ne 0) { throw 'Native cryptographic enrollment acceptance failed' }") ||
+      !build.run.includes('dotnet restore $project --locked-mode') ||
+      !build.run.includes('dotnet publish $project -c Release --no-restore') ||
+      !build.run.includes('scripts/interaction-payload.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA') ||
+      !build.run.includes('scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $digest') ||
+      !build.run.includes('"manifest_sha256=$digest" >> $env:GITHUB_OUTPUT') ||
+      /--features|scm-proof|server\.key|host\.key|interaction-policy\.json/.test(build.run)) {
+    reject('native interaction build must use fixed locked production binaries and verified inventory');
+  }
+  const createAt = build.run.indexOf('New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop');
+  const bindAt = build.run.indexOf("Add-LocalGroupMember -SID 'S-1-5-32-545'");
+  const verifyBindAt = build.run.indexOf('if ($boundUsers.Count -ne 1)');
+  const testAt = build.run.indexOf('$roleResult = @(cargo +1.91.1 test');
+  const retireAt = build.run.indexOf('Remove-LocalUser -SID $operatorSid -ErrorAction Stop');
+  const verifyRetireAt = build.run.indexOf('if ($orphan.Count -ne 0)');
+  const finallyAt = build.run.indexOf('} finally {', testAt);
+  const publishAt = build.run.indexOf('node scripts/interaction-payload.mjs create $stage');
+  if (!(createAt >= 0 && createAt < bindAt && bindAt < verifyBindAt &&
+        verifyBindAt < testAt && testAt < finallyAt && finallyAt < retireAt &&
+        retireAt < verifyRetireAt && verifyRetireAt < publishAt)) {
+    reject('native payload may not publish before real SAM acceptance and owned account retirement');
+  }
+  if (upload.id !== 'upload' || upload.uses !== PINNED_UPLOAD ||
+      JSON.stringify(upload.with) !== JSON.stringify({name:'UNPUBLISHED-rdc-interaction-payload-win32-x64',
+        path:stage+'/', 'if-no-files-found':'error', 'retention-days':1, 'compression-level':0})) {
+    reject('native interaction upload is not the exact one-day fixed overlay');
+  }
+  const caller = portable.jobs?.['windows-interaction-payload'];
+  const consumer = portable.jobs?.['portable-acceptance'];
+  if (JSON.stringify(caller) !== JSON.stringify({uses:'./.github/workflows/windows-interaction-payload.yml'})) {
+    reject('native interaction caller may not supply credentials or mutable inputs');
+  }
+  const consumerSteps = consumer?.steps ?? [];
+  const preflight = consumerSteps.find(s => s.id === 'interaction_payload_preflight');
+  const download = consumerSteps.find(s => s.id === 'interaction_payload_download');
+  const verify = consumerSteps.find(s => s.id === 'interaction_payload_verify');
+  const compile = consumerSteps.find(s => s.name === 'Compile Inno Setup installer candidate');
+  const install = consumerSteps.find(s => s.id === 'windows_installer_acceptance');
+  if ([preflight,download,verify,compile,install].some(s => !s || s.if !== "matrix.target == 'win32-x64'" ||
+      s['continue-on-error'] !== undefined) ||
+      ![preflight,download,verify,compile,install].every((s,i,a) => i === 0 || consumerSteps.indexOf(a[i-1]) < consumerSteps.indexOf(s)) ||
+      preflight.env?.PAYLOAD_ARTIFACT_ID !== id || preflight.env?.PAYLOAD_MANIFEST_SHA256 !== digest ||
+      !preflight.run?.includes("'^[1-9][0-9]{0,19}$'") || !preflight.run?.includes("'^[a-f0-9]{64}$'") ||
+      download.uses !== PINNED_DOWNLOAD || JSON.stringify(download.with) !== JSON.stringify({'artifact-ids':id,'merge-multiple':true,path:stage}) ||
+      verify.env?.JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256 !== digest ||
+      !verify.run?.includes('scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256') ||
+      !verify.run.includes("throw 'Native interaction payload rejected'") ||
+      !install.run?.includes('-InteractionPayloadManifestSha256 $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256')) {
+    reject('native interaction must use same-run artifact identity, digest and installed acceptance');
+  }
+}
+
 /** Restrict the known official upload-artifact action throughout all workflows. */
 export function validatePublicArtifactInventory(workflows) {
   if (!workflows || typeof workflows !== 'object' || Array.isArray(workflows)) {
@@ -167,7 +378,8 @@ export function validatePublicArtifactInventory(workflows) {
   const portable = workflows['distribution-candidate.yml'];
   const nativeUi = workflows['windows-operator-ui-bundle.yml'];
   const linuxUi = workflows['linux-operator-ui-bundle.yml'];
-  if (!native || !portable || !nativeUi || !linuxUi) {
+  const interaction = workflows['windows-interaction-payload.yml'];
+  if (!native || !portable || !nativeUi || !linuxUi || !interaction) {
     reject('mandatory reviewed workflows missing');
   }
   // Reuse the stronger dedicated, separately tested native artifact policy.
@@ -193,6 +405,12 @@ export function validatePublicArtifactInventory(workflows) {
         reject('invalid steps: ' + jobName);
       }
       for (const step of job.steps ?? []) {
+        if (typeof step?.uses === 'string' && step.uses.startsWith('actions/setup-node@')) {
+          if (step.uses !== PINNED_NODE || ![NODE_LTS_VERSION, NODE_COMPATIBILITY_VERSION]
+            .includes(step.with?.['node-version'])) {
+            reject('Node setup action must be source-pinned and use an exact reviewed LTS patch');
+          }
+        }
         if (typeof step?.uses === 'string' &&
             step.uses.toLowerCase().startsWith('actions/upload-artifact')) {
           uploads.push({ workflowName, jobName, step });
@@ -215,12 +433,17 @@ export function validatePublicArtifactInventory(workflows) {
   const linuxUiUploads = uploads.filter(entry =>
     entry.workflowName === 'linux-operator-ui-bundle.yml' &&
     entry.jobName === 'native-gui');
-  if (uploads.length !== 5 || nativeUploads.length !== 1 ||
+  const interactionUploads = uploads.filter(entry =>
+    entry.workflowName === 'windows-interaction-payload.yml' && entry.jobName === 'payload');
+  const privateLabUploads = uploads.filter(entry =>
+    entry.workflowName === 't011-composed-interaction-lab.yml' && entry.jobName === 'source');
+  if (uploads.length !== 7 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
       portableProducerUploads.length !== 1 ||
       portableAcceptanceUploads.length !== 1 ||
       operatorUploads.length !== 1 || linuxUiUploads.length !== 1) {
     reject('unreviewed upload action or wrong workflow/job');
   }
+  validatePrivateLabSourceArtifactPolicy(workflows['t011-composed-interaction-lab.yml'], privateLabUploads[0]);
   const candidate = portableProducerUploads[0];
   const installer = portableAcceptanceUploads[0];
   if (candidate.step.with?.name !== 'UNPUBLISHED-jdc-portable-' + matrixTarget ||
@@ -251,7 +474,7 @@ export function validatePublicArtifactInventory(workflows) {
   if (JSON.stringify(producer?.needs) !==
         JSON.stringify(['windows-operator-ui', 'linux-operator-ui']) ||
       JSON.stringify(consumer?.needs) !==
-        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui']) ||
+        JSON.stringify(['portable-candidate', 'windows-operator-ui', 'linux-operator-ui', 'windows-interaction-payload']) ||
       JSON.stringify(producer?.strategy?.matrix) !==
         JSON.stringify(consumer?.strategy?.matrix) ||
       producer?.env?.JDC_CANDIDATE_SOURCE_SHA !== SOURCE_SHA ||
@@ -340,5 +563,6 @@ export function validatePublicArtifactInventory(workflows) {
   }
   validateOperatorUiArtifactPolicy(nativeUi, portable);
   validateLinuxOperatorUiArtifactPolicy(linuxUi, portable);
+  validateInteractionArtifactPolicy(interaction, portable);
   return true;
 }

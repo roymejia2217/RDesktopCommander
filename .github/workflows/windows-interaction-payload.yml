@@ -1,0 +1,241 @@
+name: Windows Interaction Payload (nonrelease)
+on:
+  workflow_call:
+    outputs:
+      artifact_id:
+        value: ${{ jobs.payload.outputs.artifact_id }}
+      manifest_sha256:
+        value: ${{ jobs.payload.outputs.manifest_sha256 }}
+permissions:
+  contents: read
+jobs:
+  payload:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.native_interaction_build.outputs.manifest_sha256 }}
+    env:
+      JDC_CANDIDATE_SOURCE_SHA: ${{ github.sha }}
+      HUSKY: '0'
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.23.0'
+          cache: npm
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          global-json-file: companion/windows-ui/global.json
+      - name: Build fixed protected interaction payload
+        id: native_interaction_build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:JDC_CANDIDATE_SOURCE_SHA) { throw 'Interaction source SHA mismatch' }
+          rustup toolchain install 1.91.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
+          $manifest = 'native/authority-service/Cargo.toml'
+          cargo +1.91.1 build --release --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator --bin rdc-interaction-commission
+          if ($LASTEXITCODE -ne 0) { throw 'Native interaction build failed' }
+          # Post-install activation uses the same native identity/TLS owner as
+          # wizard opt-in, but must never grant a session from an automation pipe.
+          $activationTest = @(cargo +1.91.1 test --locked --manifest-path $manifest --bin rdc-interaction-commission local_activation_cli_tests::activation_requires_exactly_one_explicit_command -- --exact)
+          $activationCode = $LASTEXITCODE
+          $activationTest | Write-Output
+          if ($activationCode -ne 0 -or !(@($activationTest | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed' }).Count)) { throw 'Local activation argument isolation failed' }
+          $commission = 'native/authority-service/target/release/rdc-interaction-commission.exe'
+          & $commission activate-local
+          if ($LASTEXITCODE -ne 3) { throw 'Local activation accepted an unattended CI console' }
+          & $commission activate-local --silent
+          if ($LASTEXITCODE -ne 2) { throw 'Local activation accepted unreviewed arguments' }
+          Write-Output 'WINDOWS_NATIVE_LOCAL_ACTIVATION_NONINTERACTIVE_REFUSED_PASS_NONRELEASE'
+          $registrationResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration_tests::real_scm_registration_is_on_demand_collision_safe_and_rolls_back_on_failure -- --ignored --exact --nocapture)
+          $registrationCode = $LASTEXITCODE
+          $registrationResult | Write-Output
+          if ($registrationCode -ne 0 -or $registrationResult -notcontains 'WINDOWS_INTERACTION_REGISTRATION_ROLLBACK_PASS_NONRELEASE') { throw 'Native SCM registration acceptance failed' }
+          $custodyResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration_tests::real_host_custody_is_granted_and_retired_for_only_the_registered_service_sid -- --ignored --exact --nocapture)
+          $custodyCode = $LASTEXITCODE
+          $custodyResult | Write-Output
+          if ($custodyCode -ne 0 -or $custodyResult -notcontains 'WINDOWS_INTERACTION_HOST_CUSTODY_PASS_NONRELEASE') { throw 'Native host custody acceptance failed' }
+          $identityResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_identity_policy_is_recoverable_and_uses_minimum_roles -- --ignored --exact --nocapture)
+          $identityCode = $LASTEXITCODE
+          $identityResult | Write-Output
+          if ($identityCode -ne 0 -or $identityResult -notcontains 'WINDOWS_INTERACTION_IDENTITY_POLICY_PASS_NONRELEASE') { throw 'Native independent identity policy acceptance failed' }
+          $bootstrapResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_inherited_installer_readonly_custody_is_hardened_without_adopting_writers -- --ignored --exact --nocapture)
+          $bootstrapCode = $LASTEXITCODE
+          $bootstrapResult | Write-Output
+          if ($bootstrapCode -ne 0 -or $bootstrapResult -notcontains 'WINDOWS_INTERACTION_INSTALLER_ACL_HARDENING_PASS_NONRELEASE') { throw 'Native installer ACL bootstrap acceptance failed' }
+          $programFilesResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_programfiles_baseline_is_safe_to_prepare_without_modifying_package_acl -- --ignored --exact --nocapture)
+          $programFilesCode = $LASTEXITCODE
+          $programFilesResult | Write-Output
+          if ($programFilesCode -ne 0 -or $programFilesResult -notcontains 'WINDOWS_INTERACTION_REAL_PROGRAMFILES_INHERITANCE_PASS_NONRELEASE') { throw 'Native real Program Files inheritance acceptance failed' }
+          # Real Windows LSA local-private value: an isolated key, not a user
+          # password. Require create/read, collision denial and full deletion.
+          $vaultResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::credential_vault::real_acceptance_tests::real_windows_lsa_secret_roundtrip_collision_denial_and_removal -- --ignored --exact --nocapture)
+          $vaultCode = $LASTEXITCODE
+          $vaultResult | Write-Output
+          if ($vaultCode -ne 0 -or $vaultResult -notcontains 'WINDOWS_LOCAL_LSA_SECRET_ROUNDTRIP_COLLISION_AND_REMOVAL_PASS_NONRELEASE') { throw 'Native Windows LSA secret ownership and removal acceptance failed' }
+          $privateProgramDataResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::private_root::tests::native_programdata_private_receipts_have_fixed_acl_and_no_directory_residue -- --ignored --exact --nocapture)
+          $privateProgramDataCode = $LASTEXITCODE
+          $privateProgramDataResult | Write-Output
+          if ($privateProgramDataCode -ne 0 -or $privateProgramDataResult -notcontains 'WINDOWS_NATIVE_PROGRAMDATA_PRIVATE_ROOT_LIFECYCLE_PASS_NONRELEASE') { throw 'Native OS ProgramData protected ownership lifecycle failed' }
+          $pkiStagingResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::local_pki::tests::real_local_issuer_enters_only_the_exact_protected_five_file_inbox_and_retires -- --ignored --exact --nocapture)
+          $pkiStagingCode = $LASTEXITCODE
+          $pkiStagingResult | Write-Output
+          if ($pkiStagingCode -ne 0 -or $pkiStagingResult -notcontains 'WINDOWS_NATIVE_LOCAL_PKI_PROTECTED_INBOX_LIFECYCLE_PASS_NONRELEASE') { throw 'Native local TLS issuer protected staging acceptance failed' }
+          $clientLsaResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::credential_vault::real_acceptance_tests::real_lsa_client_tls_key_is_independent_reusable_and_exactly_retired -- --ignored --exact --nocapture)
+          $clientLsaCode = $LASTEXITCODE
+          $clientLsaResult | Write-Output
+          if ($clientLsaCode -ne 0 -or $clientLsaResult -notcontains 'WINDOWS_LOCAL_LSA_TLS_CLIENT_KEY_LIFECYCLE_PASS_NONRELEASE') { throw 'Native local TLS client LSA custody acceptance failed' }
+          $pkiReceiptResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::local_pki::tests::real_local_tls_issuance_and_retirement_are_receipt_bound -- --ignored --exact --nocapture)
+          $pkiReceiptCode = $LASTEXITCODE
+          $pkiReceiptResult | Write-Output
+          if ($pkiReceiptCode -ne 0 -or $pkiReceiptResult -notcontains 'WINDOWS_NATIVE_LOCAL_TLS_RECEIPT_ISSUE_RETIRE_PASS_NONRELEASE') { throw 'Native local TLS issuer ownership receipt acceptance failed' }
+          $operatorAccountResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_owned_operator_provision_reentry_and_clean_retirement -- --ignored --exact --nocapture)
+          $operatorAccountCode = $LASTEXITCODE
+          $operatorAccountResult | Write-Output
+          if ($operatorAccountCode -ne 0 -or $operatorAccountResult -notcontains 'WINDOWS_NATIVE_OPERATOR_ACCOUNT_CREATE_REENTER_RETIRE_PASS_NONRELEASE') { throw 'Native SAM operator account lifecycle acceptance failed' }
+          $operatorRecoveryResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_native_operator_resumes_disabled_precommit_account_and_retires -- --ignored --exact --nocapture)
+          $operatorRecoveryCode = $LASTEXITCODE
+          $operatorRecoveryResult | Write-Output
+          if ($operatorRecoveryCode -ne 0 -or $operatorRecoveryResult -notcontains 'WINDOWS_NATIVE_OPERATOR_INTERRUPTED_PRECOMMIT_RECOVERY_PASS_NONRELEASE') { throw 'Native SAM operator interrupted-enrollment recovery acceptance failed' }
+          $operatorPostcommitResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_native_operator_resumes_disabled_committed_account_and_retires -- --ignored --exact --nocapture)
+          $operatorPostcommitCode = $LASTEXITCODE
+          $operatorPostcommitResult | Write-Output
+          if ($operatorPostcommitCode -ne 0 -or $operatorPostcommitResult -notcontains 'WINDOWS_NATIVE_OPERATOR_POSTCOMMIT_RECOVERY_PASS_NONRELEASE') { throw 'Native SAM operator interrupted-postcommit recovery acceptance failed' }
+          $operatorForeignResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::operator_account::native_operator_acceptance::real_native_operator_refuses_same_name_foreign_account_without_receipt -- --ignored --exact --nocapture)
+          $operatorForeignCode = $LASTEXITCODE
+          $operatorForeignResult | Write-Output
+          if ($operatorForeignCode -ne 0 -or $operatorForeignResult -notcontains 'WINDOWS_NATIVE_OPERATOR_FOREIGN_ACCOUNT_REFUSAL_PASS_NONRELEASE') { throw 'Native SAM operator foreign-identity collision refusal failed' }
+          $env:RDC_TEST_LOCAL_WORKER_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $workerSidResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_worker_account_sid_is_verified_against_windows_sam -- --ignored --exact --nocapture)
+          $workerSidCode = $LASTEXITCODE
+          $workerSidResult | Write-Output
+          Remove-Item Env:RDC_TEST_LOCAL_WORKER_SID -ErrorAction SilentlyContinue
+          if ($workerSidCode -ne 0 -or $workerSidResult -notcontains 'WINDOWS_INTERACTION_LOCAL_WORKER_SAM_PASS_NONRELEASE') { throw 'Native real worker SAM admission acceptance failed' }
+          # Real, independent local standard account. Runner-only; never use a
+          # persistent workstation or substitute a fabricated operator SID.
+          $accountName = 'RDC410-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+          if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { throw 'Account name collision' }
+          $operatorSid = $null
+          try {
+            $randomPassword = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) + 'aA1!'
+            $secure = ConvertTo-SecureString -String $randomPassword -AsPlainText -Force
+            $randomPassword = $null
+            $created = New-LocalUser -Name $accountName -Password $secure -ErrorAction Stop
+            $operatorSid = $created.SID
+            $secure.Dispose()
+            $net = Join-Path $env:SystemRoot 'System32/net.exe'
+            & $net user $accountName /passwordreq:yes *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'Temporary operator password requirement failed' }
+            # New-LocalUser does not reliably assign BUILTIN\Users. The native
+            # NetUserGetLocalGroups admission requires a real standard role.
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member "$env:COMPUTERNAME\$accountName" -ErrorAction Stop
+            $boundUsers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction Stop |
+              Where-Object { $_.SID.Value -ceq $operatorSid.Value })
+            if ($boundUsers.Count -ne 1) { throw 'Temporary operator Users membership not verified' }
+            $operator = Get-LocalUser -SID $operatorSid -ErrorAction Stop
+            if (-not $operator.Enabled -or -not $operator.PasswordRequired -or $operator.Name -cne $accountName) {
+              throw 'Temporary operator SAM flags were not established'
+            }
+            $env:RDC_TEST_LOCAL_OPERATOR_SID = $operatorSid.Value
+            $env:RDC_TEST_LOCAL_WORKER_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $roleResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::accounts::tests::real_local_operator_and_worker_accounts_are_independently_admitted -- --ignored --exact --nocapture)
+            $roleCode = $LASTEXITCODE
+            $roleResult | Write-Output
+            if ($roleCode -ne 0 -or $roleResult -notcontains 'WINDOWS_INTERACTION_LOCAL_IDENTITY_ADMISSION_PASS_NONRELEASE') {
+              throw 'Native independent real SAM role admission acceptance failed'
+            }
+          } finally {
+            Remove-Item Env:RDC_TEST_LOCAL_OPERATOR_SID,Env:RDC_TEST_LOCAL_WORKER_SID -ErrorAction SilentlyContinue
+            if ($null -ne $operatorSid) {
+              $owned = Get-LocalUser -SID $operatorSid -ErrorAction Stop
+              if ($owned.Name -cne $accountName) { throw 'Disposable account ownership changed' }
+              Remove-LocalUser -SID $operatorSid -ErrorAction Stop
+              if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { throw 'Disposable account retirement incomplete' }
+              $orphan = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction Stop |
+                Where-Object { $_.SID.Value -ceq $operatorSid.Value })
+              if ($orphan.Count -ne 0) { throw 'Disposable account local group membership survived removal' }
+              Write-Output 'WINDOWS_INTERACTION_LOCAL_IDENTITY_DISPOSAL_PASS_NONRELEASE'
+            }
+          }
+          $hostBootstrapResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_installed_host_bootstrap_hardens_only_exact_safe_files -- --ignored --exact --nocapture)
+          $hostBootstrapCode = $LASTEXITCODE
+          $hostBootstrapResult | Write-Output
+          if ($hostBootstrapCode -ne 0 -or $hostBootstrapResult -notcontains 'WINDOWS_INTERACTION_HOST_INSTALL_BOOTSTRAP_PASS_NONRELEASE') { throw 'Native host clean-install bootstrap acceptance failed' }
+          $cleanInstallResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::identity::tests::real_clean_install_prepares_host_and_identities_in_one_transaction -- --ignored --exact --nocapture)
+          $cleanInstallCode = $LASTEXITCODE
+          $cleanInstallResult | Write-Output
+          if ($cleanInstallCode -ne 0 -or $cleanInstallResult -notcontains 'WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE') { throw 'Clean-install combined identity and host acceptance failed' }
+          $issuerInboxResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::enrollment::tests::real_installed_issuer_inbox_is_prepared_and_retired_only_with_local_consent -- --ignored --exact --nocapture)
+          $issuerInboxCode = $LASTEXITCODE
+          $issuerInboxResult | Write-Output
+          if ($issuerInboxCode -ne 0 -or $issuerInboxResult -notcontains 'WINDOWS_INTERACTION_INSTALLED_INBOX_LIFECYCLE_PASS_NONRELEASE') { throw 'Native issuer inbox lifecycle acceptance failed' }
+          $enrollmentResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::enrollment::tests::real_enrollment_stage_refuses_extra_keys_rolls_back_and_never_overwrites -- --ignored --exact --nocapture)
+          $enrollmentCode = $LASTEXITCODE
+          $enrollmentResult | Write-Output
+          if ($enrollmentCode -ne 0 -or $enrollmentResult -notcontains 'WINDOWS_INTERACTION_ENROLLMENT_STAGING_PASS_NONRELEASE') { throw 'Native enrollment staging acceptance failed' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Locked dependencies unavailable' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'TypeScript build failed' }
+          node scripts/build-interaction-host.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated host bundle build failed' }
+          $env:RDC_TEST_ENROLLMENT_NODE = (Get-Command node.exe -ErrorAction Stop).Source
+          $env:RDC_TEST_ENROLLMENT_BUNDLE = (Resolve-Path 'dist/interaction-host.bundle.mjs').Path
+          try {
+            $nodeIssuerResult = @(cargo +1.91.1 test --locked --manifest-path $manifest --lib windows_interaction_service_registration::local_pki::tests::real_node_host_validates_native_local_tls_and_exact_retirement -- --ignored --exact --nocapture)
+            $nodeIssuerCode = $LASTEXITCODE
+            $nodeIssuerResult | Write-Output
+            if ($nodeIssuerCode -ne 0 -or $nodeIssuerResult -notcontains 'WINDOWS_NATIVE_LOCAL_TLS_NODE_HOST_CRYPTO_AND_RETIRE_PASS_NONRELEASE') { throw 'Native local TLS issuer rejected by real managed Node mTLS host or cleanup failed' }
+          } finally {
+            Remove-Item Env:RDC_TEST_ENROLLMENT_NODE,Env:RDC_TEST_ENROLLMENT_BUNDLE -ErrorAction SilentlyContinue
+          }
+          $env:JDC_T011_OPENSSL_BIN = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path -LiteralPath $env:JDC_T011_OPENSSL_BIN -PathType Leaf)) { throw 'OpenSSL executable unavailable' }
+          $env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'
+          node --test test/security/t011-staged-enrollment.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Native cryptographic enrollment acceptance failed' }
+          $stage = Join-Path $env:RUNNER_TEMP 'rdc-interaction-payload'
+          if (Test-Path -LiteralPath $stage) { throw 'Existing payload root refused' }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          foreach ($dir in @('interaction-host','interaction-host/dist','interaction-operator','interaction-worker','interaction-commission')) {
+            New-Item -ItemType Directory -Path (Join-Path $stage $dir) | Out-Null
+          }
+          $native = 'native/authority-service/target/release'
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-launcher.exe') -Destination (Join-Path $stage 'RDesktopCommander.InteractionLauncher.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-host.exe') -Destination (Join-Path $stage 'interaction-host/RDesktopCommander.InteractionHost.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-operator.exe') -Destination (Join-Path $stage 'interaction-operator/RDesktopCommander.InteractionOperator.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-issued-operator.exe') -Destination (Join-Path $stage 'interaction-operator/RDesktopCommander.IssuedInteractionOperator.exe')
+          Copy-Item -LiteralPath (Join-Path $native 'rdc-interaction-commission.exe') -Destination (Join-Path $stage 'interaction-commission/RDesktopCommander.InteractionCommission.exe')
+          Copy-Item -LiteralPath 'dist/interaction-host.bundle.mjs' -Destination (Join-Path $stage 'interaction-host/dist/interaction-host.bundle.mjs')
+          $workerOutput = Join-Path $env:RUNNER_TEMP 'rdc-worker-build'
+          Push-Location 'companion/windows-ui'
+          try {
+            $project = 'RDesktopCommander.InteractionWorker/RDesktopCommander.InteractionWorker.csproj'
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'Worker restore failed' }
+            dotnet publish $project -c Release --no-restore -o $workerOutput
+            if ($LASTEXITCODE -ne 0) { throw 'Worker publish failed' }
+          } finally { Pop-Location }
+          Copy-Item -LiteralPath (Join-Path $workerOutput 'RDesktopCommander.InteractionWorker.exe') -Destination (Join-Path $stage 'interaction-worker/RDesktopCommander.InteractionWorker.exe')
+          node scripts/interaction-payload.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Interaction payload inventory rejected' }
+          $digest = (Get-FileHash -LiteralPath (Join-Path $stage 'interaction-payload-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          node scripts/interaction-payload.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA $digest
+          if ($LASTEXITCODE -ne 0) { throw 'Interaction payload integrity rejected' }
+          "manifest_sha256=$digest" >> $env:GITHUB_OUTPUT
+      - name: Retain immutable nonrelease payload
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UNPUBLISHED-rdc-interaction-payload-win32-x64
+          path: ${{ runner.temp }}/rdc-interaction-payload/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

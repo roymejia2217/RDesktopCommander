@@ -52,7 +52,7 @@ test('native security CI verifies denial on pinned Node.js 22.19 and 24 runtimes
     'cargo +1.91.1 build --locked --release --manifest-path native/capability-probe/Cargo.toml');
   assert.ok(build >= 0, 'Native denial build must precede runtime verification');
   let previous = build;
-  for (const [id, version] of [['native_api_node22', '22.19.0'], ['native_api_node24', 24]]) {
+  for (const [id, version] of [['native_api_node22', '22.19.0'], ['native_api_node24', '24.23.0']]) {
     const index = steps.findIndex(step => step.id === id);
     assert.ok(index > previous, `Missing ordered native API check ${id}`);
     assert.equal(steps[index].run,

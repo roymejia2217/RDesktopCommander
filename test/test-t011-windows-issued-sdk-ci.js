@@ -21,7 +21,7 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
   for (const i of [earlyNode, installed, built]) {
     assert.equal(steps[i].if, undefined, 'runtime preparation must execute on both matrix platforms');
   }
-  assert.equal(steps[earlyNode].with['node-version'], 24);
+  assert.equal(steps[earlyNode].with['node-version'], '24.23.0');
   assert.equal(steps[built].run, 'npm run build');
   assert.equal(steps.filter((step) => /npm ci --ignore-scripts --no-audit --no-fund/.test(step.run ?? '')).length, 1,
     'install the locked runtime once before both proofs');
@@ -38,6 +38,16 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
     assert.ok(steps[linuxMutation].run.includes(marker));
   }
   assert.match(steps[linuxMutation].run, /--ignored --exact --nocapture/g);
+  const interactionHost = index('windows_inherited_interaction_host');
+  assert.ok(interactionHost > built && interactionHost < windowsStorage,
+    'the real MCP-to-native interaction transport must execute');
+  const hostStep = steps[interactionHost];
+  assert.equal(hostStep.if, "matrix.target == 'win32-x64'");
+  assert.equal(hostStep.shell, 'pwsh');
+  assert.ok(!hostStep['continue-on-error']);
+  assert.match(hostStep.run, /local_inherited_duplex_host_reaches_native_relay_and_retires/);
+  assert.match(hostStep.run, /--ignored --exact --nocapture/);
+  assert.match(hostStep.run, /T011_WINDOWS_INHERITED_INTERACTION_HOST_RELAY_PASS_NONRELEASE/);
   const inheritedMutation = index('windows_issuer_connected_sdk_local_mutations');
   assert.ok(inheritedMutation > built && inheritedMutation < windowsStorage,
     'real inherited channel must execute before hosted storage acceptance');

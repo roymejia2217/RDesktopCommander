@@ -37,19 +37,43 @@ path = "src/linux_systemd_issued_proof.rs"
 name = "jdc-authority-systemd-issued-client"
 path = "src/linux_systemd_issued_client.rs"
 
-# Opt-in, CI-only SCM storage proof. Default builds remain deny-only.
+[[bin]]
+name = "jdc-interaction-scm-proof"
+path = "src/windows_interaction_scm_proof.rs"
+required-features = ["scm-interaction-proof"]
+
+# Fixed protected interaction service entrypoints. Not registered or packaged
+# until installed custody and independent-host acceptance are proven.
+[[bin]]
+name = "rdc-interaction-launcher"
+path = "src/windows_interaction_launcher_main.rs"
+
+[[bin]]
+name = "rdc-interaction-host"
+path = "src/windows_interaction_host_main.rs"
+
+[[bin]]
+name = "rdc-interaction-operator"
+path = "src/windows_interaction_operator_main.rs"
+
+[[bin]]
+name = "rdc-interaction-issued-operator"
+path = "src/windows_interaction_issued_operator_main.rs"
+
+[[bin]]
+name = "rdc-interaction-commission"
+path = "src/windows_interaction_commission_main.rs"
+
+# Opt-in non-release fixtures.
 [features]
-scm-storage-proof = ["dep:sha2", "dep:rusqlite", "windows-sys/Wdk_Foundation", "windows-sys/Wdk_Storage_FileSystem"]
+scm-interaction-proof = []
+scm-storage-proof = ["dep:rusqlite", "windows-sys/Wdk_Foundation", "windows-sys/Wdk_Storage_FileSystem"]
 
 [dependencies]
 jdc-authority-store = { path = "../authority-store" }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
-
-[target.'cfg(windows)'.dependencies.sha2]
-version = "=0.11.0"
-default-features = false
-optional = true
+serde_json = "=1.0.157"
+sha2 = { version = "=0.11.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies.rusqlite]
 version = "=0.41.1"
@@ -59,7 +83,7 @@ optional = true
 
 [dev-dependencies]
 tempfile = "=3.23.0"
-sha2 = { version = "=0.11.0", default-features = false }
+x509-parser = { version = "=0.18.1", features = ["verify"] }
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -67,8 +91,11 @@ libc = "=0.2.190"
 rustix = { version = "=1.1.6", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
+rcgen = { version = "=0.14.12", features = ["zeroize"] }
+time = { version = "=0.3.55" }
+zeroize = { version = "=1.9.2" }
 windows-service = { version = "=0.8.1" }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_NetworkManagement_NetManagement", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_Com", "Win32_System_Services", "Win32_System_SystemServices", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_WindowsProgramming"] }

@@ -1,4 +1,6 @@
-# JDC installation and complete decommissioning contract
+# RDesktopCommander installation and complete decommissioning contract
+
+**Binding Windows shipping decision:** [WINDOWS-PRODUCT-LIFECYCLE-DECISION.md](WINDOWS-PRODUCT-LIFECYCLE-DECISION.md). The clean unactivated package-only test does not qualify Computer Use activation or enrolled-instance uninstall.
 
 Status: **release-blocking, partially implemented**. Owner: #248; Linux adapter: #150; operator UI: #270; independent security gates #124, #139, #148. This inventory describes current behavior, not permission to delete arbitrary OS resources.
 

@@ -6,11 +6,20 @@ use windows_sys::Win32::{
     System::Memory::LocalSize,
 };
 
+#[cfg(test)]
 fn parse_aces(bytes: &[u8], count: usize) -> Result<Vec<Vec<u8>>, IdentityDenied> {
+    parse_aces_with_limit(bytes, count, 5)
+}
+fn parse_aces_with_limit(
+    bytes: &[u8],
+    count: usize,
+    maximum: usize,
+) -> Result<Vec<Vec<u8>>, IdentityDenied> {
     let header = bytes.get(..8).ok_or(IdentityDenied)?;
     let size = u16::from_le_bytes([header[2], header[3]]) as usize;
     let declared = u16::from_le_bytes([header[4], header[5]]) as usize;
-    if !(1..=4).contains(&count)
+    if count == 0
+        || count > maximum
         || declared != count
         || !matches!(header[0], 2 | 4)
         || size < bytes.len()
@@ -46,6 +55,34 @@ fn parse_aces(bytes: &[u8], count: usize) -> Result<Vec<Vec<u8>>, IdentityDenied
 pub unsafe fn copy_aces(
     descriptor: *mut c_void,
     acl: *mut ACL,
+) -> Result<Vec<Vec<u8>>, IdentityDenied> {
+    let entries = unsafe { copy_service_aces(descriptor, acl)? };
+    if entries.len() > 4 {
+        return Err(IdentityDenied);
+    }
+    Ok(entries)
+}
+
+/// # Safety
+/// The descriptor and ACL must satisfy the same contract as `copy_aces`.
+pub(super) unsafe fn copy_service_aces(
+    descriptor: *mut c_void,
+    acl: *mut ACL,
+) -> Result<Vec<Vec<u8>>, IdentityDenied> {
+    unsafe { copy_aces_limited(descriptor, acl, 5) }
+}
+/// Inspect only a bounded Windows-owned installer DACL. Never exposes or
+/// relaxes the tight (maximum five ACE) service/host authorization parser.
+pub(super) unsafe fn copy_installer_aces(
+    descriptor: *mut c_void,
+    acl: *mut ACL,
+) -> Result<Vec<Vec<u8>>, IdentityDenied> {
+    unsafe { copy_aces_limited(descriptor, acl, 24) }
+}
+unsafe fn copy_aces_limited(
+    descriptor: *mut c_void,
+    acl: *mut ACL,
+    maximum: usize,
 ) -> Result<Vec<Vec<u8>>, IdentityDenied> {
     if descriptor.is_null() || acl.is_null() {
         return Err(IdentityDenied);
@@ -102,9 +139,10 @@ pub unsafe fn copy_aces(
         return Err(IdentityDenied);
     }
     // Bytes in use are initialized; never read the free ACL tail.
-    parse_aces(
+    parse_aces_with_limit(
         unsafe { std::slice::from_raw_parts(acl_start, used) },
         info.AceCount as usize,
+        maximum,
     )
 }
 

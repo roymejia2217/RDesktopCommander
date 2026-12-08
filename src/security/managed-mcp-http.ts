@@ -1,4 +1,4 @@
-import { X509Certificate } from 'node:crypto';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import type { Socket } from 'node:net';
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
@@ -12,6 +12,55 @@ export type ManagedMcpTls = Readonly<{
     server: Readonly<{ cert: Buffer | string; key: Buffer | string }>;
     host: Readonly<{ cert: Buffer | string }>;
 }>;
+
+// Commissioning is deliberately narrower than the generic managed TLS API.
+const SINGLE_CERT = /^-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----(?:\r?\n)?$/;
+const SINGLE_KEY = /^-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----(?:\r?\n)?$/;
+const SERVER_AUTH = '1.3.6.1.5.5.7.3.1';
+const CLIENT_AUTH = '1.3.6.1.5.5.7.3.2';
+
+/** Validate a dedicated direct-issuer PKI before any scoped endpoint is
+ * created. Return private copies so an async browser startup cannot change
+ * the enrolled identity. OS custody and independent consent are separate. */
+export function validateInteractionTlsEnrollment(pki: ManagedMcpTls): ManagedMcpTls {
+    try {
+        const pem = (value: Buffer | string, pattern: RegExp): Buffer => {
+            const bytes = Buffer.from(value);
+            if (!bytes.length || bytes.length > 65536 ||
+                !pattern.test(new TextDecoder('utf-8', { fatal: true }).decode(bytes))) throw Error();
+            return bytes;
+        };
+        const caBytes = pem(pki.ca, SINGLE_CERT);
+        const serverCert = pem(pki.server.cert, SINGLE_CERT);
+        const serverKey = pem(pki.server.key, SINGLE_KEY);
+        const hostCert = pem(pki.host.cert, SINGLE_CERT);
+        const ca = new X509Certificate(caBytes);
+        const server = new X509Certificate(serverCert);
+        const host = new X509Certificate(hostCert);
+        const now = Date.now();
+        const valid = (cert: X509Certificate) => {
+            const from = Date.parse(cert.validFrom);
+            const to = Date.parse(cert.validTo);
+            return Number.isFinite(from) && Number.isFinite(to) && from <= now && now < to;
+        };
+        const role = (cert: X509Certificate, oid: string) =>
+            !cert.ca && valid(cert) && cert.checkIssued(ca) && cert.verify(ca.publicKey) &&
+            cert.keyUsage?.length === 1 && cert.keyUsage[0] === oid;
+        const keys = [ca, server, host].map(cert =>
+            cert.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'));
+        if (!ca.ca || !valid(ca) || !ca.checkIssued(ca) || !ca.verify(ca.publicKey) ||
+            !role(server, SERVER_AUTH) || !role(host, CLIENT_AUTH) ||
+            server.checkIP('127.0.0.1') !== '127.0.0.1' ||
+            new Set(keys).size !== 3 || !server.checkPrivateKey(createPrivateKey(serverKey))) throw Error();
+        return Object.freeze({
+            ca: caBytes,
+            server: Object.freeze({ cert: serverCert, key: serverKey }),
+            host: Object.freeze({ cert: hostCert }),
+        });
+    } catch {
+        throw new Error('E_INTERACTION_ENROLLMENT');
+    }
+}
 
 /**
  * Authenticates the provisioned host certificate, not the process that holds

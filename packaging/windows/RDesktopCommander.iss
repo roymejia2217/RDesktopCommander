@@ -18,6 +18,12 @@
 #if OperatorUiDir == ""
   #error JDC_OPERATOR_UI_SOURCE requires a validated native UI overlay
 #endif
+#ifdef JDC_PROTECTED_INSTALL
+#define InteractionPayloadDir GetEnv("JDC_INTERACTION_PAYLOAD_SOURCE")
+#if InteractionPayloadDir == ""
+  #error JDC_INTERACTION_PAYLOAD_SOURCE requires the verified native interaction overlay
+#endif
+#endif
 [Setup]
 #ifdef JDC_PROTECTED_INSTALL
 AppId={{B3A49286-DB7B-4BD1-B84D-9DC922260810}
@@ -68,6 +74,23 @@ Source: "{#OperatorUiDir}\jdc-tunnel-operator-ui.exe"; DestDir: "{app}"; Flags: 
 Source: "{#OperatorUiDir}\operator-ui-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#OperatorUiDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+#ifdef JDC_PROTECTED_INSTALL
+Source: "{#InteractionPayloadDir}\RDesktopCommander.InteractionLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-payload-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-host\RDesktopCommander.InteractionHost.exe"; DestDir: "{app}\interaction-host"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-host\dist\interaction-host.bundle.mjs"; DestDir: "{app}\interaction-host\dist"; Flags: ignoreversion
+Source: "{#InputDir}\runtime\node.exe"; DestDir: "{app}\interaction-host\runtime"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-operator\RDesktopCommander.InteractionOperator.exe"; DestDir: "{app}\interaction-operator"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-operator\RDesktopCommander.IssuedInteractionOperator.exe"; DestDir: "{app}\interaction-operator"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-worker\RDesktopCommander.InteractionWorker.exe"; DestDir: "{app}\interaction-worker"; Flags: ignoreversion
+Source: "{#InteractionPayloadDir}\interaction-commission\RDesktopCommander.InteractionCommission.exe"; DestDir: "{app}\interaction-commission"; Flags: ignoreversion
+#endif
+
+#ifdef JDC_PROTECTED_INSTALL
+[Tasks]
+Name: "computeruse"; Description: "Preparar Computer Use en este equipo (necesita una sesión local y consentimiento explícito para cada sesión de control)"; Flags: unchecked
+#endif
+
 [Icons]
 #ifdef JDC_PROTECTED_INSTALL
 Name: "{commonprograms}\RDesktopCommander Managed Candidate - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
@@ -78,8 +101,203 @@ Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc
 
 #ifdef JDC_PROTECTED_INSTALL
 [Code]
+var
+  ComputerUsePostInstallFailed: Boolean;
+
+{ Inno cannot abort an already running ssPostInstall transition. Report any
+  failed opt-in enrollment as a nonzero installer process exit instead of a
+  misleading success; preserve owner receipts for exact recovery. }
+function GetCustomSetupExitCode: Integer;
+begin
+  if ComputerUsePostInstallFailed then
+    Result := 42
+  else
+    Result := 0;
+end;
+
 function GetFileAttributesW(lpFileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function OpenSCManagerW(lpMachineName, lpDatabaseName: String; dwDesiredAccess: LongWord): THandle;
+  external 'OpenSCManagerW@advapi32.dll stdcall';
+function OpenServiceW(hSCManager: THandle; lpServiceName: String; dwDesiredAccess: LongWord): THandle;
+  external 'OpenServiceW@advapi32.dll stdcall';
+function CloseServiceHandle(hSCObject: THandle): Boolean;
+  external 'CloseServiceHandle@advapi32.dll stdcall';
+
+function CreateMutexW(lpMutexAttributes: LongWord; bInitialOwner: LongWord; lpName: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function ReleaseMutex(hMutex: THandle): LongWord;
+  external 'ReleaseMutex@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): LongWord;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  InteractionLock: THandle;
+
+function AcquireInteractionLock: Boolean;
+var
+  ErrorCode: Integer;
+begin
+  if InteractionLock <> 0 then begin
+    Result := True;
+    exit;
+  end;
+  InteractionLock := CreateMutexW(0, 1, 'Global\RDC-InteractionCommission-v1');
+  ErrorCode := DLLGetLastError;
+  Result := (InteractionLock <> 0) and (ErrorCode <> 183);
+  if not Result then begin
+    if InteractionLock <> 0 then CloseHandle(InteractionLock);
+    InteractionLock := 0;
+  end;
+end;
+
+procedure ReleaseInteractionLock;
+begin
+  if InteractionLock <> 0 then begin
+    ReleaseMutex(InteractionLock);
+    CloseHandle(InteractionLock);
+    InteractionLock := 0;
+  end;
+end;
+
+procedure DeinitializeUninstall;
+begin
+  ReleaseInteractionLock;
+end;
+
+procedure DeinitializeSetup;
+begin
+  ReleaseInteractionLock;
+end;
+
+function ServiceAbsent(Manager: THandle; Name: String): Boolean;
+var
+  Service: THandle;
+  ErrorCode: Integer;
+begin
+  { Query status only. Access denied and marked-for-deletion are not absence. }
+  Service := OpenServiceW(Manager, Name, 4);
+  ErrorCode := DLLGetLastError;
+  Result := (Service = 0) and (ErrorCode = 1060);
+  if Service <> 0 then CloseServiceHandle(Service);
+end;
+
+function InteractionServicesAbsent: Boolean;
+var
+  Manager: THandle;
+begin
+  Result := False;
+  Manager := OpenSCManagerW('', 'ServicesActive', 1);
+  if Manager = 0 then exit;
+  try
+    Result := ServiceAbsent(Manager, 'RDesktopCommanderInteractionLauncher') and
+              ServiceAbsent(Manager, 'RDesktopCommanderInteractionHost');
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
+function ServicePresent(Manager: THandle; Name: String): Boolean;
+var
+  Service: THandle;
+begin
+  { A single surviving member or an access-denied lookup is NOT a
+    registered pair. The native owner independently verifies service
+    identity, ACL, startup type and exact ownership receipt. }
+  Service := OpenServiceW(Manager, Name, 4);
+  Result := Service <> 0;
+  if Service <> 0 then CloseServiceHandle(Service);
+end;
+
+function InteractionServicesPresent: Boolean;
+var
+  Manager: THandle;
+begin
+  Result := False;
+  Manager := OpenSCManagerW('', 'ServicesActive', 1);
+  if Manager = 0 then exit;
+  try
+    Result := ServicePresent(Manager, 'RDesktopCommanderInteractionLauncher') and
+              ServicePresent(Manager, 'RDesktopCommanderInteractionHost');
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
+function CommissioningObjectAbsent(Path: String): Boolean;
+var
+  Attributes: LongWord;
+  ErrorCode: Integer;
+begin
+  Attributes := GetFileAttributesW(Path);
+  ErrorCode := DLLGetLastError;
+  { Win32 reports ERROR_PATH_NOT_FOUND (3) when a parent directory was
+    never created; ERROR_FILE_NOT_FOUND (2) means only the leaf is absent.
+    Neither means a protected resource exists. All other failures deny. }
+  Result := (Attributes = $FFFFFFFF) and
+            ((ErrorCode = 2) or (ErrorCode = 3));
+end;
+
+function RunNativeInteractionRetirement: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  { Only the fixed protected product may invoke this installed native owner.
+    Its own elevated token and OS-pinned receipts prove retirement authority. }
+  if CompareText(ExpandConstant('{app}'),
+    ExpandConstant('{autopf}\RDesktopCommander Managed Candidate')) <> 0 then exit;
+  if not Exec(ExpandConstant('{app}\interaction-commission\RDesktopCommander.InteractionCommission.exe'),
+    '--installer-retire', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then exit;
+  Result := (ResultCode = 0);
+end;
+
+function RunNativeInteractionProvisioning: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  if CompareText(ExpandConstant('{app}'),
+    ExpandConstant('{autopf}\RDesktopCommander Managed Candidate')) <> 0 then exit;
+  if not Exec(ExpandConstant('{app}\interaction-commission\RDesktopCommander.InteractionCommission.exe'),
+    '--installer-provision', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then exit;
+  Result := (ResultCode = 0);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := False;
+  { The native coordinator owns and releases the commissioning mutex on each
+    bounded retirement transition. Never hold the Inno mutex while executing
+    the child, or the two trusted owners would deadlock. }
+  if not RunNativeInteractionRetirement then begin
+    Log('E_PROTECTED_INTERACTION_NATIVE_RETIREMENT_FAILED');
+    SuppressibleMsgBox('The owned Computer Use resources could not be verified and retired. The installation is preserved.', mbError, MB_OK, IDOK);
+    exit;
+  end;
+  if not AcquireInteractionLock then begin
+    Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    exit;
+  end;
+  { Never abandon or silently remove independently owned enrollment state. }
+  Result := CommissioningObjectAbsent(ExpandConstant('{app}\interaction-services.receipt')) and
+            { The native ownership ledger and client TLS secrets live under
+              the OS machine-private namespace, never Program Files. The
+              uninstaller refuses any protected residue until native retirement. }
+            CommissioningObjectAbsent(ExpandConstant('{commonappdata}\RDesktopCommander\ComputerUse')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.json')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.pending')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki.pending')) and
+            CommissioningObjectAbsent(ExpandConstant('{app}\interaction-commission\enrollment-inbox')) and
+            InteractionServicesAbsent;
+  if not Result then begin
+    ReleaseInteractionLock;
+    Log('E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED');
+    SuppressibleMsgBox('Retire interaction services and enrollment material before uninstall. Preserve any ownership receipt.', mbError, MB_OK, IDOK);
+  end;
+end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -102,6 +320,71 @@ begin
   end;
   { Only ERROR_FILE_NOT_FOUND permits clean creation. No upgrade or adoption. }
   if TargetError <> 2 then exit;
+  if not AcquireInteractionLock then begin
+    Result := 'E_PROTECTED_INTERACTION_COMMISSIONING_BUSY';
+    exit;
+  end;
+  { Revalidate after acquiring the lock; another setup may have finished. }
+  TargetAttributes := GetFileAttributesW(ExpandConstant('{app}'));
+  TargetError := DLLGetLastError;
+  if (TargetAttributes <> $FFFFFFFF) or (TargetError <> 2) then begin
+    ReleaseInteractionLock;
+    Result := 'E_PROTECTED_INSTALL_TARGET_EXISTS';
+    exit;
+  end;
+  if not InteractionServicesAbsent then begin
+    ReleaseInteractionLock;
+    Result := 'E_PROTECTED_INTERACTION_SERVICE_COLLISION';
+    exit;
+  end;
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then exit;
+  { Computer Use is strictly opt-in. Never interpret a silent setup,
+    CLI-supplied /TASKS, or an automated build as interactive user consent. }
+  if WizardSilent or not WizardIsTaskSelected('computeruse') then exit;
+  if not IsAdminInstallMode then begin
+    Log('E_PROTECTED_INTERACTION_ADMIN_REQUIRED');
+    ComputerUsePostInstallFailed := True;
+    exit;
+  end;
+  { PrepareToInstall owns the native mutex to protect the file install;
+    release it before calling the native registrar, which acquires its own
+    mutex for each verified SAM/LSA/TLS/SCM transaction. }
+  ReleaseInteractionLock;
+  if not RunNativeInteractionProvisioning then begin
+    Log('E_PROTECTED_INTERACTION_PROVISIONING_FAILED');
+    ComputerUsePostInstallFailed := True;
+    { On a fresh install, automatically attempt exact-owned retirement.
+      A foreign or unverifiable object is preserved for safe recovery. }
+    if not RunNativeInteractionRetirement then
+      Log('E_PROTECTED_INTERACTION_ROLLBACK_OWNERSHIP_UNVERIFIED')
+    else
+      Log('COMPUTER_USE_FAILED_PROVISIONING_ROLLED_BACK');
+    SuppressibleMsgBox('Computer Use could not be prepared. Owned changes were rolled back where verifiable; an unverified remainder is preserved for safe uninstall. No remote session was authorized.', mbError, MB_OK, IDOK);
+    exit;
+  end;
+  if not AcquireInteractionLock then begin
+    Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    ComputerUsePostInstallFailed := True;
+    SuppressibleMsgBox('Computer Use registration could not be verified because commissioning is busy. The installation is preserved for safe recovery.', mbError, MB_OK, IDOK);
+    exit;
+  end;
+  if CommissioningObjectAbsent(ExpandConstant('{commonappdata}\RDesktopCommander\ComputerUse'))
+     or not InteractionServicesPresent then begin
+    ReleaseInteractionLock;
+    Log('E_PROTECTED_INTERACTION_POSTINSTALL_UNVERIFIED');
+    ComputerUsePostInstallFailed := True;
+    if not RunNativeInteractionRetirement then
+      Log('E_PROTECTED_INTERACTION_ROLLBACK_OWNERSHIP_UNVERIFIED')
+    else
+      Log('COMPUTER_USE_PARTIAL_REGISTRATION_ROLLED_BACK');
+    SuppressibleMsgBox('Computer Use registration is incomplete; exact-owned resources were retired where verifiable. The installation remains available for safe recovery.', mbError, MB_OK, IDOK);
+    exit;
+  end;
+  Log('COMPUTER_USE_NATIVE_SERVICES_REGISTERED_NOT_STARTED');
 end;
 #endif

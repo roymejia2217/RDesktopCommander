@@ -1,0 +1,229 @@
+# Called by an explicitly approved private lab repository only.
+# Never attach a persistent or personal machine to the public RDC repository.
+name: Composed Windows interaction lab (nonrelease)
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Independently reviewed immutable RDC source commit
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Reject public or automatic callers before allocating a lab
+        env:
+          CALLER_PRIVATE: ${{ github.event.repository.private }}
+          CALLER_EVENT: ${{ github.event_name }}
+          CALLER_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$CALLER_PRIVATE" = true
+          test "$CALLER_EVENT" = workflow_dispatch
+          test "$CALLER_REPO" != roymejia2217/RDesktopCommander
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+  # Source acquisition executes only on an ephemeral hosted runner. No
+  # caller-selected git checkout is allowed on the privileged Windows lab.
+  source:
+    needs: admission
+    runs-on: ubuntu-24.04
+    # Independent reviewer approval and protected environment SHA must both
+    # precede acquisition of any caller-selected repository content.
+    environment: rdc-interactive-lab
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ steps.fingerprint.outputs.sha256 }}
+    steps:
+      - name: Require independent source approval before checkout
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$REQUESTED_SHA" = "$REVIEWED_SHA"
+      - name: Acquire protected SHA on ephemeral hosted runner
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -d "$GITHUB_WORKSPACE"
+          test -z "$(find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)"
+          # No Actions checkout interprets a caller-controlled ref. The SHA is
+          # admitted by the protected environment before this fetch executes.
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" -c protocol.allow=never -c protocol.https.allow=always fetch --no-tags --depth=1 https://github.com/roymejia2217/RDesktopCommander.git "$REVIEWED_SHA"
+          git -C "$GITHUB_WORKSPACE" -c core.fsmonitor=false checkout -q --detach FETCH_HEAD
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$REVIEWED_SHA"
+      - name: Attest exact Git checkout and create source archive
+        id: fingerprint
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git -c core.fsmonitor=false status --porcelain)"
+          # Include shallow Git metadata for independent source verification.
+          archive="$RUNNER_TEMP/rdc-reviewed-source.tar.gz"
+          tar -czf "$archive" -C "$GITHUB_WORKSPACE" .
+          echo "sha256=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer immutable source only to the reviewed lab
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reviewed-source-${{ inputs.source_sha }}
+          path: ${{ runner.temp }}/rdc-reviewed-source.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  acceptance:
+    needs: [admission, source]
+    runs-on: [self-hosted, Windows, X64, rdc-disposable-ui-lab]
+    environment: rdc-interactive-lab
+    timeout-minutes: 30
+    steps:
+      - name: Require independently approved immutable source
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REVIEWED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:REQUESTED_SHA -cne $env:REVIEWED_SHA) {
+            throw 'E_LAB_SOURCE_NOT_INDEPENDENTLY_APPROVED'
+          }
+      - name: Download immutable approved source archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.source.outputs.artifact_id }}
+          path: ${{ runner.temp }}/rdc-reviewed-source
+      - name: Verify and unpack immutable reviewed source
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+          SOURCE_ARTIFACT_ID: ${{ needs.source.outputs.artifact_id }}
+          SOURCE_ARCHIVE_SHA256: ${{ needs.source.outputs.archive_sha256 }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUESTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:REVIEWED_SHA -cne $env:REQUESTED_SHA -or
+              $env:SOURCE_ARTIFACT_ID -notmatch '^[1-9][0-9]{0,19}$' -or
+              $env:SOURCE_ARCHIVE_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'E_LAB_SOURCE_IDENTITY'
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'rdc-reviewed-source/rdc-reviewed-source.tar.gz'
+          if (!(Test-Path -LiteralPath $archive -PathType Leaf) -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SOURCE_ARCHIVE_SHA256) {
+            throw 'E_LAB_SOURCE_DIGEST'
+          }
+          $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
+          if (!(Test-Path -LiteralPath $tar -PathType Leaf)) { throw 'E_LAB_WINDOWS_TAR_REQUIRED' }
+          $entries = @(& $tar -tf $archive)
+          if ($LASTEXITCODE -ne 0 -or $entries.Count -lt 2 -or
+              @($entries | Where-Object { $_ -match '(^/|^\\|^[A-Za-z]:|(^|/)\.\.(/|$)|\\)' }).Count -ne 0) {
+            throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
+          }
+          $listing = @(& $tar -tvf $archive)
+          if ($LASTEXITCODE -ne 0 -or $listing.Count -ne $entries.Count -or
+              @($listing | Where-Object { $_ -notmatch '^[-d]' }).Count -ne 0) {
+            throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
+          }
+          if (!(Test-Path -LiteralPath $env:GITHUB_WORKSPACE -PathType Container) -or
+              @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force).Count -ne 0) {
+            throw 'E_LAB_SOURCE_WORKSPACE_NOT_EMPTY'
+          }
+          & $tar -xzf $archive -C $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0 -or
+              @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Recurse -Force |
+                Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) {
+            throw 'E_LAB_SOURCE_ARCHIVE_UNSAFE'
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.git') -PathType Container) -or
+              (git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim() -cne $env:REVIEWED_SHA -or
+              (git -c core.fsmonitor=false -C $env:GITHUB_WORKSPACE status --porcelain)) { throw 'E_LAB_SOURCE' }
+      - name: Verify exact source and clean interactive lab
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA -or
+              (git -c core.fsmonitor=false status --porcelain)) { throw 'E_LAB_SOURCE' }
+          if ((Get-Process -Id $PID).SessionId -eq 0 -or ![Environment]::UserInteractive) { throw 'E_LAB_INTERACTIVE_REQUIRED' }
+          if (!(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe') -PathType Leaf)) { throw 'E_LAB_OPENSSL_REQUIRED' }
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA -ne 1) { throw 'E_LAB_UAC_REQUIRED' }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          global-json-file: companion/windows-ui/global.json
+      - name: Build locked test and production binaries
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install 1.91.1 --profile minimal --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifest = 'native/authority-service/Cargo.toml'
+          cargo +1.91.1 clippy --locked --manifest-path $manifest --all-targets --features scm-interaction-proof -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.91.1 build --locked --manifest-path $manifest --features scm-interaction-proof --bin jdc-interaction-scm-proof
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.91.1 build --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($kind in @('Fixture','Worker')) {
+            $base = 'companion/windows-ui/RDesktopCommander.Interaction' + $kind
+            $project = Join-Path $base ('RDesktopCommander.Interaction' + $kind + '.csproj')
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet publish $project -c Release --no-restore -o (Join-Path $base ('obj/scm-' + $kind.ToLowerInvariant() + '-publish'))
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Require real effect and complete cleanup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $result = @(powershell.exe -NoProfile -File test/security/t011-windows-interaction-host-acceptance.ps1 -DedicatedLabFixture)
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0) { exit $code }
+          if ($result -cnotcontains 'T011_WINDOWS_COMPOSED_INTERACTION_EFFECT_PASS_NONRELEASE' -or
+              $result -cnotcontains 'T011_WINDOWS_COMPOSED_INTERACTION_CLEANUP_PASS_NONRELEASE') {
+            throw 'E_COMPOSED_LAB_VERDICT_MISSING'
+          }
+      - name: Require real SCM cross-session effect and complete cleanup
+        shell: powershell
+        env:
+          REVIEWED_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+          RDC_REVIEWED_SOURCE_SHA: ${{ vars.RDC_REVIEWED_SOURCE_SHA }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REVIEWED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $env:REVIEWED_SHA) {
+            throw 'E_LAB_SCM_SOURCE_NOT_INDEPENDENTLY_APPROVED'
+          }
+          $result = @(powershell.exe -NoProfile -File test/security/t011-windows-interaction-scm-acceptance.ps1 -DedicatedLabFixture)
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0) { exit $code }
+          if ($result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE' -or
+              $result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE') {
+            throw 'E_LAB_SCM_ACTUAL_EFFECT_OR_TERMINAL_CLEANUP_MISSING'
+          }

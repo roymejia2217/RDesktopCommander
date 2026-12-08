@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { startOwnedBrowserSession } from '../../dist/security/owned-browser-session.js';
-import { createManagedJdcServerFactory } from '../../dist/server.js';
+import { resolveInteractionAcceptanceRuntime } from '../security/support/interaction-acceptance-runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+
+const runtime = await resolveInteractionAcceptanceRuntime();
+const { startOwnedBrowserSession } = await import(runtime.module('dist/security/owned-browser-session.js'));
+const { createManagedJdcServerFactory } = await import(runtime.module('dist/server.js'));
 
 test('owned Playwright session drives actual browser controls without ambient profiles', { timeout: 60000 }, async () => {
   const host = createServer((req, res) => {
@@ -82,6 +85,44 @@ test('owned Playwright session drives actual browser controls without ambient pr
     await server?.close();
     await owner?.close();
     await new Promise(resolve => host.close(resolve));
+  }
+});
+
+test('unowned popup navigation is blocked before HTTP delivery, including redirect endpoints', { timeout: 60000 }, async () => {
+  let popupHits = 0;
+  let foreignHits = 0;
+  const foreign = createServer((_req, res) => { foreignHits++; res.end('foreign'); });
+  foreign.listen(0, '127.0.0.1');
+  await once(foreign, 'listening');
+  const host = createServer((req, res) => {
+    if (req.url === '/popup-hop') {
+      popupHits++;
+      res.writeHead(302, { Location: 'http://127.0.0.1:' + foreign.address().port + '/' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><button onclick="window.open(\'/popup-hop\',\'_blank\')">Open popup</button>');
+  });
+  host.listen(0, '127.0.0.1');
+  await once(host, 'listening');
+  let owner;
+  const signal = new AbortController().signal;
+  try {
+    const origin = 'http://127.0.0.1:' + host.address().port;
+    owner = await startOwnedBrowserSession({ origin, channel: process.env.JDC_BROWSER_ACCEPTANCE_CHANNEL });
+    assert.equal((await owner.execute({ method: 'navigate', url: origin }, signal)).status, 'applied');
+    const snapshot = await owner.execute({ method: 'inspect' }, signal);
+    assert.equal(snapshot.status, 'snapshot');
+    const button = snapshot.elements.find(element => element.name === 'Open popup');
+    assert.ok(button);
+    await owner.execute({ method: 'act', snapshotId: snapshot.snapshotId, elementId: button.id, kind: 'click' }, signal);
+    await owner.close();
+    assert.equal(popupHits, 0, 'An unowned page must not initiate even same-origin HTTP requests');
+    assert.equal(foreignHits, 0, 'An unowned page must not follow a foreign redirect');
+  } finally {
+    await owner?.close();
+    await Promise.all([host, foreign].map(server => new Promise(resolve => server.close(resolve))));
   }
 });
 

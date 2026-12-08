@@ -10,6 +10,16 @@ internal sealed class NamedPipeBridgeServer
     private const int MaxRequestBytes = 64 * 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
 
+    private readonly string _pipeName;
+    private readonly Func<Task>? _beforeReply;
+    public NamedPipeBridgeServer() : this(PipeName, null) { }
+
+    internal NamedPipeBridgeServer(string pipeName, Func<Task>? beforeReply)
+    {
+        _pipeName = pipeName;
+        _beforeReply = beforeReply;
+    }
+
     private readonly UiSnapshotService _snapshotService = new();
     private readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web)
     {
@@ -21,14 +31,23 @@ internal sealed class NamedPipeBridgeServer
         while (!cancellationToken.IsCancellationRequested)
         {
             await using var pipe = new NamedPipeServerStream(
-                PipeName,
+                _pipeName,
                 PipeDirection.InOut,
                 maxNumberOfServerInstances: 1,
                 PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
             await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await HandleConnectionAsync(pipe, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await HandleConnectionAsync(pipe, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The peer can close after submitting its request but before
+                // WriteLineAsync or StreamWriter.DisposeAsync flushes the reply.
+                // Retire only this connection; keep the listener alive.
+            }
         }
     }
 
@@ -91,6 +110,7 @@ internal sealed class NamedPipeBridgeServer
         }
 
         var json = JsonSerializer.Serialize(response, _json);
+        if (_beforeReply is not null) await _beforeReply().ConfigureAwait(false);
         await writer.WriteLineAsync(json.AsMemory(), cancellationToken).ConfigureAwait(false);
     }
 

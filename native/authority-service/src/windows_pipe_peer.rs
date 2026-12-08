@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     mem::{size_of, MaybeUninit},
-    os::windows::io::{AsRawHandle, BorrowedHandle},
+    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     ptr,
 };
 use windows_sys::Win32::{
@@ -110,6 +110,13 @@ fn token_user_sid(token: HANDLE) -> Result<Vec<u8>, IdentityDenied> {
 /// Never accepts a caller-reported PID/SID or returns a filesystem grant.
 /// Synchronous, on the same thread that consumed the pipe request.
 pub fn observe_client_sid_after_read(pipe: BorrowedHandle<'_>) -> Result<Vec<u8>, IdentityDenied> {
+    with_client_token_after_read(pipe, token_user_sid)
+}
+
+fn with_client_token_after_read<T>(
+    pipe: BorrowedHandle<'_>,
+    inspect: impl FnOnce(HANDLE) -> Result<T, IdentityDenied>,
+) -> Result<T, IdentityDenied> {
     let pipe = pipe.as_raw_handle();
     if pipe.is_null() || pipe == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
         return Err(IdentityDenied);
@@ -128,7 +135,80 @@ pub fn observe_client_sid_after_read(pipe: BorrowedHandle<'_>) -> Result<Vec<u8>
     {
         return Err(IdentityDenied);
     }
-    token_user_sid(token.0)
+    inspect(token.0)
+}
+
+/// Read the kernel-authenticated last writer's account, session and logon
+/// identity. This is a proposal witness, not permission to issue a grant.
+/// The impersonation handle never escapes the synchronous read thread.
+pub(crate) struct ClientLogon {
+    pub(crate) user: Vec<u8>,
+    pub(crate) session: u32,
+    pub(crate) authentication: (u32, i32),
+}
+
+pub(crate) fn observe_client_logon_after_read(
+    pipe: BorrowedHandle<'_>,
+) -> Result<ClientLogon, IdentityDenied> {
+    use windows_sys::Win32::Security::{TokenSessionId, TokenStatistics, TOKEN_STATISTICS};
+    with_client_token_after_read(pipe, |token| {
+        let user = token_user_sid(token)?;
+        let session = typed_information(token, TokenSessionId)? as u32;
+        let mut stats = TOKEN_STATISTICS::default();
+        let mut used = 0u32;
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TokenStatistics,
+                (&mut stats as *mut TOKEN_STATISTICS).cast(),
+                size_of::<TOKEN_STATISTICS>() as u32,
+                &mut used,
+            )
+        } == 0
+            || used != size_of::<TOKEN_STATISTICS>() as u32
+        {
+            return Err(IdentityDenied);
+        }
+        let authentication = (
+            stats.AuthenticationId.LowPart,
+            stats.AuthenticationId.HighPart,
+        );
+        if authentication == (0, 0) {
+            return Err(IdentityDenied);
+        }
+        Ok(ClientLogon {
+            user,
+            session,
+            authentication,
+        })
+    })
+}
+
+/// Retain the kernel-observed proposal connector for primary-token queries.
+/// This handle proves neither trusted issuance nor authorization.
+pub(crate) fn retain_proposal_connector(
+    pipe: BorrowedHandle<'_>,
+) -> Result<OwnedHandle, IdentityDenied> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let mut pid = 0;
+    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
+        return Err(IdentityDenied);
+    }
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(IdentityDenied);
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    verify_live_issued_peer_after_read(pipe, process.as_handle())?;
+    Ok(process)
 }
 
 /// Match the actual connected named-pipe origin against a *real, retained*

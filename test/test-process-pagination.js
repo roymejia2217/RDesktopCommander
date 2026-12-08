@@ -98,7 +98,10 @@ async function testTailBehavior() {
   const pid = extractPid(startResult);
   assert(pid, 'Should get PID');
   
-  await wait(500);
+  // Tail assertions require terminal output, not a guessed startup time.
+  const terminal = await readProcessOutput({ pid, wait_for: 'exit', timeout_ms: 15_000 });
+  assert(!terminal.isError, 'Terminal read should succeed');
+  assert(terminal.content[0].text.includes('Process completed'), 'Process must actually exit');
   
   // Read last 5 lines (output has 21 lines: line0-line19 + empty)
   // Last 5 lines should include line16, line17, line18, line19
