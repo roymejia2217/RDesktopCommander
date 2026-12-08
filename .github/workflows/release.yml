@@ -46,7 +46,7 @@ jobs:
               return;
             }
             // Read the live source of truth. API errors must fail the job closed.
-            const blockers = [124, 139, 148, 150, 248];
+            const blockers = [124, 139, 148, 150, 248, 410];
             const outstanding = [];
             for (const issue_number of blockers) {
               const { data } = await github.rest.issues.get({ ...context.repo, issue_number });

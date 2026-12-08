@@ -65,33 +65,42 @@ test('every mandatory release blocker is checked and any open issue defers relea
   const states = { 124: completed, 139: { state: 'open', state_reason: null },
     148: completed, 150: completed, 248: completed };
   const result = await runGate({ states });
-  assert.deepEqual(result.calls, [124, 139, 148, 150, 248]);
+  assert.deepEqual(result.calls, [124, 139, 148, 150, 248, 410]);
   assert.equal(result.outputs.get('eligible'), 'false');
   assert.ok(result.notices.some(message => message.includes('139')));
 });
+test('open Computer Use acceptance issue #410 blocks release even if all legacy blockers are complete', async () => {
+  const closed = { state: 'closed', state_reason: 'completed' };
+  const states = Object.fromEntries([124, 139, 148, 150, 248].map(number => [number, closed]));
+  const result = await runGate({ states });
+  assert.ok(result.calls.includes(410), 'Computer Use production acceptance must be checked');
+  assert.equal(result.outputs.get('eligible'), 'false');
+  assert.ok(result.notices.some(message => message.includes('#410')));
+});
+
 test('release is eligible only when all blockers are closed and approval is explicit', async () => {
   const closed = { state: 'closed', state_reason: 'completed' };
-  const result = await runGate({ states: { 124: closed, 139: closed, 148: closed, 150: closed, 248: closed } });
-  assert.deepEqual(result.calls, [124, 139, 148, 150, 248]);
+  const result = await runGate({ states: { 124: closed, 139: closed, 148: closed, 150: closed, 248: closed, 410: closed } });
+  assert.deepEqual(result.calls, [124, 139, 148, 150, 248, 410]);
   assert.equal(result.outputs.get('eligible'), 'true');
 });
 
 test('open Linux installer or local recovery UX issue blocks publication even if all P0 are closed', async () => {
   for (const blockingIssue of [150, 248]) {
-    const states = Object.fromEntries([124, 139, 148, 150, 248]
+    const states = Object.fromEntries([124, 139, 148, 150, 248, 410]
       .map(number => [number, {
         state: number === blockingIssue ? 'open' : 'closed',
         state_reason: number === blockingIssue ? null : 'completed',
       }]));
     const result = await runGate({ states });
-    assert.deepEqual(result.calls, [124, 139, 148, 150, 248]);
+    assert.deepEqual(result.calls, [124, 139, 148, 150, 248, 410]);
     assert.equal(result.outputs.get('eligible'), 'false', `Issue #${blockingIssue} must block publication`);
     assert.ok(result.notices.some(message => message.includes(`#${blockingIssue}`)));
   }
 });
 
 test('closed as not planned never counts as resolution of a release blocker', async () => {
-  const blockers = [124, 139, 148, 150, 248];
+  const blockers = [124, 139, 148, 150, 248, 410];
   for (const blockingIssue of blockers) {
     const states = Object.fromEntries(blockers.map(number => [
       number,
@@ -105,7 +114,7 @@ test('closed as not planned never counts as resolution of a release blocker', as
 });
 
 test('closed without an explicit completed disposition is not release acceptance', async () => {
-  const blockers = [124, 139, 148, 150, 248];
+  const blockers = [124, 139, 148, 150, 248, 410];
   const states = Object.fromEntries(blockers.map(number => [
     number, { state: 'closed', state_reason: number === 148 ? null : 'completed' },
   ]));
