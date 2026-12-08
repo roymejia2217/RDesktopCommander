@@ -91,6 +91,10 @@ fn policy_objects(root: &Path) -> Vec<(PathBuf, bool)> {
         ),
     ]
 }
+// The installed root has ordinary maintenance descendants. Only the
+// administrator and SYSTEM ACEs inherit; worker and operator grants never do.
+const ROOT_MAINTENANCE_ACL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
 fn role_acl(pair: &IdentityPair, index: usize) -> Result<Descriptor, IdentityDenied> {
     let role = if index < 4 {
         &pair.worker_text
@@ -103,7 +107,7 @@ fn role_acl(pair: &IdentityPair, index: usize) -> Result<Descriptor, IdentityDen
     // Protected worker/operator objects still receive their own exact
     // noninheriting DACLs, and the worker's RX root ACE never propagates.
     let base = if index == 0 {
-        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        ROOT_MAINTENANCE_ACL
     } else {
         RECEIPT_ACL
     };
@@ -208,12 +212,24 @@ fn pin_roles(
     }
     Ok(objects)
 }
+// Decommissioning must not cut off the installed commissioner and Inno
+// uninstaller. Keep maintenance inheritance on the root, but never propagate
+// worker/operator grants or relax any role-specific executable DACL.
+fn admin_restoration_acl(index: usize) -> Result<Descriptor, IdentityDenied> {
+    Descriptor::parse(if index == 0 {
+        ROOT_MAINTENANCE_ACL
+    } else {
+        RECEIPT_ACL
+    })
+}
 fn restore_admin(objects: &[RolePin]) -> Result<(), IdentityDenied> {
-    let admin = Descriptor::parse(RECEIPT_ACL)?;
+    let expected: Vec<_> = (0..objects.len())
+        .map(admin_restoration_acl)
+        .collect::<Result<_, _>>()?;
     let mut failed = false;
-    for object in objects.iter().rev() {
-        if !file_has_acl(&object.file, &admin).unwrap_or(false)
-            && set_file_dacl(&object.file, &admin).is_err()
+    for (object, admin) in objects.iter().zip(expected.iter()).rev() {
+        if !file_has_acl(&object.file, admin).unwrap_or(false)
+            && set_file_dacl(&object.file, admin).is_err()
         {
             failed = true;
         }
@@ -221,7 +237,8 @@ fn restore_admin(objects: &[RolePin]) -> Result<(), IdentityDenied> {
     if failed
         || objects
             .iter()
-            .any(|object| !file_has_acl(&object.file, &admin).unwrap_or(false))
+            .zip(expected.iter())
+            .any(|(object, admin)| !file_has_acl(&object.file, admin).unwrap_or(false))
     {
         return Err(IdentityDenied);
     }
@@ -431,6 +448,29 @@ mod tests {
     }
 
     #[test]
+    fn role_retirement_preserves_inheritable_admin_root_and_denies_worker_inheritance() {
+        let root = admin_restoration_acl(0).unwrap().aces().unwrap();
+        assert_eq!(
+            root.len(),
+            2,
+            "retired root contains only SYSTEM and Administrators"
+        );
+        assert_eq!(
+            root.iter().filter(|ace| ace[1] & 0x03 == 0x03).count(),
+            2,
+            "SYSTEM and Administrators must inherit into unmodified native maintenance files"
+        );
+        for index in 1..7 {
+            let restored = admin_restoration_acl(index).unwrap().aces().unwrap();
+            assert_eq!(restored.len(), 2);
+            assert!(
+                restored.iter().all(|ace| ace[1] & 0x03 == 0),
+                "worker/operator role objects must remain noninheriting"
+            );
+        }
+    }
+
+    #[test]
     fn identity_roles_reject_same_account_and_noncanonical_sid() {
         let operator = "S-1-5-21-10-20-30-1001";
         let worker = "S-1-5-21-10-20-30-1002";
@@ -453,6 +493,7 @@ mod tests {
             "interaction-host/dist",
             "interaction-worker",
             "interaction-operator",
+            "interaction-commission",
         ] {
             fs::create_dir(root.path().join(path)).unwrap();
         }
@@ -464,9 +505,15 @@ mod tests {
             "interaction-host/RDesktopCommander.InteractionHost.exe",
             "interaction-host/runtime/node.exe",
             "interaction-host/dist/interaction-host.bundle.mjs",
+            "interaction-commission/RDesktopCommander.InteractionCommission.exe",
+            "unins000.exe",
         ] {
             fs::write(root.path().join(path), b"fixture").unwrap();
         }
+        let maintenance = [
+            "interaction-commission/RDesktopCommander.InteractionCommission.exe",
+            "unins000.exe",
+        ];
         let pair =
             IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
         let extra = root.path().join("interaction-host/dist/unapproved.js");
@@ -475,6 +522,13 @@ mod tests {
         assert!(enrollment::absent(&root.path().join("interaction-policy.pending")).is_ok());
         fs::remove_file(extra).unwrap();
         prepare_fixed_installed_at(root.path(), &pair).unwrap();
+        for name in maintenance {
+            assert_eq!(
+                fs::read(root.path().join(name)).unwrap(),
+                b"fixture",
+                "activation must not sever admin access to the commissioner or uninstaller"
+            );
+        }
         let admin = Descriptor::parse(RECEIPT_ACL).unwrap();
         for (path, directory) in host_pre_enrollment_objects(&root.path().join("interaction-host"))
         {
@@ -494,6 +548,13 @@ mod tests {
         drop(_policy);
         discard_policy_at(root.path()).unwrap();
         assert!(enrollment::absent(&root.path().join("interaction-policy.json")).is_ok());
+        for name in maintenance {
+            assert_eq!(
+                fs::read(root.path().join(name)).unwrap(),
+                b"fixture",
+                "native decommission must retain admin access for actual uninstallation"
+            );
+        }
         println!("WINDOWS_INTERACTION_CLEAN_INSTALLED_IDENTITY_BOOTSTRAP_PASS_NONRELEASE");
     }
 
