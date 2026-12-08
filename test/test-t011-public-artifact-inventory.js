@@ -66,7 +66,17 @@ mustReject('private lab source transfer rejects public or prolonged archive rete
   labUpload(docs).with['retention-days'] = 7;
 });
 mustReject('private lab source transfer must remain pinned to the exact reviewed SHA', docs => {
-  lab(docs).jobs.source.steps[0].with.ref = 'main';
+  lab(docs).jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref = 'main';
+});
+mustReject('private lab must use protected environment before checkout', docs => {
+  delete lab(docs).jobs.source.environment;
+});
+mustReject('private lab must reject an unreviewed input SHA before checkout', docs => {
+  lab(docs).jobs.source.steps[0].run = 'echo approved';
+});
+mustReject('private lab source may not checkout caller nominated commit even after approval', docs => {
+  lab(docs).jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@'))
+    .with.ref = '${{ inputs.source_sha }}';
 });
 mustReject('private lab must refuse an unbound artifact identity', docs => {
   lab(docs).jobs.acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))

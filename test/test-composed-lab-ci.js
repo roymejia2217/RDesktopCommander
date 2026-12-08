@@ -47,7 +47,7 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     const checkout = workflow.jobs.source.steps.find(step => step.uses?.startsWith('actions/checkout@'));
     assert.match(checkout.uses, /^actions[/]checkout@[a-f0-9]{40}$/);
     assert.equal(checkout.with.repository, 'roymejia2217/RDesktopCommander');
-    assert.equal(checkout.with.ref, '${{ inputs.source_sha }}');
+    assert.equal(checkout.with.ref, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
     const reviewed = acceptance.steps.find(step => step.name === 'Require independently approved immutable source');
     assert.ok(reviewed);
     const downloaded = acceptance.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
@@ -69,11 +69,48 @@ test('composed interaction CI is reusable only, isolated, and never an ordinary 
     assert.equal(run['continue-on-error'], undefined);
 });
 
+test('protected environment approves exact source before hosted checkout', { skip: false }, () => {
+    const { source } = load().jobs;
+    assert.equal(source.environment, 'rdc-interactive-lab');
+    const gate = source.steps[0];
+    const checkout = source.steps[1];
+    assert.equal(gate.name, 'Require independent source approval before checkout');
+    assert.equal(gate.env.REQUESTED_SHA, '${{ inputs.source_sha }}');
+    assert.equal(gate.env.REVIEWED_SHA, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.match(gate.run, /test "\$REQUESTED_SHA" = "\$REVIEWED_SHA"/);
+    assert.match(gate.run, /\^\[0-9a-f\]\{40\}\$/);
+    assert.equal(checkout.with.ref, '${{ vars.RDC_REVIEWED_SOURCE_SHA }}');
+    assert.equal(checkout.with['persist-credentials'], false);
+});
+
+test('source approval gate independently refuses unapproved commits before checkout', () => {
+    const gate = load().jobs.source.steps[0];
+    const shell = process.platform === 'win32'
+        ? path.join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash';
+    const approved = 'a'.repeat(40);
+    for (const [requested, reviewed, allowed] of [
+        [approved, approved, true],
+        [approved, '', false],
+        [approved, 'b'.repeat(40), false],
+        [approved.toUpperCase(), approved, false],
+        ['main', approved, false],
+    ]) {
+        const subprocess = spawnSync(shell, ['-e', '-c', gate.run], {
+            env: { ...isolatedFixtureEnvironment(process.env), REQUESTED_SHA: requested, REVIEWED_SHA: reviewed },
+            encoding: 'utf8', timeout: 12000,
+        });
+        assert.ifError(subprocess.error);
+        assert.equal(subprocess.status === 0, allowed,
+            `requested=${requested} reviewed=${reviewed} exit=${subprocess.status} ${subprocess.stderr}`);
+    }
+});
+
 test('reviewed source is checked out only on an ephemeral hosted runner and transferred with immutable provenance', () => {
     const { admission, source, acceptance } = load().jobs;
     assert.ok(source, 'Dedicated hosted source producer is required');
     assert.equal(source['runs-on'], 'ubuntu-24.04');
     assert.equal(source.needs, 'admission');
+    assert.equal(source.environment, 'rdc-interactive-lab');
     assert.deepEqual(acceptance.needs, ['admission', 'source']);
     const hostedCheckout = source.steps.find(step => step.uses?.startsWith('actions/checkout@'));
     assert.match(hostedCheckout.uses, /^actions[/]checkout@[a-f0-9]{40}$/);

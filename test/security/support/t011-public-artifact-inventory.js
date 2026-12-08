@@ -170,18 +170,25 @@ function validatePrivateLabSourceArtifactPolicy(lab, artifact) {
       Object.keys(lab.jobs ?? {}).sort().join(',') !== 'acceptance,admission,source' ||
       admission?.['runs-on'] !== 'ubuntu-24.04' ||
       source?.['runs-on'] !== 'ubuntu-24.04' || source.needs !== 'admission' ||
-      source.permissions !== undefined || source.environment !== undefined ||
+      source.permissions !== undefined || source.environment !== 'rdc-interactive-lab' ||
       source['continue-on-error'] !== undefined ||
       JSON.stringify(source.outputs) !== JSON.stringify({
         artifact_id: '${{ steps.upload.outputs.artifact-id }}',
         archive_sha256: '${{ steps.fingerprint.outputs.sha256 }}',
-      }) || !Array.isArray(source.steps) || source.steps.length !== 3) {
+      }) || !Array.isArray(source.steps) || source.steps.length !== 4) {
     reject('private lab source producer requires an isolated unprivileged reviewed identity');
   }
-  const [checkout, fingerprint, upload] = source.steps;
-  if (checkout.uses !== PINNED_CHECKOUT ||
+  const [sourceApproval, checkout, fingerprint, upload] = source.steps;
+  if (sourceApproval?.name !== 'Require independent source approval before checkout' ||
+      sourceApproval.env?.REQUESTED_SHA !== '${{ inputs.source_sha }}' ||
+      sourceApproval.env?.REVIEWED_SHA !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
+      sourceApproval.shell !== 'bash' ||
+      !sourceApproval.run?.includes('[[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]') ||
+      !sourceApproval.run?.includes('test "$REQUESTED_SHA" = "$REVIEWED_SHA"') ||
+      sourceApproval['continue-on-error'] !== undefined ||
+      checkout.uses !== PINNED_CHECKOUT ||
       checkout.with?.repository !== 'roymejia2217/RDesktopCommander' ||
-      checkout.with?.ref !== '${{ inputs.source_sha }}' ||
+      checkout.with?.ref !== '${{ vars.RDC_REVIEWED_SOURCE_SHA }}' ||
       checkout.with?.['persist-credentials'] !== false ||
       fingerprint.id !== 'fingerprint' || fingerprint.shell !== 'bash' ||
       fingerprint.env?.SOURCE_SHA !== '${{ inputs.source_sha }}' ||
