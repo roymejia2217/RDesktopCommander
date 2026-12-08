@@ -151,6 +151,17 @@ test('hosted-only negative SCM proof cannot be requested from local or private l
     }
 });
 
+test('SCM denial cleanup waits for the signalled WinForms process to exit before inventory checks', () => {
+    const source = fs.readFileSync(path.join(root, 'test/security/t011-windows-interaction-scm-acceptance.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const anchor = '} finally {\n  try {\n    if ($stop)';
+    assert.ok(source.includes(anchor), 'SCM teardown block must be present');
+    const finalization = source.slice(source.indexOf(anchor));
+    assert.match(finalization, /\$fixtureProcess\.WaitForExit\(15000\)/);
+    assert.ok(finalization.indexOf('$fixtureProcess.WaitForExit(15000)') <
+      finalization.indexOf('Assert-NoOwnedProcesses'), 'Wait for OS process exit before inspecting protected files');
+    assert.match(finalization, /E_INTERACTION_FIXTURE_CLEANUP_TIMEOUT/);
+});
+
 test('hosted unsplit-token denial rechecks no effect after disposing of owned SCM fixtures', () => {
     const source = fs.readFileSync(path.join(root, 'test/security/t011-windows-interaction-scm-acceptance.ps1'), 'utf8');
     assert.match(source, /\$HostedDenyUnsplitToken -and \$hostedTokenDenialObserved -and/);

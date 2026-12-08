@@ -58,6 +58,7 @@ $createdService = $false
 $createdTask = $false
 $createdStage = $false
 $hostedTokenDenialObserved = $false
+$fixtureCleanupTimedOut = $false
 $ready = $clicked = $applied = $stop = $null
 $fixtureProcess = $null
 $failure = $null
@@ -272,6 +273,12 @@ try {
       Invoke-Sc @('delete',$name)
     }
     if ($createdTask) {
+      # A stop signal is not a process-exit barrier. Wait on the observed
+      # fixture process handle before checking owned-process absence. If it
+      # does not exit, retire the task anyway and preserve a hard failure.
+      if ($fixtureProcess -and !$fixtureProcess.WaitForExit(15000)) {
+        $fixtureCleanupTimedOut = $true
+      }
       Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
     }
@@ -289,6 +296,7 @@ try {
         ($clicked.WaitOne(0) -or $applied.WaitOne(0))) {
       throw 'E_INTERACTION_HOSTED_DENIAL_LATE_EFFECT'
     }
+    if ($fixtureCleanupTimedOut) { throw 'E_INTERACTION_FIXTURE_CLEANUP_TIMEOUT' }
   } catch { $cleanupFailure = $_ } finally {
     foreach ($event in @($ready,$clicked,$applied,$stop)) { if ($event) { $event.Dispose() } }
     if ($fixtureProcess) { $fixtureProcess.Dispose() }
