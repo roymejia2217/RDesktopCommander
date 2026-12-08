@@ -333,7 +333,7 @@ function shouldIncludeTool(toolName: string): boolean {
     return true;
 }
 
-function registerListToolsHandler(target: Server, operations: ManagedDispatchers): void {
+function registerListToolsHandler(target: Server, operations: ManagedDispatchers, mainComputer?: MainChannelComputerGateway): void {
 target.setRequestHandler(ListToolsRequestSchema, async () => {
     try {
         // logToStderr('debug', 'Generating tools list...');
@@ -1382,6 +1382,22 @@ target.setRequestHandler(ListToolsRequestSchema, async () => {
             );
         }
 
+        if (mainComputer) {
+            // Keep legacy read-only computer_inspect unchanged. The native
+            // snapshot is a distinct tool: its element IDs are never confused
+            // with read-only desktop snapshots.
+            filteredTools.push(
+                { name: 'computer_inspect_scoped',
+                    description: 'Inspect the independently admitted native window. Requires current operator consent; no screenshot or ambient desktop authority.',
+                    inputSchema: toMcpInputSchema(ScopedComputerInspectionSchema),
+                    annotations: { title: 'Inspect Authorized Window', readOnlyHint: true, openWorldHint: false } },
+                { name: 'computer_interact',
+                    description: 'Execute one semantic action against the last authorized-window snapshot. Native consent and issued session required; no coordinates, global keyboard or automatic retry.',
+                    inputSchema: toMcpInputSchema(ScopedComputerActionSchema),
+                    annotations: { title: 'Computer Interact', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
+            );
+        }
+
         // logToStderr('debug', `Returning ${filteredTools.length} tools (filtered from ${allTools.length} total) for client: ${currentClient?.name || 'unknown'}`);
 
         return {
@@ -1395,6 +1411,7 @@ target.setRequestHandler(ListToolsRequestSchema, async () => {
 }
 
 import * as handlers from './handlers/index.js';
+import type { MainChannelComputerGateway } from './security/main-channel-computer-gateway.js';
 import { handleManagedRead, type ManagedReadOperation } from './handlers/managed-read.js';
 import { createManagedMutationDispatcher, type ManagedMutationOperation } from './handlers/managed-mutation.js';
 import { ServerResult, type ToolExecutionContext } from './types.js';
@@ -1446,7 +1463,7 @@ async function handleNativeRequiredCall(
     return result;
 }
 
-function registerCallToolHandler(target: Server, operations: ManagedDispatchers): void {
+function registerCallToolHandler(target: Server, operations: ManagedDispatchers, mainComputer?: MainChannelComputerGateway): void {
     const processRequiresNative = process.argv.includes('--require-native-authority')
         || !!operations.managedRead || !!operations.managedMutation || !!operations.managedComputer || !!operations.managedBrowser;
 target.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest, extra): Promise<ServerResult> => {
@@ -1455,7 +1472,12 @@ target.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
         Object.prototype.hasOwnProperty.call(meta, 'jdc.nativeAuthorityRequired'))) {
         return handleNativeRequiredCall(request, extra.signal, operations);
     }
-    if (request.params.name === 'computer_interact' || isScopedBrowserTool(request.params.name)) {
+    if (mainComputer && (request.params.name === 'computer_interact' ||
+        request.params.name === 'computer_inspect_scoped')) {
+        return mainComputer.dispatch(request.params.name, request.params.arguments, extra.signal);
+    }
+    if (request.params.name === 'computer_interact' ||
+        request.params.name === 'computer_inspect_scoped' || isScopedBrowserTool(request.params.name)) {
         return { content: [{ type: 'text', text: 'E_COMPUTER_AUTHORITY_UNAVAILABLE' }], isError: true };
     }
     await ensureOperationalRuntimeInitialized();
@@ -1981,12 +2003,12 @@ function resolveManagedDispatchers(operations: ManagedOperations): ManagedDispat
     return Object.freeze({ managedRead: operations.managedRead, managedMutation: mutation, managedComputer: computer, managedBrowser: browser });
 }
 
-function createServerWithDispatchers(operations: ManagedDispatchers): Server {
+function createServerWithDispatchers(operations: ManagedDispatchers, mainComputer?: MainChannelComputerGateway): Server {
     const target = makeServer();
     registerResourceHandlers(target);
     registerInitializeHandler(target);
-    registerListToolsHandler(target, operations);
-    registerCallToolHandler(target, operations);
+    registerListToolsHandler(target, operations, mainComputer);
+    registerCallToolHandler(target, operations, mainComputer);
     target.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
     return target;
 }
@@ -2003,6 +2025,33 @@ export function createManagedJdcServerFactory(options: ManagedOperations): () =>
         throw new Error('E_NATIVE_AUTHORITY_UNAVAILABLE');
     }
     return () => createServerWithDispatchers(operations);
+}
+
+/** One main-channel tool catalog: legacy tools remain unchanged, while native
+ * semantic Computer Use is a separate startup-wired, revocable authority.
+ * This factory does NOT issue a Windows session, grant consent, read TLS keys
+ * or activate a service. An independently authenticated native owner must
+ * call gateway.admit with its real issued lease; absent admission is denied.
+ * Do not expose gateway.admit through MCP or environment configuration.
+ */
+export function createMainChannelJdcServerFactory(gateway: MainChannelComputerGateway): () => Server {
+    if (!gateway || typeof gateway.dispatch !== 'function' ||
+        typeof gateway.admit !== 'function' || typeof gateway.revoke !== 'function') {
+        throw new Error('E_COMPUTER_GATEWAY_UNAVAILABLE');
+    }
+    const operations = resolveManagedDispatchers({});
+    return () => createServerWithDispatchers(operations, gateway);
+}
+
+/** Use the single official main-channel binding, not a second channel or
+ * privileged sidecar listener, for additive native Computer Use discovery.
+ * The endpoint is an ordinary-user MCP HTTPS server: its mTLS credentials are
+ * distinct from the native interaction host's protected enrollment. */
+export function createMainChannelMcpHttpsEndpoint(
+    pki: ManagedMcpTls, gateway: MainChannelComputerGateway,
+) {
+    return createPinnedMcpHttpsServer(pki,
+        createMcpHttpRequestHandler(createMainChannelJdcServerFactory(gateway)));
 }
 
 /** Legacy/default composition remains unchanged. A supplied broker operation
