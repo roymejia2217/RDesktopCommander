@@ -31,6 +31,15 @@ await restored.xlsx.load(buffer);
 assert.equal(restored.getWorksheet('Audit')?.getCell('A1').value, 10);
 assert.equal(restored.getWorksheet('Audit')?.getCell('A2').value, 20);
 
+// ExcelJS's streaming writer uses Archiver's callable CommonJS interface,
+// unlike writeBuffer(); incompatible transitive major overrides break it.
+const streamed = new ExcelJS.stream.xlsx.WorkbookWriter({ useSharedStrings: true });
+streamed.addWorksheet('Stream').addRow(['stream', 42]).commit();
+await streamed.commit();
+const streamedReader = new ExcelJS.Workbook();
+await streamedReader.xlsx.load(streamed.stream.toBuffer());
+assert.equal(streamedReader.getWorksheet('Stream')?.getCell('B1').value, 42);
+
 const rule = worksheet.conditionalFormattings[0]?.rules[0];
 assert.equal(rule?.type, 'dataBar');
 assert.match(

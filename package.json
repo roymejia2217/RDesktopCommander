@@ -144,7 +144,7 @@
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "commander": "^13.1.0",
-    "esbuild": "^0.27.2",
+    "esbuild": "0.28.2",
     "husky": "9.1.7",
     "js-tiktoken": "^1.0.21",
     "jsdom": "^24.1.3",
@@ -160,7 +160,7 @@
   "overrides": {
     "exceljs": {
       "uuid": "11.1.1",
-      "archiver": "8.0.0",
+      "archiver": "5.3.2",
       "unzipper": "0.12.5"
     },
     "minimatch": "11.0.10",
@@ -177,6 +177,9 @@
       "glob": "14.0.6"
     },
     "@npmcli/package-json@5.2.1": {
+      "glob": "14.0.6"
+    },
+    "archiver-utils": {
       "glob": "14.0.6"
     }
   }
