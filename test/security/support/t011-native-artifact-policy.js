@@ -192,13 +192,14 @@ function validateIsolatedInteractionJob(job) {
   ].join('\n');
   const expectedAcceptance = [
     "$ErrorActionPreference = 'Stop'",
-    '$result = @(pwsh -NoProfile -File test/security/t011-windows-interaction-scm-acceptance.ps1)',
+    '$result = @(pwsh -NoProfile -File test/security/t011-windows-interaction-scm-acceptance.ps1 -HostedDenyUnsplitToken)',
     '$code = $LASTEXITCODE',
     '$result | Write-Output',
     'if ($code -ne 0) { exit $code }',
-    "if ($result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE' -or",
-    "    $result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE') {",
-    "  throw 'E_INTERACTION_SCM_ACCEPTANCE_VERDICT_MISSING'",
+    "if ($result -cnotcontains 'T011_WINDOWS_SCM_HOSTED_UNSPLIT_DENIED_NONRELEASE' -or",
+    "    $result -cnotcontains 'T011_WINDOWS_SCM_HOSTED_DENIAL_CLEANUP_PASS_NONRELEASE' -or",
+    "    $result -ccontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE') {",
+    "  throw 'E_HOSTED_SCM_TOKEN_DENIAL_OR_ZERO_EFFECT_VERDICT_MISSING'",
     '}',
     '',
   ].join('\n');

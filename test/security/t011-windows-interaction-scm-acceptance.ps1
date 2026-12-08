@@ -1,9 +1,14 @@
 # Non-release acceptance: hosted Windows VM or explicitly authorized local
 # fixed-fixture proof. Never a production install or arbitrary window grant.
 param([switch]$LocalInteractiveFixture, [switch]$DedicatedLabFixture,
-  [ValidateRange(20,120)][int]$ActivationTimeoutSeconds = 20)
+  [switch]$HostedDenyUnsplitToken, [ValidateRange(20,120)][int]$ActivationTimeoutSeconds = 20)
 $ErrorActionPreference = 'Stop'
 $hosted = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+if ($HostedDenyUnsplitToken -and ($DedicatedLabFixture -or $LocalInteractiveFixture -or
+    !$hosted -or $env:GITHUB_REPOSITORY -cne 'roymejia2217/RDesktopCommander' -or
+    $env:RUNNER_OS -cne 'Windows')) {
+  throw 'E_INTERACTION_HOSTED_DENIAL_ONLY'
+}
 # The positive SCM proof may run only after independent approval on a
 # disposable privately managed interactive Windows runner. It is never
 # admitted by the public pull_request workflow.
@@ -52,6 +57,7 @@ $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $createdService = $false
 $createdTask = $false
 $createdStage = $false
+$hostedTokenDenialObserved = $false
 $ready = $clicked = $applied = $stop = $null
 $fixtureProcess = $null
 $failure = $null
@@ -234,7 +240,26 @@ try {
   if ($fixtureProcess.ExitCode -ne 0) { throw 'E_INTERACTION_FIXTURE_CLICK_WITNESS' }
   Assert-NoOwnedProcesses
   Write-Output 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE'
-} catch { $failure = $_ } finally {
+} catch {
+  # The hosted runner's built-in elevated account has no OS-linked limited
+  # token. This is a *negative security test only*, never a real action PASS.
+  # Admit exactly the native 136 refusal and independently verify zero effect.
+  if ($HostedDenyUnsplitToken -and
+      $_.FullyQualifiedErrorId -ceq 'E_INTERACTION_TOKEN_ELEVATED_WITHOUT_SPLIT') {
+    $observed = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if ($createdService -and $createdTask -and $createdStage -and $fixtureProcess -and
+        $observed.State -ceq 'Stopped' -and
+        [uint32]$observed.ServiceSpecificExitCode -eq 136 -and
+        [uint32]$observed.ProcessId -eq 0 -and
+        !$clicked.WaitOne(0) -and !$applied.WaitOne(0)) {
+      $hostedTokenDenialObserved = $true
+    } else {
+      $failure = $_
+    }
+  } else {
+    $failure = $_
+  }
+} finally {
   try {
     if ($stop) { $null = $stop.Set() }
     if ($createdService) {
@@ -258,6 +283,12 @@ try {
       }
       Remove-Item -LiteralPath $stage -Recurse -Force
     }
+    # Recheck the event witnesses *after* SCM and the fixture have stopped.
+    # A late click or late service acknowledgement is a failed denial.
+    if ($HostedDenyUnsplitToken -and $hostedTokenDenialObserved -and
+        ($clicked.WaitOne(0) -or $applied.WaitOne(0))) {
+      throw 'E_INTERACTION_HOSTED_DENIAL_LATE_EFFECT'
+    }
   } catch { $cleanupFailure = $_ } finally {
     foreach ($event in @($ready,$clicked,$applied,$stop)) { if ($event) { $event.Dispose() } }
     if ($fixtureProcess) { $fixtureProcess.Dispose() }
@@ -265,4 +296,10 @@ try {
 }
 if ($failure) { throw $failure }
 if ($cleanupFailure) { throw $cleanupFailure }
-Write-Output 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE'
+if ($HostedDenyUnsplitToken) {
+  if (!$hostedTokenDenialObserved) { throw 'E_INTERACTION_HOSTED_EXPECTED_DENIAL_MISSING' }
+  Write-Output 'T011_WINDOWS_SCM_HOSTED_UNSPLIT_DENIED_NONRELEASE'
+  Write-Output 'T011_WINDOWS_SCM_HOSTED_DENIAL_CLEANUP_PASS_NONRELEASE'
+} else {
+  Write-Output 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE'
+}

@@ -146,6 +146,16 @@ test('SCM interaction proof has a mandatory separate artifact-free boundary', ()
   assert.equal(validateNativeArtifactPolicy(workflow), true);
   assert.ok(interaction(workflow).steps.every(s => !/upload-artifact|download-artifact|actions\/cache/i.test(s.uses ?? '')));
 });
+test('hosted SCM proof must verify actual elevated-unsplit rejection with no action and full cleanup', () => {
+  const action = interaction(workflow).steps.at(-1);
+  assert.equal(action.name, 'Require hosted unsplit-token denial and terminal cleanup');
+  assert.match(action.run, /t011-windows-interaction-scm-acceptance\.ps1 -HostedDenyUnsplitToken/);
+  assert.match(action.run, /T011_WINDOWS_SCM_HOSTED_UNSPLIT_DENIED_NONRELEASE/);
+  assert.match(action.run, /T011_WINDOWS_SCM_HOSTED_DENIAL_CLEANUP_PASS_NONRELEASE/);
+  assert.match(action.run, /\$result -ccontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE'/);
+  assert.equal(action['continue-on-error'], undefined);
+});
+
 test('requires the independently restricted SCM host proof before graphical acceptance', () => {
   const steps = interaction(workflow).steps;
   const host = steps.findIndex(s => s.id === 'windows_scm_interaction_host_acceptance');
@@ -188,8 +198,12 @@ rejectChange('rejects SCM interaction job output handoff', (_job, doc) => {
 rejectChange('rejects SCM interaction proof bypass', (_job, doc) => {
   interaction(doc).steps.at(-1).run = 'exit 0\n' + interaction(doc).steps.at(-1).run;
 });
-rejectChange('rejects omission of SCM interaction cleanup evidence', (_job, doc) => {
-  interaction(doc).steps.at(-1).run = interaction(doc).steps.at(-1).run.replace(" -or\n    $result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE'", '');
+rejectChange('rejects omission of hosted SCM denial cleanup evidence', (_job, doc) => {
+  interaction(doc).steps.at(-1).run = interaction(doc).steps.at(-1).run.replace(" -or\n    $result -cnotcontains 'T011_WINDOWS_SCM_HOSTED_DENIAL_CLEANUP_PASS_NONRELEASE'", '');
+});
+rejectChange('rejects hosted SCM acceptance if positive action is treated as refusal', (_job, doc) => {
+  interaction(doc).steps.at(-1).run = interaction(doc).steps.at(-1).run.replace(
+    " -or\n    $result -ccontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE'", '');
 });
 rejectChange('rejects SCM interaction producer dependency', (job) => {
   job.needs = ['scm-interaction-nonrelease'];

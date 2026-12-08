@@ -644,10 +644,12 @@ jobs:
             throw 'E_STORAGE_SCM_ADMITTED_VERDICT_MISSING'
           }
 
-  # Fixed, nonshipping SCM -> issued worker -> real WinForms acceptance.
-  # A runner without an eligible interactive desktop cannot supply evidence.
+  # Hosted SCM negative security acceptance: the built-in elevated token
+  # must be rejected without a linked limited token, with no effect or residue.
+  # Positive action and cleanup are separately mandatory in the approved
+  # private disposable Windows lab; hosted rejection never authorizes release.
   scm-interaction-nonrelease:
-    name: SCM interactive worker (nonrelease)
+    name: SCM security hosted token refusal (nonrelease)
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -753,16 +755,17 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Require actual cross-session action and terminal cleanup
+      - name: Require hosted unsplit-token denial and terminal cleanup
         id: windows_scm_interaction_acceptance
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $result = @(pwsh -NoProfile -File test/security/t011-windows-interaction-scm-acceptance.ps1)
+          $result = @(pwsh -NoProfile -File test/security/t011-windows-interaction-scm-acceptance.ps1 -HostedDenyUnsplitToken)
           $code = $LASTEXITCODE
           $result | Write-Output
           if ($code -ne 0) { exit $code }
-          if ($result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE' -or
-              $result -cnotcontains 'T011_WINDOWS_SCM_INTERACTION_CLEANUP_PASS_NONRELEASE') {
-            throw 'E_INTERACTION_SCM_ACCEPTANCE_VERDICT_MISSING'
+          if ($result -cnotcontains 'T011_WINDOWS_SCM_HOSTED_UNSPLIT_DENIED_NONRELEASE' -or
+              $result -cnotcontains 'T011_WINDOWS_SCM_HOSTED_DENIAL_CLEANUP_PASS_NONRELEASE' -or
+              $result -ccontains 'T011_WINDOWS_SCM_INTERACTION_ACTUAL_EFFECT_PASS_NONRELEASE') {
+            throw 'E_HOSTED_SCM_TOKEN_DENIAL_OR_ZERO_EFFECT_VERDICT_MISSING'
           }

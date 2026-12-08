@@ -133,6 +133,30 @@ test('dedicated SCM proof entrypoint denies public and hosted runners before cre
     }
 });
 
+test('hosted-only negative SCM proof cannot be requested from local or private lab contexts', { skip: process.platform !== 'win32' }, () => {
+    const script = path.join(root, 'test/security/t011-windows-interaction-scm-acceptance.ps1');
+    const candidates = [
+        { GITHUB_ACTIONS: 'false', RUNNER_ENVIRONMENT: 'github-hosted' },
+        { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'self-hosted' },
+    ];
+    for (const change of candidates) {
+        const child = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script, '-HostedDenyUnsplitToken'], {
+            env: { ...process.env, GITHUB_ACTIONS: 'false', ...change },
+            encoding: 'utf8', timeout: 30000,
+        });
+        assert.ifError(child.error);
+        assert.notEqual(child.status, 0);
+        assert.match(child.stderr, /E_INTERACTION_HOSTED_DENIAL_ONLY/);
+        assert.doesNotMatch(child.stdout, /T011_WINDOWS_SCM_HOSTED_UNSPLIT_DENIED_NONRELEASE/);
+    }
+});
+
+test('hosted unsplit-token denial rechecks no effect after disposing of owned SCM fixtures', () => {
+    const source = fs.readFileSync(path.join(root, 'test/security/t011-windows-interaction-scm-acceptance.ps1'), 'utf8');
+    assert.match(source, /\$HostedDenyUnsplitToken -and \$hostedTokenDenialObserved -and/);
+    assert.match(source, /E_INTERACTION_HOSTED_DENIAL_LATE_EFFECT/);
+});
+
 test('composed operator proof executable never creates a competing console window', () => {
     const proof = fs.readFileSync(path.join(root, 'native/authority-service/src/windows_interaction_scm_proof.rs'), 'utf8');
     assert.match(proof, /#!\[cfg_attr\(windows, windows_subsystem = "windows"\)\]/);

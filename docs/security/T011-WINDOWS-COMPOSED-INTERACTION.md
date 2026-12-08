@@ -48,8 +48,21 @@ The native SCM proof reports only fixed non-sensitive failure classifications.
 Exit 126 means inconsistent or unsupported elevation observations; 134 and
 135 identify failure to query the elevation type or flag respectively; 136
 identifies an elevated token without an OS-provided split counterpart. Earlier
-builds used 126 for all four cases. None authorizes a worker or converts the
-effect test into a skip. The two positive effect and cleanup markers remain
-mandatory. Do not manufacture a lower-privilege token or change UAC to make
-the hosted proof pass. Use the real eligible desktop and independently issued
-limited token required by the existing composed lab contract.
+builds used 126 for all four cases. None authorizes a worker.
+
+**Public hosted CI is a mandatory negative security gate, not release
+acceptance.** Its explicit `-HostedDenyUnsplitToken` path may return success
+only after observing exactly the native SCM service-specific exit **136**,
+confirming that neither the WinForms Click event nor the service-applied witness
+fired, and independently cleaning the owned service, task and protected stage.
+Any other failure, any actual action, missing evidence or failed cleanup
+**fails the hosted CI**. It emits only
+`T011_WINDOWS_SCM_HOSTED_UNSPLIT_DENIED_NONRELEASE` and
+`T011_WINDOWS_SCM_HOSTED_DENIAL_CLEANUP_PASS_NONRELEASE`. It never emits a
+positive SCM effect verdict. This prevents the known unsplittable hosted
+administrator account from producing a permanently misleading red build while
+preserving a required test of token rejection; it does **not** promote the
+candidate to production. The two separate positive SCM effect and cleanup
+markers remain mandatory in the independent disposable private CI lab. Never
+manufacture a lower-privilege token, change UAC or treat the public workflow
+as a substitute for the independently approved lab and user consent.
