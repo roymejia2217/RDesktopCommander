@@ -96,14 +96,25 @@ test('approved artifact round-trip verifies Git identity and rejects tampering b
             encoding: 'utf8', timeout: 30000, ...options,
         });
         assert.equal(invoke('git', ['init', '-q', source]).status, 0);
+        // Simulate an inherited signing policy: the disposable fixture must
+        // never invoke a workstation credential or interactive signing UI.
+        assert.equal(invoke('git', ['-C', source, 'config', 'commit.gpgsign', 'true']).status, 0);
         fs.writeFileSync(path.join(source, 'README.md'), 'Exact reviewed laboratory source.\n');
-        assert.equal(invoke('git', ['-C', source, 'add', '--', 'README.md']).status, 0);
-        assert.equal(invoke('git', ['-C', source, '-c', 'user.name=RDC Test',
-            '-c', 'user.email=rdc-test@example.invalid', 'commit', '-qm', 'Test artifact source']).status, 0);
+        const stage = invoke('git', ['-c', 'core.fsmonitor=false', '-C', source, 'add', '--', 'README.md']);
+        assert.ifError(stage.error);
+        assert.equal(stage.status, 0, stage.stderr);
+        const commit = invoke('git', ['-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false',
+            '-c', `core.hooksPath=${path.join(scratch, 'nonexistent-hooks')}`, '-C', source,
+            '-c', 'user.name=RDC Test', '-c', 'user.email=rdc-test@example.invalid',
+            'commit', '-qm', 'Test artifact source']);
+        assert.ifError(commit.error);
+        assert.equal(commit.status, 0, commit.stderr);
         const sha = invoke('git', ['-C', source, 'rev-parse', 'HEAD']).stdout.trim();
         assert.match(sha, /^[a-f0-9]{40}$/);
         const archive = path.join(download, 'rdc-reviewed-source.tar.gz');
-        assert.equal(invoke('tar.exe', ['-czf', archive, '-C', source, '.']).status, 0);
+        const initialArchive = invoke('tar.exe', ['-czf', archive, '-C', source, '.']);
+        assert.ifError(initialArchive.error);
+        assert.equal(initialArchive.status, 0, initialArchive.stderr + initialArchive.stdout);
         let digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
         const gate = load().jobs.acceptance.steps.find(step => step.name === 'Verify and unpack immutable reviewed source');
         const check = workspace => invoke('powershell.exe',
@@ -129,7 +140,9 @@ test('approved artifact round-trip verifies Git identity and rejects tampering b
         fs.writeFileSync(hook, '@echo off\r\necho RAN>"' + marker + '"\r\n');
         assert.equal(invoke('git', ['-C', source, 'config', 'core.fsmonitor',
             hook.replaceAll('\\', '/')]).status, 0);
-        assert.equal(invoke('tar.exe', ['-czf', archive, '-C', source, '.']).status, 0);
+        const reArchive = invoke('tar.exe', ['-czf', archive, '-C', source, '.']);
+        assert.ifError(reArchive.error);
+        assert.equal(reArchive.status, 0, reArchive.stderr + reArchive.stdout);
         digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
         const maliciousMetadata = check(hooked);
         assert.ifError(maliciousMetadata.error);
