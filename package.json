@@ -159,7 +159,9 @@
   },
   "overrides": {
     "exceljs": {
-      "uuid": "11.1.1"
+      "uuid": "11.1.1",
+      "archiver": "8.0.0",
+      "unzipper": "0.12.5"
     },
     "minimatch": "11.0.10",
     "glob@7.2.3": {
