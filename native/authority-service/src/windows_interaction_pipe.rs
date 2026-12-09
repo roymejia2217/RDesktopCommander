@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, INVALID_HANDLE_VALUE},
+    Foundation::{GetLastError, LocalFree, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, INVALID_HANDLE_VALUE},
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
@@ -203,7 +203,9 @@ impl InteractionPipe {
             )
         };
         let error = if peek == 0 { unsafe { GetLastError() } } else { 0 };
-        if peek != 0 || !matches!(error, ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE) {
+        // A successfully disconnected server instance reports ERROR_BAD_PIPE
+        // on real Windows, even when client copies have not been closed.
+        if peek != 0 || !matches!(error, ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE | ERROR_BAD_PIPE) {
             #[cfg(test)]
             eprintln!("INTERACTION_PIPE_DISCONNECTED_PEEK={peek} ERROR={error}");
             return Err(IdentityDenied);
