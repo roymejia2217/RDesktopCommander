@@ -150,3 +150,23 @@ fn forged_unprivileged_host_token_cannot_receive_ordinary_mcp_pipe() {
         pipe.handle(),target.as_handle(),
     ).is_err(),"same-user process with PROCESS_DUP_HANDLE is not an SCM host");
 }
+
+
+#[test]
+fn native_host_handoff_frames_are_unambiguous_and_bounded() {
+    use crate::windows_ordinary_handoff::HostRelease;
+    assert_eq!(HostRelease::ComputerOnly.encode().unwrap(), b"AC");
+    assert_eq!(HostRelease::decode(b"AC").unwrap(), HostRelease::ComputerOnly);
+    let main=HostRelease::Main(0x123456);
+    let frame=main.encode().unwrap();
+    assert_eq!(&frame[..2],b"AM");
+    assert_eq!(frame.len(),10);
+    assert_eq!(HostRelease::decode(&frame).unwrap(),main);
+    for bad in [
+        b"A".as_slice(),b"AR",b"AM",b"AC\0",b"AM\0",
+        b"AX\0\0\0\0\0\0\0\0",b"AM\0\0\0\0\0\0\0\0",
+    ] {
+        assert!(HostRelease::decode(bad).is_err(),
+            "unexpected or ambiguous SCM handoff must not be accepted");
+    }
+}
