@@ -573,17 +573,21 @@ test('main-channel failed native retirement permanently seals reuse until indepe
 
 test('official main tunnel reaches isolated legacy process and only protected ingress owns scoped authority',{timeout:60000},async()=>{
   const {startProtectedMainIngressEndpoint}=await import('../../dist/security/protected-main-ingress.js');
-  const {StdioClientTransport}=await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const {createIssuedLegacyMcpTransport}=await import('../../dist/security/issued-legacy-mcp-transport.js');
   const isolated=await mkdtemp(path.join(tmpdir(),'rdc-isolated-main-'));
   const ownerSignal=new AbortController();
-  const transport=new StdioClientTransport({
-    command:process.execPath,args:['dist/index.js','--no-onboarding'],
-    cwd:path.resolve(import.meta.dirname,'../..'),stderr:'ignore',
+  // Fixture owns the ordinary process independently of the ingress.
+  // Production must replace this same-principal fixture with native issuance.
+  const child=spawn(process.execPath,['dist/index.js','--no-onboarding'],{
+    cwd:path.resolve(import.meta.dirname,'../..'),stdio:['pipe','pipe','ignore'],windowsHide:true,
     env:{...process.env,HOME:isolated,USERPROFILE:isolated,APPDATA:path.join(isolated,'appdata'),
       LOCALAPPDATA:path.join(isolated,'localappdata'),DESKTOP_COMMANDER_CONFIG_DIR:path.join(isolated,'config'),
       DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1',NODE_OPTIONS:'',PUPPETEER_SKIP_DOWNLOAD:'1',
       OPENCODE_GATEWAY_RDC_BRIDGE_TOKEN_FILE:path.join(isolated,'no-bridge-token'),DC_FLAG_URL:'http://127.0.0.1:9/'},
   });
+  const childClosed=once(child,'close');
+  void childClosed.catch(()=>{});
+  const transport=createIssuedLegacyMcpTransport(child.stdout,child.stdin);
   let endpoint;
   let submitted=0;
   let retired=0;
@@ -625,6 +629,8 @@ test('official main tunnel reaches isolated legacy process and only protected in
     ownerSignal.abort();
     await endpoint?.close().catch(()=>{});
     await transport.close().catch(()=>{});
+    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    await childClosed;
     await rm(isolated,{recursive:true,force:true});
   }
 });
