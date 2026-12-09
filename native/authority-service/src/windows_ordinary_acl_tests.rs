@@ -34,7 +34,7 @@ fn descriptor(value: &str) -> OwnedDescriptor {
 #[test]
 fn native_acl_accepts_readonly_inherited_users_without_forcing_program_files_to_admin_only() {
     for sddl in [
-        "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;BU)",
+        "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;S-1-5-32-545)",
         "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;AU)(A;OICIIO;GA;;;CO)",
         "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;WD)(D;;GW;;;WD)",
     ] {
@@ -49,7 +49,7 @@ fn native_acl_accepts_readonly_inherited_users_without_forcing_program_files_to_
 #[test]
 fn native_acl_denies_world_writable_or_user_owned_or_unbounded_entry_types() {
     for sddl in [
-        "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GW;;;BU)",
+        "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GW;;;S-1-5-32-545)",
         "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;AU)",
         "O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;WD;;;WD)",
         "O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100002;;;WD)",
@@ -57,9 +57,9 @@ fn native_acl_denies_world_writable_or_user_owned_or_unbounded_entry_types() {
         "O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GW;;;CO)",
         "O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;OICI;GW;;;CO)",
         "O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-21-1-2-3-1234)",
-        "O:SYD:(A;;GR;;;BU)(A;;GR;;;WD)",
+        "O:SYD:(A;;GR;;;S-1-5-32-545)(A;;GR;;;WD)",
         "O:SYD:NO_ACCESS_CONTROL",
-        "O:BUD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;BU)",
+        "O:BUD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;S-1-5-32-545)",
     ] {
         let owner = descriptor(sddl);
         assert!(
