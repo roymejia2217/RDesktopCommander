@@ -20,7 +20,7 @@ use std::{
     os::windows::{
         ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsHandle, AsRawHandle, BorrowedHandle},
+        io::{AsRawHandle, BorrowedHandle},
     },
     path::{Component, Path, PathBuf},
     ptr,
@@ -327,7 +327,7 @@ impl OrdinaryWtsIssuer {
     /// ingress at CreateProcessW time; its Session-1 peer is separately created
     /// by CreateProcessAsUserW, so no cross-session inheritance is attempted.
     /// The service retains its original server handle for kernel disconnect.
-    pub(crate) fn ordinary_endpoint(&self) -> Result<BorrowedHandle<'_>, IdentityDenied> {
+    pub fn ordinary_endpoint(&self) -> Result<BorrowedHandle<'_>, IdentityDenied> {
         self.verify_liveness()?;
         Ok(self.pipe.as_ref().ok_or(IdentityDenied)?.handle())
     }
