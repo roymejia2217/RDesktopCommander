@@ -369,7 +369,7 @@ test('installed commission executable must reject noninteractive lifecycle comma
 });
 
 test('managed Windows candidate proves ordinary WTS host is protected, executable and retired', () => {
-  assert.match(installer, /Source: "\\{#InputDir\\}\\\\\\*"; DestDir: "\\{app\\}"/,
+  assert.ok(installer.includes(String.raw`Source: "{#InputDir}\*"; DestDir: "{app}"`),
     'the protected Inno overlay must copy the fixed ordinary runtime from the verified portable candidate');
   const managed = read('./security/windows-installer-acceptance-runner.ps1');
   const installed = managed.indexOf("E_PROTECTED_ORDINARY_MCP_HOST_MISSING");
@@ -380,6 +380,6 @@ test('managed Windows candidate proves ordinary WTS host is protected, executabl
   assert.ok(integrity > installed && removed > integrity,
     'native installer must preserve the installed ordinary entrypoint and retire it');
   assert.match(managed, /node --check/);
-  assert.match(child, /'dist\\\\ordinary-host\\.js'/,
+  assert.ok(child.includes("'dist\\ordinary-host.js'"),
     'the independent unprivileged-token probe must deny actual mutation of the same host');
 });
