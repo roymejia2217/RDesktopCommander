@@ -17,11 +17,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        GetHandleInformation, GetLastError, HANDLE_FLAG_INHERIT,
-        INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+        GetHandleInformation, GetLastError, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
     },
     System::{
-        IO::{CreateIoCompletionPort, GetQueuedCompletionStatus},
         JobObjects::{
             CreateJobObjectW, IsProcessInJob, JobObjectAssociateCompletionPortInformation,
             JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
@@ -32,6 +30,7 @@ use windows_sys::Win32::{
         },
         SystemServices::JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO,
         Threading::{GetProcessMitigationPolicy, ProcessChildProcessPolicy},
+        IO::{CreateIoCompletionPort, GetQueuedCompletionStatus},
     },
 };
 
@@ -175,8 +174,13 @@ impl OrdinaryProcessJob {
     pub(crate) fn verify_member(&self, process: BorrowedHandle<'_>) -> Result<(), IdentityDenied> {
         self.verify_limits()?;
         let mut member = 0;
-        if unsafe { IsProcessInJob(process.as_raw_handle(), self.job.as_raw_handle(), &mut member) }
-            == 0
+        if unsafe {
+            IsProcessInJob(
+                process.as_raw_handle(),
+                self.job.as_raw_handle(),
+                &mut member,
+            )
+        } == 0
             || member == 0
         {
             return Err(IdentityDenied);

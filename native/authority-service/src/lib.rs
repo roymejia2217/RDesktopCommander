@@ -75,9 +75,9 @@ mod windows_managed_volume;
 #[cfg(all(windows, any(test, feature = "scm-storage-proof")))]
 mod windows_mutation_pipe;
 #[cfg(windows)]
-mod windows_sdk_job;
-#[cfg(windows)]
 mod windows_ordinary_job;
+#[cfg(windows)]
+mod windows_sdk_job;
 
 #[cfg(windows)]
 pub mod windows_acl_snapshot;
