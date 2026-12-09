@@ -487,6 +487,18 @@ fn idle_control_stop_is_clean_but_prior_failure_is_not() {
 #[test]
 #[ignore = "requires locked Node runtime build and explicit OpenSSL"]
 fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retirement() {
+    exercise_inherited_main_channels(false);
+    println!("T011_WINDOWS_INHERITED_MAIN_CHANNELS_PASS_NONRELEASE");
+}
+
+#[test]
+#[ignore = "requires locked Node runtime build and explicit OpenSSL"]
+fn local_persistent_main_channels_reissue_after_kernel_retirement() {
+    exercise_inherited_main_channels(true);
+    println!("T011_WINDOWS_PERSISTENT_MAIN_CHANNELS_PASS_NONRELEASE");
+}
+
+fn exercise_inherited_main_channels(persistent: bool) {
     use crate::{windows_issued_client::IssuedClient, windows_sdk_job::SdkJob};
     use std::{
         io::{BufRead, BufReader},
@@ -609,11 +621,8 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
         .write(true)
         .open(temp.path().join("host.log"))
         .unwrap();
-    let command = format!(
-        "\"{}\" \"{}\" --host {port}",
-        node.display(),
-        script.display()
-    );
+    let mode = if persistent { "--host-persistent" } else { "--host" };
+    let command = format!("\"{}\" \"{}\" {mode} {port}", node.display(), script.display());
     let system = std::env::var("SystemRoot").unwrap();
     let job = SdkJob::new_local().unwrap();
     // Duplicating the same kernel pipe must not masquerade as a second channel.
@@ -688,7 +697,7 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     let mut sdk = ChildOwner(
         Command::new(&node)
             .arg(&script)
-            .args(["--connect", &port])
+            .args([if persistent { "--connect-persistent" } else { "--connect" }, &port])
             .env("JDC_T011_RELAY_PKI", pki)
             .env_remove("NODE_OPTIONS")
             .stdin(Stdio::piped())
@@ -712,40 +721,91 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
             .unwrap()
             .unwrap()
     };
-    assert_eq!(next(), "PRECONSENT_DENIED");
-    pipe.write(b"G", end()).unwrap();
-    pipe.read(&mut marker, end(), &mut || attest()).unwrap();
-    assert_eq!(marker, *b"A");
-    sdk.0.stdin.as_mut().unwrap().write_all(b"GRANT\n").unwrap();
-    let mut submitted = 0;
-    assert!(relay_once(
-        &pipe,
-        end(),
-        None,
-        &attest,
-        || Ok(()),
-        |request| {
-            submitted += 1;
-            let value: serde_json::Value =
-                serde_json::from_slice(request).map_err(|_| IdentityDenied)?;
-            assert_eq!(value["method"], "act");
-            Ok(br#"{"status":"applied"}"#.to_vec())
-        },
-    )
-    .unwrap());
-    assert_eq!(next(), "ACTION_REPLIED");
-    assert_eq!(submitted, 1);
-    // The issuer, not libuv's duplicate of stdio, owns actual kernel
-    // revocation. Disconnect and consume the native server instance.
-    pipe.retire_connected_instance().unwrap();
-    assert!(revocation.is_revoked());
-    sdk.0
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"REVOKED\n")
-        .unwrap();
-    assert_eq!(next(), "ORDINARY_SURVIVED");
+    // The original inherited control pipe identifies its issuer's
+    // connector; each new semantic pipe identifies the actual Node child.
+    let exercise = |session: &InteractionPipe,
+                    attest_session: &dyn Fn() -> Result<(), IdentityDenied>,
+                    sdk: &mut ChildOwner| {
+        session.write(b"G", end()).unwrap();
+        let mut marker = [0; 1];
+        session.read(&mut marker, end(), &mut || attest_session()).unwrap();
+        assert_eq!(marker, *b"A");
+        sdk.0.stdin.as_mut().unwrap().write_all(b"GRANT\n").unwrap();
+        let mut submitted = 0;
+        assert!(relay_once(
+            session,
+            end(),
+            None,
+            attest_session,
+            || Ok(()),
+            |request| {
+                submitted += 1;
+                let value: serde_json::Value =
+                    serde_json::from_slice(request).map_err(|_| IdentityDenied)?;
+                assert_eq!(value["method"], "act");
+                Ok(br#"{"status":"applied"}"#.to_vec())
+            },
+        ).unwrap());
+        assert_eq!(next(), "ACTION_REPLIED");
+        assert_eq!(submitted, 1);
+    };
+    if persistent {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        for _ in 0..2 {
+            assert_eq!(next(), "PRECONSENT_DENIED");
+            let mut offer = zeroize::Zeroizing::new([0u8; 49]);
+            offer[0] = b'I';
+            assert_eq!(unsafe {
+                BCryptGenRandom(
+                    ptr::null_mut(), offer[1..].as_mut_ptr(), 48,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            }, 0);
+            let id: String = offer[1..17].iter().map(|b| format!("{b:02x}")).collect();
+            let lease_name = format!(r"\\.\pipe\RDesktopCommander.MainLease.v1.{id}");
+            // Same-token proof uses the fixture's default DACL. Installed
+            // issuance must use a distinct service principal and exact ACL.
+            let mut session = InteractionPipe::create_raw(&lease_name, ptr::null()).unwrap();
+            let session_revocation = SessionRevocation::new(1).unwrap();
+            session.bind_revocation(session_revocation.clone());
+            pipe.write(&offer[..], end()).unwrap();
+            io::connect_cancellable(session.handle(), end(), Some(session_revocation.event())).unwrap();
+            let fresh_attest = || {
+                crate::windows_pipe_peer::verify_live_issued_peer_after_read(
+                    session.handle(), child.process_handle(),
+                )?;
+                if crate::windows_pipe_peer::observe_client_sid_after_read(session.handle())? != sid {
+                    return Err(IdentityDenied);
+                }
+                job.verify_member(child.process_handle())
+            };
+            let mut marker = [0; 1];
+            session.read(&mut marker, end(), &mut || fresh_attest()).unwrap();
+            assert_eq!(marker, *b"H");
+            // Proof is disclosed only after actual kernel peer attestation.
+            session.write(&offer[17..], end()).unwrap();
+            session.read(&mut marker, end(), &mut || fresh_attest()).unwrap();
+            assert_eq!(marker, *b"R");
+            exercise(&session, &fresh_attest, &mut sdk);
+            session.retire_connected_instance().unwrap();
+            assert!(session_revocation.is_revoked());
+            let mut retired = [0u8; 17];
+            pipe.read(&mut retired, end(), &mut || attest()).unwrap();
+            assert_eq!(retired[0], b'T');
+            assert_eq!(retired[1..], offer[1..17]);
+            sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
+            assert_eq!(next(), "ORDINARY_SURVIVED");
+        }
+    } else {
+        assert_eq!(next(), "PRECONSENT_DENIED");
+        exercise(&pipe, &attest, &mut sdk);
+        pipe.retire_connected_instance().unwrap();
+        assert!(revocation.is_revoked());
+        sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
+        assert_eq!(next(), "ORDINARY_SURVIVED");
+    }
     drop(sdk.0.stdin.take());
     assert!(sdk.finish().success());
     reader.join().unwrap();
@@ -756,5 +816,4 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     assert_eq!(child.exit_code(), Ok(0));
     drop(child);
     job.verify_finished().unwrap();
-    println!("T011_WINDOWS_INHERITED_MAIN_CHANNELS_PASS_NONRELEASE");
 }
