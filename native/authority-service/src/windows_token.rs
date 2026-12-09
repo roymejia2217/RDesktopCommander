@@ -1292,6 +1292,17 @@ impl InteractiveWorkerToken {
         &self.stamp.user
     }
 
+    /// The last writer of the independently issued named pipe must have the
+    /// *exact same* kernel WTS logon SID/session/AuthenticationId, not merely
+    /// the same user SID or connection PID.
+    pub(crate) fn matches_ordinary_pipe_logon(
+        &self, peer: &crate::windows_pipe_peer::ClientLogon,
+    ) -> bool {
+        crate::windows_ordinary_wts::OrdinaryWtsIssuer::matches_issued_logon(
+            &(self.stamp.user.clone(), self.stamp.session, self.stamp.authentication), peer,
+        )
+    }
+
     /// Observe the launched process through the retained creation handle,
     /// including its actual logon LUID, not merely the same account SID.
     pub fn verify_worker(
