@@ -238,8 +238,8 @@ fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instanc
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    for connected in [false, true] {
-        let name = format!(r"\\.\pipe\RDC-410-retire-{}-{stamp}-{connected}", std::process::id());
+    for (connected, retain_client) in [(false, false), (true, false), (true, true)] {
+        let name = format!(r"\\.\pipe\RDC-410-retire-{}-{stamp}-{connected}-{retain_client}", std::process::id());
         let revocation = SessionRevocation::new(1).unwrap();
         let mut pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
         pipe.bind_revocation(revocation.clone());
@@ -251,7 +251,12 @@ fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instanc
                 .open(&name)
                 .unwrap();
             bounded_io::connect(pipe.handle(), bounded_io::deadline(Duration::from_secs(3)).unwrap()).unwrap();
-            Some((client.try_clone().unwrap(), client))
+            if retain_client {
+                Some((client.try_clone().unwrap(), client))
+            } else {
+                drop(client);
+                None
+            }
         } else {
             None
         };
