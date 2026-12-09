@@ -343,7 +343,7 @@ fn connect_launcher(
             };
             let handle=remote as windows_sys::Win32::Foundation::HANDLE;
             let mut server=0u32;
-            let validate=|| {
+            let mut validate=|| {
                 if handle.is_null() || handle==INVALID_HANDLE_VALUE ||
                     unsafe{GetFileType(handle)}!=FILE_TYPE_PIPE ||
                     unsafe{CompareObjectHandles(handle,pipe.as_raw_handle())}!=0 ||
@@ -524,7 +524,7 @@ fn run_host(
     let job = SdkJob::new_local()?;
     *stage = HostStage::IssuedChild;
     let environment = [
-        ("SystemRoot", &system),
+        ("SystemRoot", system.as_str()),
         ("USERPROFILE", root),
         ("HOME", root),
         ("APPDATA", root),
