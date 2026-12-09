@@ -912,6 +912,13 @@ pub struct AdmittedInteractionWorker {
     selected: OwnedHandle,
 }
 impl AdmittedInteractionWorker {
+    /// Share precisely the same approved WTS logon, absolute expiry and
+    /// revocation fence with the independent ordinary MCP owner. This does
+    /// not issue another window or extend the operator's consent.
+    pub(super) fn shared_session_lease(&self) -> crate::windows_interaction_session::SessionLease {
+        self.owner.peer.lease.clone()
+    }
+
     pub(super) fn remaining_seconds(&self) -> Result<u32, IdentityDenied> {
         self.owner.peer.lease.remaining_seconds()
     }
@@ -1505,6 +1512,40 @@ impl IssuedClient {
             environment,
             endpoint,
             diagnostics,
+            None,
+            Some(job.as_handle()),
+        )?;
+        crate::windows_token::verify_interaction_host_process_identity(child.process_handle())
+            .map_err(|_| IdentityDenied)?;
+        job.verify_member(child.process_handle())?;
+        Ok(child)
+    }
+
+    /// Restricted virtual-account host only. The ordinary WTS server pipe
+    /// was independently created, read and kernel-attested by the issuer.
+    /// This service may pass its owned copy to a *same-session* child using
+    /// the explicit creation-time handle list; it must never execute legacy
+    /// tools under its own protected identity.
+    pub(crate) fn launch_interaction_host_main(
+        executable: &Path,
+        command_line: &OsStr,
+        environment: &[(&str, &str)],
+        native: BorrowedHandle<'_>,
+        ordinary: BorrowedHandle<'_>,
+        diagnostics: BorrowedHandle<'_>,
+        job: &crate::windows_sdk_job::SdkJob,
+    ) -> Result<Self, IdentityDenied> {
+        crate::windows_token::verify_interaction_host_current_identity()
+            .map_err(|_| IdentityDenied)?;
+        let child = Self::launch_suspended_with_inherited_channels(
+            executable,
+            command_line,
+            environment,
+            InheritedStandardChannels {
+                native,
+                ordinary: Some(ordinary),
+                diagnostics,
+            },
             None,
             Some(job.as_handle()),
         )?;

@@ -3,9 +3,11 @@
 use crate::{
     windows_bounded_pipe_io as io,
     windows_interaction_pipe::InteractionPipe,
-    windows_interaction_session::SessionRevocation,
+    windows_interaction_session::{SessionLease, SessionRevocation},
     windows_interaction_startup::{StartupBudget, StartupTiming},
     windows_issued_client::AdmittedInteractionWorker,
+    windows_ordinary_handoff::HostRelease,
+    windows_ordinary_wts::OrdinaryWtsIssuer,
     IdentityDenied,
 };
 use serde::{Deserialize, Deserializer};
@@ -26,7 +28,7 @@ use windows_sys::Win32::{
         Pipes::PeekNamedPipe,
         Threading::{
             GetProcessId, OpenProcess, WaitForMultipleObjects, WaitForSingleObject,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     },
 };
@@ -187,7 +189,7 @@ impl<'a> HostPeer<'a> {
         }
         let raw = unsafe {
             OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                 0,
                 pid,
             )
@@ -266,6 +268,7 @@ pub(super) fn serve(
         let result = with_owned_host(
             revocation,
             ceiling,
+            Some(worker.borrow().shared_session_lease()),
             || worker.borrow().check_live(),
             |pipe, peer| {
                 // Native host R was received only after the TLS endpoint bound.
@@ -274,6 +277,19 @@ pub(super) fn serve(
                     peer.check()?;
                     worker.borrow().check_live()
                 })?;
+                // G releases exactly one semantic lease after the *real*
+                // operator admission. No synthetic status or remote MCP
+                // request may issue G. The restricted main host returns A
+                // before the launcher may enter the native relay.
+                let admission_end = io::deadline(Duration::from_secs(10))?.min(ceiling);
+                pipe.write(b"G", admission_end)?;
+                let mut admitted = [0u8; 1];
+                pipe.read(&mut admitted, admission_end, &mut || peer.after_read(pipe))?;
+                if admitted != *b"A" {
+                    return Err(IdentityDenied);
+                }
+                peer.check()?;
+                worker.borrow().check_live()?;
                 loop {
                     if revocation.stopped_by_control() {
                         return Ok(());
@@ -307,10 +323,15 @@ pub(super) fn serve(
 fn with_owned_host(
     revocation: &SessionRevocation,
     ceiling: Instant,
+    ordinary_lease: Option<SessionLease>,
     live: impl Fn() -> Result<(), IdentityDenied>,
     serve: impl FnOnce(&InteractionPipe, &HostPeer<'_>) -> Result<(), IdentityDenied>,
 ) -> Result<(), IdentityDenied> {
     crate::windows_token::require_interaction_launcher_identity().map_err(|_| IdentityDenied)?;
+    live()?;
+    // The WTS ordinary child is issued independently of the protected host,
+    // under the already approved session and without any native action grant.
+    let ordinary = ordinary_lease.map(OrdinaryWtsIssuer::start).transpose()?;
     live()?;
     let sid = crate::windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
     let manager = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
@@ -376,7 +397,34 @@ fn with_owned_host(
         }
         live()?;
         peer.check()?;
-        pipe.write(b"A", startup_end)?;
+        let mut offer = ordinary
+            .as_ref()
+            .map(|owner| owner.offer_to_verified_host(peer.process.as_handle()))
+            .transpose()?;
+        let mode = match offer.as_ref() {
+            Some(ticket) => HostRelease::Main(ticket.remote_value()),
+            None => HostRelease::ComputerOnly,
+        };
+        pipe.write(&mode.encode()?, startup_end)?;
+        if let Some(ticket) = &mut offer {
+            // B is a receipt written by the independently pinned SCM
+            // virtual-account host after it actually opened the target's
+            // named-pipe HANDLE and verified its kernel origin.
+            let mut receipt = [0u8; 1];
+            pipe.read(&mut receipt, startup_end, &mut || peer.after_read(&pipe))?;
+            if receipt != *b"B" {
+                return Err(IdentityDenied);
+            }
+            peer.check()?;
+            live()?;
+            ordinary
+                .as_ref()
+                .ok_or(IdentityDenied)?
+                .ordinary_endpoint()?;
+            // From this exact point the SCM host owns the remote slot.
+            ticket.release_after_verified_receipt()?;
+            pipe.write(b"O", startup_end)?;
+        }
         // Connection and custody are separate stages, both bounded by the
         // original lease. A slow SCM launch does not consume the entire
         // initial inactivity window of the next stage.
@@ -390,7 +438,8 @@ fn with_owned_host(
     // Only the service this session actually started is eligible for stop.
     // The host owns the child job and must close it when the relay disappears.
     let cleanup = stop_owned_host(&service, pinned_host.as_ref());
-    result.and(pipe_cleanup).and(cleanup)
+    let ordinary_cleanup = ordinary.map(OrdinaryWtsIssuer::stop).unwrap_or(Ok(()));
+    result.and(pipe_cleanup).and(cleanup).and(ordinary_cleanup)
 }
 
 fn await_startup_ready(
@@ -445,6 +494,7 @@ pub(super) fn serve_denial_fixture(
     with_owned_host(
         revocation,
         Instant::now() + Duration::from_secs(120),
+        None,
         || {
             if revocation.is_revoked() {
                 Err(IdentityDenied)

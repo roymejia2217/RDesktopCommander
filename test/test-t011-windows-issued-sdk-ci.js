@@ -81,6 +81,18 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
   assert.match(mainStep.run, /local_inherited_main_channels_preserve_ordinary_runtime_after_native_retirement/);
   assert.match(mainStep.run, /--ignored --exact --nocapture/);
   assert.match(mainStep.run, /T011_WINDOWS_INHERITED_MAIN_CHANNELS_PASS_NONRELEASE/);
+  const installedMain = index('windows_installed_main_bundle');
+  assert.ok(installedMain > mainIngress && installedMain < windowsStorage,
+    'the shipped fixed host bundle must actually execute real SDK and native kernel channels');
+  const installedStep = steps[installedMain];
+  assert.equal(installedStep.if, "matrix.target == 'win32-x64'");
+  assert.equal(installedStep.shell, 'pwsh');
+  assert.ok(!installedStep['continue-on-error']);
+  assert.match(installedStep.run, /node scripts\/build-interaction-host[.]mjs/);
+  assert.match(installedStep.run, /node --test test\/test-installed-main-ingress[.]js/);
+  assert.match(installedStep.run, /local_installed_main_bundle_reaches_official_sdk_and_native_owner/);
+  assert.match(installedStep.run, /--ignored --exact --nocapture/);
+  assert.match(installedStep.run, /T011_WINDOWS_INSTALLED_MAIN_BUNDLE_PASS_NONRELEASE/);
   const persistentMain = index('windows_persistent_main_channels');
   assert.ok(persistentMain > mainIngress && persistentMain < windowsStorage,
     'real repeated native sessions must execute before hosted acceptance');
