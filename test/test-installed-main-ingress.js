@@ -10,13 +10,13 @@ const bundle=resolve(root,'dist/interaction-host.bundle.mjs');
 
 test('restricted installed host bundle contains protected native main ingress without legacy shell',async()=>{
     const code=await readFile(bundle,'utf8');
-    assert.match(code,/startInheritedMainIngress/,
+    assert.ok(code.includes('startInheritedMainIngress'),
         'the installed fixed host must actually contain the main ingress, not only scoped fixture');
-    assert.match(code,/createIssuedLegacyMcpTransport/,
+    assert.ok(code.includes('createIssuedLegacyMcpTransport'),
         'the restricted host must proxy the real separately issued ordinary MCP stream');
-    assert.match(code,/RDesktopCommander\.MainLease/,
+    assert.ok(code.includes('RDesktopCommander.MainLease'),
         'persistent ownership and fixed native local-pipe namespace must be baked in');
-    assert.doesNotMatch(code,/function executeCommandTool\b/,
+    assert.ok(!code.includes('function executeCommandTool'),
         'the privileged restricted bundle must never embed ordinary shell execution handlers');
 });
 
