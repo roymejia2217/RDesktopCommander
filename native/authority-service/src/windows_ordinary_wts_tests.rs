@@ -8,6 +8,15 @@ fn production_issuer_requires_fixed_installed_image_paths() {
     let node = root.join("runtime").join("node.exe");
     let entry = root.join("dist").join("ordinary-host.js");
     assert!(FixedOrdinaryPayload::validate_paths(pf, &node, &entry).is_ok());
+    let candidate=pf.join("RDesktopCommander Managed Candidate");
+    assert!(FixedOrdinaryPayload::validate_paths(
+        pf, &candidate.join("runtime/node.exe"),
+        &candidate.join("dist/ordinary-host.js"),
+    ).is_ok(), "isolated release candidate must have the same exact custody");
+    let fake=pf.join("RDesktopCommander Untrusted");
+    assert!(FixedOrdinaryPayload::validate_paths(
+        pf,&fake.join("runtime/node.exe"),&fake.join("dist/ordinary-host.js"),
+    ).is_err());
     for (image, source) in [
         (root.join("runtime").join("cmd.exe"),entry.clone()),
         (node.clone(),root.join("dist").join("index.js")),
