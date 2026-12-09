@@ -4,18 +4,15 @@
 //! The ordinary process may create bounded descendants, but only under the
 //! OS-selected verified limited WTS primary token, never the SYSTEM issuer.
 //! No public MCP request can select executable, environment or credentials.
-use crate::{windows_interaction_pipe::InteractionPipe, windows_ordinary_job::OrdinaryProcessJob,
-    windows_interaction_session::SessionLease, windows_token::InteractiveWorkerToken,
-    windows_issued_client::IssuedClient, IdentityDenied};
+use crate::IdentityDenied;
 use std::{
-    ffi::{OsStr, c_void},
+    ffi::OsStr,
     fs::{File, OpenOptions},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsHandle, AsRawHandle, BorrowedHandle},
+        io::AsRawHandle,
     },
     path::{Component, Path, PathBuf},
-    time::Duration,
 };
 
 use windows_sys::Win32::{
