@@ -292,6 +292,8 @@ try {
   $uninstallerHash = $null
   $uninstallDataHash = $null
   $protectedFailure = $null
+  $ordinaryHost = $null
+  $ordinaryHostDigest = $null
   $custodyVerified = $false
   try {
     # /DIR must not redirect an elevated payload away from the fixed root.
