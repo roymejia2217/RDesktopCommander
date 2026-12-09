@@ -45,6 +45,14 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
   assert.equal(steps[ordinaryMcp].shell, 'pwsh');
   assert.ok(!steps[ordinaryMcp]['continue-on-error']);
   assert.match(steps[ordinaryMcp].run, /node --test test\/test-ordinary-issued-host[.]js/);
+  const ordinaryNative = index('windows_ordinary_issued_pipe');
+  assert.ok(ordinaryNative > ordinaryMcp && ordinaryNative < windowsStorage,
+    'kernel after-read principal attestation must be a mandatory Windows gate');
+  assert.equal(steps[ordinaryNative].if, "matrix.target == 'win32-x64'");
+  assert.equal(steps[ordinaryNative].shell, 'pwsh');
+  assert.ok(!steps[ordinaryNative]['continue-on-error']);
+  assert.match(steps[ordinaryNative].run, /real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start/);
+  assert.match(steps[ordinaryNative].run, /T011_WINDOWS_ISSUED_ORDINARY_PIPE_PASS_NONRELEASE/);
   const ordinaryTree = index('windows_ordinary_job_descendants');
   assert.ok(ordinaryTree > built && ordinaryTree < windowsStorage,
     'ordinary process-tree kernel custody must precede hosted acceptance');
