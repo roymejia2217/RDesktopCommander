@@ -57,7 +57,6 @@ fn native_acl_denies_world_writable_or_user_owned_or_unbounded_entry_types() {
 }
 
 #[test]
-#[ignore = "real kernel installed-path ACL; requires Program Files and no mutation"]
 fn genuine_program_files_acl_is_observed_without_modifying_it() {
     use std::fs::OpenOptions;
     use std::os::windows::{fs::OpenOptionsExt,io::AsHandle};
