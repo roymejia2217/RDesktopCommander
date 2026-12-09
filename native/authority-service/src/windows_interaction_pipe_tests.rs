@@ -232,6 +232,216 @@ fn pending_reply_cancels_when_service_revokes_session() {
 }
 
 #[test]
+#[ignore = "requires pinned Node runtime and built local ordinary host; real Windows named-pipe kernel proof"]
+fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
+    use std::{
+        os::windows::io::{AsHandle, AsRawHandle},
+        process::{Child, Command, Stdio},
+    };
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
+        System::Threading::WaitForSingleObject,
+    };
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let node =
+        std::path::PathBuf::from(std::env::var_os("JDC_T011_NODE").expect("absolute pinned Node"));
+    let entry = std::path::PathBuf::from(
+        std::env::var_os("JDC_T011_ORDINARY_HOST").expect("compiled local ordinary-host.js"),
+    );
+    assert!(node.is_absolute() && node.is_file());
+    assert!(entry.is_absolute() && entry.is_file());
+    let sid = crate::windows_pipe_peer::observe_process_sid().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    for acknowledgement in [b"RDOA", b"NOPE"] {
+        let mut nonce = [0u8; 16];
+        assert_eq!(
+            unsafe {
+                BCryptGenRandom(
+                    std::ptr::null_mut(),
+                    nonce.as_mut_ptr(),
+                    nonce.len() as u32,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            },
+            0,
+            "Windows CNG must issue the random pipe identifier",
+        );
+        let id = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let name = format!(r"\\.\pipe\RDesktopCommander.OrdinaryMcp.v1.{id}");
+        // This is a same-token *nonrelease* fixture: an ordinary user
+        // cannot claim the SYSTEM-owned SDDL of the real SCM service.
+        // Native first-instance creation and the restricted client ACE
+        // are exercised with the current OS user as local test owner.
+        let own_sid = sid_string(&sid).unwrap();
+        // Node/libuv opens a duplex named-pipe client with Win32 generic file
+        // rights; the original 0x00100083 service-only client mask denies
+        // this connection. This ACL is ordinary-MCP-only, never the native
+        // Computer Use grant pipe. First-instance/max-instance=1 remain mandatory.
+        let sddl = format!("D:P(A;;0x0012019f;;;{own_sid})");
+        let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let mut raw = ptr::null_mut();
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{
+                Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                SECURITY_ATTRIBUTES,
+            },
+        };
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide.as_ptr(),
+                    1,
+                    &mut raw,
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+        struct OwnerDescriptor(*mut std::ffi::c_void);
+        impl Drop for OwnerDescriptor {
+            fn drop(&mut self) {
+                unsafe { LocalFree(self.0) };
+            }
+        }
+        let owner = OwnerDescriptor(raw);
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: owner.0,
+            bInheritHandle: 0,
+        };
+        let pipe = InteractionPipe::create_raw(&name, &attrs)
+            .expect("native owner must create the first instance with limited DACL");
+        // Even with the generic-write bit required by libuv, the issuer's
+        // exact single-instance limit must refuse a second server owner.
+        let wide_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX},
+            System::Pipes::{
+                CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+                PIPE_WAIT,
+            },
+        };
+        let competing = unsafe {
+            CreateNamedPipeW(
+                wide_name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                8192,
+                8192,
+                0,
+                ptr::null(),
+            )
+        };
+        assert_eq!(
+            competing, INVALID_HANDLE_VALUE,
+            "a generic-write client must never create a second instance"
+        );
+
+        let child = Command::new(&node)
+            .arg(&entry)
+            .arg(&id)
+            .env("HOME", work.path())
+            .env("USERPROFILE", work.path())
+            .env("APPDATA", work.path())
+            .env("LOCALAPPDATA", work.path())
+            .env("DESKTOP_COMMANDER_CONFIG_DIR", work.path())
+            .env("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1")
+            .env("PUPPETEER_SKIP_DOWNLOAD", "1")
+            .env("NODE_OPTIONS", "")
+            .env("DC_FLAG_URL", "http://127.0.0.1:9/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("fixed ordinary host must start");
+        let mut child = OwnedChild(child);
+        let end = bounded_io::deadline(Duration::from_secs(15)).unwrap();
+        bounded_io::connect(pipe.handle(), end).expect("exact first-instance ordinary pipe");
+        let mut hello = [0u8; 20];
+        pipe.read(&mut hello, end, &mut || {
+            // This check runs after the real kernel read; no PID supplied by
+            // the client can substitute for the retained spawn handle.
+            crate::windows_pipe_peer::verify_live_issued_peer_after_read(
+                pipe.handle(),
+                child.0.as_handle(),
+            )
+            .map_err(|_| {
+                eprintln!("ORDINARY_PIPE_PROCESS_ORIGIN_REFUSED");
+                IdentityDenied
+            })?;
+            let actual = crate::windows_pipe_peer::observe_client_logon_after_read(pipe.handle())
+                .map_err(|_| {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_TOKEN_REFUSED");
+                IdentityDenied
+            })?;
+            if actual.user != sid {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_USER_REFUSED");
+                return Err(IdentityDenied);
+            }
+            use windows_sys::Win32::System::{
+                RemoteDesktop::ProcessIdToSessionId, Threading::GetProcessId,
+            };
+            let issued_pid = unsafe { GetProcessId(child.0.as_raw_handle()) };
+            let mut issued_session = u32::MAX;
+            if issued_pid == 0
+                || unsafe { ProcessIdToSessionId(issued_pid, &mut issued_session) } == 0
+                || issued_session == u32::MAX
+                || actual.session != issued_session
+            {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_SESSION_REFUSED");
+                return Err(IdentityDenied);
+            }
+            if actual.authentication == (0, 0) {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_LOGON_REFUSED");
+                return Err(IdentityDenied);
+            }
+            Ok(())
+        })
+        .expect("after-read principal and process custody");
+        assert_eq!(&hello[..4], b"RDO1");
+        assert_eq!(&hello[4..], nonce.as_slice());
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.0.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        pipe.write(acknowledgement, end).unwrap();
+        if acknowledgement == b"NOPE" {
+            assert_eq!(
+                unsafe { WaitForSingleObject(child.0.as_raw_handle(), 10000) },
+                WAIT_OBJECT_0,
+                "forged ACK must terminate before MCP starts",
+            );
+            assert!(!child.0.wait().unwrap().success());
+            drop(pipe);
+        } else {
+            assert_eq!(
+                unsafe { WaitForSingleObject(child.0.as_raw_handle(), 0) },
+                WAIT_TIMEOUT,
+                "verified ACK allows ordinary SDK to stay connected",
+            );
+            pipe.retire_connected_instance()
+                .expect("service-owned disconnect must invalidate ordinary Node copies");
+            assert_eq!(
+                unsafe { WaitForSingleObject(child.0.as_raw_handle(), 10000) },
+                WAIT_OBJECT_0,
+                "native retirement must close the ordinary MCP process",
+            );
+        }
+    }
+    println!("T011_WINDOWS_ISSUED_ORDINARY_PIPE_PASS_NONRELEASE");
+}
+
+#[test]
 fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instance() {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

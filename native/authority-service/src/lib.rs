@@ -74,6 +74,11 @@ mod windows_managed_mutations;
 mod windows_managed_volume;
 #[cfg(all(windows, any(test, feature = "scm-storage-proof")))]
 mod windows_mutation_pipe;
+// The ordinary job is a real-kernel acceptance fixture until its
+// independently issued WTS owner consumes it in the shipping SCM path.
+// Never keep an unused production symbol by suppressing dead-code lints.
+#[cfg(all(windows, test))]
+mod windows_ordinary_job;
 #[cfg(windows)]
 mod windows_sdk_job;
 

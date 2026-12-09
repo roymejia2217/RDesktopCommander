@@ -204,6 +204,47 @@ jobs:
         id: issued_sdk_runtime
         run: npm run build
 
+      - name: Verify issued ordinary MCP host with real Windows named pipe
+        id: windows_issued_ordinary_host
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test test/test-ordinary-issued-host.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify native ordinary pipe owner and real Node peer
+        id: windows_ordinary_issued_pipe
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JDC_T011_NODE = (Get-Command node.exe -ErrorAction Stop).Source
+          $env:JDC_T011_ORDINARY_HOST = (Resolve-Path 'dist/ordinary-host.js').Path
+          $result = @(cargo +1.91.1 test --locked --manifest-path native/authority-service/Cargo.toml --lib windows_interaction_pipe::tests::real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start -- --ignored --exact --nocapture 2>&1)
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($result -contains 'T011_WINDOWS_ISSUED_ORDINARY_PIPE_PASS_NONRELEASE') -or
+              -not ($result -match '^test result: ok[.] 1 passed; 0 failed; 0 ignored;')) {
+            throw 'E_ORDINARY_ISSUED_PIPE_VERDICT_MISSING'
+          }
+
+      - name: Verify ordinary process-tree job with real Windows descendants
+        id: windows_ordinary_job_descendants
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $result = @(cargo +1.91.1 test --locked --manifest-path native/authority-service/Cargo.toml --lib windows_ordinary_job::tests -- --nocapture 2>&1)
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($result -contains 'T011_WINDOWS_ORDINARY_JOB_DESCENDANTS_PASS_NONRELEASE') -or
+              -not ($result -match '^test result: ok[.] 3 passed; 0 failed; 0 ignored;')) {
+            throw 'E_ORDINARY_JOB_TREE_VERDICT_MISSING'
+          }
+
       - name: Verify inherited native interaction transport with real MCP SDK
         id: windows_inherited_interaction_host
         if: matrix.target == 'win32-x64'
