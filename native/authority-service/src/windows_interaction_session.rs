@@ -169,6 +169,7 @@ impl SessionRevocation {
 /// A successful check never authenticates a peer, and is not transferable.
 /// Check immediately before and after provider entry; do not replay an action
 /// if the lease has been retired after entry.
+#[derive(Clone)]
 pub struct SessionLease {
     original: SessionObservation,
     expires: Instant,
