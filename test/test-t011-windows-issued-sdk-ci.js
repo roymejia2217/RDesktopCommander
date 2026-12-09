@@ -38,6 +38,14 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
     assert.ok(steps[linuxMutation].run.includes(marker));
   }
   assert.match(steps[linuxMutation].run, /--ignored --exact --nocapture/g);
+  const ordinaryTree = index('windows_ordinary_job_descendants');
+  assert.ok(ordinaryTree > built && ordinaryTree < windowsStorage,
+    'ordinary process-tree kernel custody must precede hosted acceptance');
+  assert.equal(steps[ordinaryTree].if, "matrix.target == 'win32-x64'");
+  assert.equal(steps[ordinaryTree].shell, 'pwsh');
+  assert.ok(!steps[ordinaryTree]['continue-on-error']);
+  assert.match(steps[ordinaryTree].run, /windows_ordinary_job::tests/);
+  assert.match(steps[ordinaryTree].run, /T011_WINDOWS_ORDINARY_JOB_DESCENDANTS_PASS_NONRELEASE/);
   const interactionHost = index('windows_inherited_interaction_host');
   assert.ok(interactionHost > built && interactionHost < windowsStorage,
     'the real MCP-to-native interaction transport must execute');
