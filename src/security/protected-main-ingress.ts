@@ -12,6 +12,10 @@ import { createMainChannelComputerGateway, type MainChannelComputerLease } from 
 import { ScopedComputerActionSchema, ScopedComputerInspectionSchema } from '../handlers/scoped-computer.js';
 import { toMcpInputSchema } from '../tools/mcp-json-schema.js';
 import { VERSION } from '../version.js';
+import {
+    createMcpHttpRequestHandler, createPinnedMcpHttpsServer, startManagedMcpListener,
+    validateInteractionTlsEnrollment, type ManagedMcpTls,
+} from './managed-mcp-http.js';
 
 const scoped = (name: string): name is 'computer_inspect_scoped' | 'computer_interact' =>
     name === 'computer_inspect_scoped' || name === 'computer_interact';
@@ -207,5 +211,63 @@ export async function createProtectedMainIngress(legacyTransport: Transport, own
     } catch {
         await close().catch(() => {});
         throw new Error('E_MAIN_INGRESS_STARTUP');
+    }
+}
+
+
+/**
+ * One mTLS-protected main ingress. The OS owner independently establishes
+ * custody of the TLS material, ordinary upstream and native lease.
+ * No caller-selected credential, reconnect, ordinary tool execution or
+ * extra tunnel destination is implemented by this component.
+ */
+export async function startProtectedMainIngressEndpoint(
+    pki: ManagedMcpTls, legacyTransport: Transport, port: number, ownerSignal: AbortSignal,
+) {
+    ownerSignal.throwIfAborted();
+    const enrollment = validateInteractionTlsEnrollment(pki);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('E_MAIN_INGRESS_STARTUP');
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([ownerSignal, lifetime.signal]);
+    const ingress = await createProtectedMainIngress(legacyTransport, signal);
+    let listener: Awaited<ReturnType<typeof startManagedMcpListener>> | undefined;
+    let closing: Promise<void> | undefined;
+    let resolveClosed!: () => void;
+    let rejectClosed!: (reason: unknown) => void;
+    const closed = new Promise<void>((resolve, reject) => { resolveClosed = resolve; rejectClosed = reject; });
+    void closed.catch(() => {});
+    const close = (): Promise<void> => {
+        if (closing) return closing;
+        closing = Promise.resolve().then(async () => {
+            const results = await Promise.allSettled([
+                Promise.resolve().then(() => listener?.close()),
+                Promise.resolve().then(() => ingress.close()),
+            ]);
+            if (results.some(result => result.status === 'rejected')) throw Error('E_MAIN_INGRESS_SHUTDOWN');
+        });
+        lifetime.abort();
+        void closing.then(resolveClosed, rejectClosed);
+        return closing;
+    };
+    const retire = () => { void close().catch(() => {}); };
+    void ingress.closed.then(retire, retire);
+    try {
+        listener = await startManagedMcpListener(
+            createPinnedMcpHttpsServer(enrollment, createMcpHttpRequestHandler(ingress.createServer)),
+            port, signal,
+        );
+        signal.throwIfAborted();
+        return Object.freeze({
+            port: listener.port,
+            admit: ingress.admit,
+            revoke: ingress.revoke,
+            close,
+            closed,
+        });
+    } catch {
+        // The listener may have bound just as the upstream disappeared.
+        // Close its concrete handle even when retirement preceded assignment.
+        await Promise.allSettled([listener?.close(), close()]);
+        throw Error('E_MAIN_INGRESS_STARTUP');
     }
 }
