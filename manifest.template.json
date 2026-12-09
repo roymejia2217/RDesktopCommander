@@ -128,6 +128,14 @@
       "description": "Inspect the active Windows desktop through a semantic UI Automation tree and optional screenshot, using the protected interactive UI bridge."
     },
     {
+      "name": "computer_inspect_scoped",
+      "description": "Inspect only a window independently authorized by the protected Windows native issuer. Unavailable until actual local per-session consent; no ambient desktop authority or screenshot."
+    },
+    {
+      "name": "computer_interact",
+      "description": "Apply one bounded semantic action to an element of the independently authorized window. Denied without real native per-session consent, a current snapshot and a live issued grant. Never treats tool discovery or caller metadata as authorization."
+    },
+    {
       "name": "start_process",
       "description": "Start a new terminal process with intelligent state detection. Primary tool for local file analysis (CSV, JSON, logs, etc.)."
     },

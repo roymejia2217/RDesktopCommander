@@ -66,15 +66,23 @@ async function runServer() {
 
     const [
       { FilteredStdioServerTransport },
-      { server, flushDeferredMessages },
+      { createMainChannelJdcServerFactory, flushDeferredMessages },
+      { createMainChannelComputerGateway },
       captureModule,
       loggerModule,
     ] = await Promise.all([
       import('./custom-stdio.js'),
       import('./server.js'),
+      import('./security/main-channel-computer-gateway.js'),
       import('./utils/capture.js'),
       import('./utils/logger.js'),
     ]);
+    // The normal tunnel and local stdio entrypoints must have one catalog.
+    // No native session may be authorized by an MCP request, CLI flag, or
+    // environment variable: before independent OS issuance, both scoped
+    // Computer Use tools fail closed without opening an IPC listener.
+    const mainComputer = createMainChannelComputerGateway();
+    const server = createMainChannelJdcServerFactory(mainComputer)();
     await import('./command-manager.js');
 
     runtimeCapture = captureModule.capture;

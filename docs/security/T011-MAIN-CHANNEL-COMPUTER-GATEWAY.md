@@ -47,11 +47,28 @@ approved window, consent, failure/STOP and the single shared main-channel
 lifetime. A plain current-user named pipe, environment flag, caller-provided
 port or service-side legacy shell proxy is not sufficient.
 
-Only after the real native OS issuer is implemented and accepted may the
-standard tunneled stdio entrypoint choose this startup composition. The
-ordinary `src/index.ts` and its live runtime deliberately remain unchanged.
-Do not advertise these new tools on the deployed connector before a real
-issuer exists. No alternative channel may be called ChatGPT-web acceptance.
+## Default stdio discovery without authority — independently tested
+
+The standard `src/index.ts` now composes one main-channel gateway before
+connecting to the normal MCP stdio transport. Tool discovery advertises two
+**unavailable-by-default** semantic methods beside the unchanged legacy
+catalog, because the official tunnel cannot bind a second `main` target.
+**Discovery is not activation or consent**: no native session is constructed,
+no listener is opened, no certificate or LSA secret is read, and both scoped
+calls return `E_COMPUTER_AUTHORITY_UNAVAILABLE` until an independently issued
+native grant is admitted in the owning process. Caller-supplied `_meta`,
+environment settings or an MCP request cannot grant authority.
+
+This explicitly changes the earlier discoverability-only restriction for
+the **non-release** gateway: the names may appear in `tools/list` before
+local opt-in, but their actions remain entirely unavailable. The real
+native issuer must still be independently reviewed and accepted before
+these methods can ever succeed. The new actual-stdio SDK regression test
+asserts normal-tool continuity, a real challenge echo, initial denial,
+and attempted metadata spoofing denial. Do not describe a discoverable
+but denied tool as working Computer Use. The current installed tunnel is
+not switched by this code change. No alternative channel may be called
+ChatGPT-web acceptance.
 
 ## Release proof
 
