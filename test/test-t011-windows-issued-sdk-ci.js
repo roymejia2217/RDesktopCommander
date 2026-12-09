@@ -48,6 +48,26 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
   assert.match(hostStep.run, /local_inherited_duplex_host_reaches_native_relay_and_retires/);
   assert.match(hostStep.run, /--ignored --exact --nocapture/);
   assert.match(hostStep.run, /T011_WINDOWS_INHERITED_INTERACTION_HOST_RELAY_PASS_NONRELEASE/);
+  const mainIngress = index('windows_inherited_main_channels');
+  assert.ok(mainIngress > interactionHost && mainIngress < windowsStorage,
+    'the two-channel kernel proof must execute before hosted acceptance');
+  const mainStep = steps[mainIngress];
+  assert.equal(mainStep.if, "matrix.target == 'win32-x64'");
+  assert.equal(mainStep.shell, 'pwsh');
+  assert.ok(!mainStep['continue-on-error']);
+  assert.match(mainStep.run, /local_inherited_main_channels_preserve_ordinary_runtime_after_native_retirement/);
+  assert.match(mainStep.run, /--ignored --exact --nocapture/);
+  assert.match(mainStep.run, /T011_WINDOWS_INHERITED_MAIN_CHANNELS_PASS_NONRELEASE/);
+  const persistentMain = index('windows_persistent_main_channels');
+  assert.ok(persistentMain > mainIngress && persistentMain < windowsStorage,
+    'real repeated native sessions must execute before hosted acceptance');
+  const persistentStep = steps[persistentMain];
+  assert.equal(persistentStep.if, "matrix.target == 'win32-x64'");
+  assert.equal(persistentStep.shell, 'pwsh');
+  assert.ok(!persistentStep['continue-on-error']);
+  assert.match(persistentStep.run, /local_persistent_main_channels_reissue_after_kernel_retirement/);
+  assert.match(persistentStep.run, /--ignored --exact --nocapture/);
+  assert.match(persistentStep.run, /T011_WINDOWS_PERSISTENT_MAIN_CHANNELS_PASS_NONRELEASE/);
   const inheritedMutation = index('windows_issuer_connected_sdk_local_mutations');
   assert.ok(inheritedMutation > built && inheritedMutation < windowsStorage,
     'real inherited channel must execute before hosted storage acceptance');
