@@ -38,6 +38,13 @@ test('Windows native security CI executes the issued MCP SDK custody proof', () 
     assert.ok(steps[linuxMutation].run.includes(marker));
   }
   assert.match(steps[linuxMutation].run, /--ignored --exact --nocapture/g);
+  const ordinaryMcp = index('windows_issued_ordinary_host');
+  assert.ok(ordinaryMcp > built && ordinaryMcp < windowsStorage,
+    'fixed ordinary user MCP pipe must execute with the official SDK');
+  assert.equal(steps[ordinaryMcp].if, "matrix.target == 'win32-x64'");
+  assert.equal(steps[ordinaryMcp].shell, 'pwsh');
+  assert.ok(!steps[ordinaryMcp]['continue-on-error']);
+  assert.match(steps[ordinaryMcp].run, /node --test test\/test-ordinary-issued-host[.]js/);
   const ordinaryTree = index('windows_ordinary_job_descendants');
   assert.ok(ordinaryTree > built && ordinaryTree < windowsStorage,
     'ordinary process-tree kernel custody must precede hosted acceptance');
