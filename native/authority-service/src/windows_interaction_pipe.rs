@@ -183,16 +183,16 @@ impl InteractionPipe {
             revocation.revoke();
         }
         let handle = self.handle.as_raw_handle();
-        if unsafe { DisconnectNamedPipe(handle) } == 0
-            && !matches!(
-                unsafe { GetLastError() },
-                ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE
-            )
-        {
-            return Err(IdentityDenied);
+        if unsafe { DisconnectNamedPipe(handle) } == 0 {
+            let error = unsafe { GetLastError() };
+            if !matches!(error, ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE) {
+                #[cfg(test)]
+                eprintln!("INTERACTION_PIPE_DISCONNECT_ERROR={error}");
+                return Err(IdentityDenied);
+            }
         }
         // Require an actual kernel observation, not a timeout or JS receipt.
-        if unsafe {
+        let peek = unsafe {
             PeekNamedPipe(
                 handle,
                 ptr::null_mut(),
@@ -201,12 +201,11 @@ impl InteractionPipe {
                 ptr::null_mut(),
                 ptr::null_mut(),
             )
-        } != 0
-            || !matches!(
-                unsafe { GetLastError() },
-                ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE
-            )
-        {
+        };
+        let error = if peek == 0 { unsafe { GetLastError() } } else { 0 };
+        if peek != 0 || !matches!(error, ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE) {
+            #[cfg(test)]
+            eprintln!("INTERACTION_PIPE_DISCONNECTED_PEEK={peek} ERROR={error}");
             return Err(IdentityDenied);
         }
         Ok(())
