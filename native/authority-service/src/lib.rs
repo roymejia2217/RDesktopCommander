@@ -80,6 +80,8 @@ mod windows_ordinary_job;
 #[cfg(windows)]
 pub mod windows_ordinary_wts;
 #[cfg(windows)]
+mod windows_ordinary_acl;
+#[cfg(windows)]
 mod windows_sdk_job;
 
 #[cfg(windows)]
