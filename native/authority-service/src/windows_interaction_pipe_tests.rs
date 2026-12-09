@@ -343,4 +343,53 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
         }
     }
     println!("T011_WINDOWS_ISSUED_ORDINARY_PIPE_PASS_NONRELEASE");
+}\
+\
+#[test]
+fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instance() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    for (connected, retain_client) in [(false, false), (true, false), (true, true)] {
+        let name = format!(
+            r"\\.\pipe\RDC-410-retire-{}-{stamp}-{connected}-{retain_client}",
+            std::process::id()
+        );
+        let revocation = SessionRevocation::new(1).unwrap();
+        let mut pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
+        pipe.bind_revocation(revocation.clone());
+        let copies = if connected {
+            let client = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+                .open(&name)
+                .unwrap();
+            bounded_io::connect(
+                pipe.handle(),
+                bounded_io::deadline(Duration::from_secs(3)).unwrap(),
+            )
+            .unwrap();
+            if retain_client {
+                Some((client.try_clone().unwrap(), client))
+            } else {
+                drop(client);
+                None
+            }
+        } else {
+            None
+        };
+        pipe.retire_connected_instance().unwrap();
+        assert!(revocation.is_revoked());
+        if let Some((mut first, mut second)) = copies {
+            assert!(first.write_all(b"no reuse").is_err());
+            assert!(second.write_all(b"no reuse").is_err());
+        }
+        assert!(OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .is_err());
+    }
 }

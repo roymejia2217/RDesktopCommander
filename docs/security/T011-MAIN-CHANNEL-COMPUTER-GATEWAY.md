@@ -113,6 +113,99 @@ not an OS identity, real window effect, independent human consent, signed
 installer, or live ChatGPT acceptance. The default stdio entrypoint remains
 fail closed; the new endpoint is not installed or activated by these tests.
 
+## Inherited Windows main-channel custody (nonrelease)
+
+The protected main ingress now has a concrete two-channel launch contract.
+A Windows creation-time handle list can supply a preconnected native duplex
+channel on fd 0, a distinct ordinary MCP duplex channel on fd 1, and
+diagnostics on fd 2. The native owner must create and authenticate the two
+separate endpoints, pin the child and its job before resume, and close its
+copies. Reject duplicate handle aliases, non-pipe data handles, and missing
+job custody. Handle inequality alone does not prove principal or endpoint
+provenance.
+
+On a freshly issued native channel, R announces that the main ingress is
+ready. Only the independent native owner's G release, after operator
+authorization, can admit the lease; A is the exact admission receipt before
+the relay reads semantic frames. Each attachment is one-shot. A later
+attachment requires a fresh independently issued channel and verified
+retirement of the prior lease. The single-session inherited entrypoint remains a compatibility proof.
+The separate persistent inherited entrypoint accepts fresh channels from
+its independently authenticated owner without restarting ordinary MCP. No public
+RPC, caller metadata, path, credential or environment variable creates
+or installs a lease.
+
+Windows libuv duplicates standard descriptors for stream ownership and
+intentionally retains the original CRT descriptors (including on
+filesystem close). Consequently JavaScript socket destruction is not
+kernel pipe retirement. The native server-side owner consumes its instance,
+signals revocation, invokes DisconnectNamedPipe, verifies the actual
+disconnected kernel state and destroys the server handle. The existing
+interaction host relay uses the same verified retirement before its service
+and child-job cleanup verdict. A call racing EOF may report unknown;
+an action must never be retried on that channel.
+
+The real Windows same-token proof creates both pipe instances, launches
+the ordinary runtime separately, creates the protected child suspended
+with job and explicit handle-list custody, uses actual mTLS MCP SDK calls,
+checks pre-release denial and native semantic framing, verifies owner-side
+kernel disconnect, confirms ordinary process continuity and checks job
+retirement. A separate native test holds duplicate client handles through
+retirement and confirms neither can write again. This is not a distinct
+SCM principal, legitimate limited WTS token, real consent, desktop effect,
+installer or live ChatGPT authorization proof. The existing installed
+computer-only host retains its fixed entrypoint until the persistent main
+owner, isolated ordinary process and official tunnel credential custody
+are implemented and accepted.
+
+## Persistent native control and reissue (nonrelease)
+
+The persistent variant of the inherited startup accepts a private control
+stream instead of treating fd 0 as the semantic session itself. The
+ordinary process still occupies a distinct preconnected duplex channel.
+The controller uses bounded fixed-length fields and the existing semantic
+R/G/A handshake, not a new public MCP method.
+
+- R on the control stream means the main listener and ordinary SDK are ready.
+- I consists of the tag, 16 random bytes identifying a fresh local lease
+  pipe, and 32 random bytes for a one-use server proof. The issuer creates
+  the first-instance server before sending the offer. The protected
+  child connects only in the fixed MainLease.v1 namespace.
+- The child sends H; the native owner must independently attest the actual
+  connecting process through a retained process handle, verify the expected
+  protected token and live custody, and only then disclose the server proof.
+  The child compares it in constant time with the private inherited offer.
+  Knowing a pipe name or writing a marker is not authority.
+- The existing R/G/A semantic admission follows; G may be sent only after
+  the actual independent operator authorization and liveness checks.
+- Native retirement consumes and disconnects the owned kernel pipe. T plus
+  the exact 16-byte ID acknowledges JS session teardown and gateway fence
+  completion, not kernel retirement. The owner must verify both before
+  issuing a new offer. Never reuse an ID, secret, instance or lease.
+- Overlapping offers, replay, malformed or incorrect proof, control EOF and
+  ambiguous actions retire the appropriate owner or session. Losing the
+  persistent control retires the ingress; retiring an individual session
+  preserves ordinary MCP. The control is bounded to 1024 unique offers
+  per owner lifetime; a supervised clean restart is required at exhaustion.
+
+Windows libuv opens named pipe clients with generic read/write access.
+The installed native issuer must explicitly provision the fresh server's
+exact access policy for the independently protected service identity;
+do not broaden the worker's existing pipe DACL or grant ordinary users
+those rights. The same-token fixture uses a default DACL strictly for
+disposable kernel/SDK proof, not as an installed service policy.
+
+The required native proof creates two distinct kernel pipe instances with
+Windows CNG randomness, checks the actual fresh connector against the
+creation-time protected child and its job, completes two real SDK call
+round-trips with a synthetic semantic result, disconnects each owned
+instance, waits for matching T, verifies the same ordinary process
+identity and observes protected child/job retirement. The JavaScript
+regression suite additionally tests counterfeit proof, overlapping
+offers, replay and control loss during an active lease. The actual
+persistent SCM owner, protected endpoint ACL and independent worker
+consent integration are still mandatory production gates.
+
 ## Release proof
 
 The exact installed, signed Windows candidate must pass clean install,

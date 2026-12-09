@@ -386,11 +386,11 @@ fn with_owned_host(
         serve(&pipe, &peer)
     })();
     revocation.revoke();
-    drop(pipe);
+    let pipe_cleanup = pipe.retire_connected_instance();
     // Only the service this session actually started is eligible for stop.
     // The host owns the child job and must close it when the relay disappears.
     let cleanup = stop_owned_host(&service, pinned_host.as_ref());
-    result.and(cleanup)
+    result.and(pipe_cleanup).and(cleanup)
 }
 
 fn await_startup_ready(

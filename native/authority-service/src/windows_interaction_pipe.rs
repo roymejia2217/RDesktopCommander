@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{LocalFree, INVALID_HANDLE_VALUE},
+    Foundation::{
+        GetLastError, LocalFree, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED,
+        INVALID_HANDLE_VALUE,
+    },
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
@@ -19,7 +22,8 @@ use windows_sys::Win32::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
     },
     System::Pipes::{
-        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     },
 };
 
@@ -171,6 +175,55 @@ impl InteractionPipe {
     pub(super) fn bind_revocation(&mut self, revocation: SessionRevocation) {
         debug_assert!(!self.started.get() && self.revocation.is_none());
         self.revocation = Some(revocation);
+    }
+
+    /// Retire this owned server instance, not merely its Rust handle.
+    /// An inherited Windows stdio endpoint may have an additional CRT
+    /// reference even after libuv closes its duplicate. DisconnectNamedPipe
+    /// invalidates the entire connected instance regardless of those copies.
+    /// Consume the owner so it cannot reconnect or authorize a new exchange.
+    pub(super) fn retire_connected_instance(self) -> Result<(), IdentityDenied> {
+        if let Some(revocation) = &self.revocation {
+            revocation.revoke();
+        }
+        let handle = self.handle.as_raw_handle();
+        if unsafe { DisconnectNamedPipe(handle) } == 0 {
+            let error = unsafe { GetLastError() };
+            if !matches!(error, ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE) {
+                #[cfg(test)]
+                eprintln!("INTERACTION_PIPE_DISCONNECT_ERROR={error}");
+                return Err(IdentityDenied);
+            }
+        }
+        // Require an actual kernel observation, not a timeout or JS receipt.
+        let peek = unsafe {
+            PeekNamedPipe(
+                handle,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        let error = if peek == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        // A successfully disconnected server instance reports ERROR_BAD_PIPE
+        // on real Windows, even when client copies have not been closed.
+        if peek != 0
+            || !matches!(
+                error,
+                ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE | ERROR_BAD_PIPE
+            )
+        {
+            #[cfg(test)]
+            eprintln!("INTERACTION_PIPE_DISCONNECTED_PEEK={peek} ERROR={error}");
+            return Err(IdentityDenied);
+        }
+        Ok(())
     }
 
     fn cancel(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {

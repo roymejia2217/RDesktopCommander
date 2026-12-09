@@ -6,7 +6,7 @@ import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/s
 const maxFrame = 10 * 1024 * 1024;
 const closeDeadlineMs = 5_000;
 
-function closeOwnedStream(stream: Readable | Writable): Promise<void> {
+export function closeOwnedStream(stream: Readable | Writable): Promise<void> {
     if (stream.closed) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
         const finish = () => {
