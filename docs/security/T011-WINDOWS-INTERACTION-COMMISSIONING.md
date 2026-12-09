@@ -117,8 +117,11 @@ requires these independent results as build gates.
 ### Installer ownership: native opt-in provisioning and automatic retirement
 
 The protected Inno Setup candidate now offers one **unchecked** Computer Use
-wizard task. A user selecting it in a non-silent local installer authorizes a
-single elevated `--installer-provision` call to the installed native registrar.
+wizard task. Provisioning requires a task-check interaction on the visible
+Additional Tasks page and the task still selected at postinstall. Scripted
+preselection via `/TASKS`, `/MERGETASKS`, or `/LOADINF` and silent installation
+are not authorization. An explicit selection in a non-silent local installer
+authorizes a single elevated `--installer-provision` call to the installed native registrar.
 The registrar verifies its actual administrator token and its own interactive
 session matches the Windows console; it identifies the desktop worker from
 Windows WTS and SAM, not the elevated installer's username, environment or a

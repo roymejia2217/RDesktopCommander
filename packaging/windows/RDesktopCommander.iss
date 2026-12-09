@@ -103,6 +103,21 @@ Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc
 [Code]
 var
   ComputerUsePostInstallFailed: Boolean;
+  ComputerUseExplicitlySelected: Boolean;
+
+{ A scripted /TASKS, /MERGETASKS or /LOADINF choice is not a human
+  checkbox interaction. Observe explicit changes only on the visible tasks
+  page; the native OS consent is separately required for every session. }
+procedure ComputerUseTaskChanged(Sender: TObject);
+begin
+  if not WizardSilent and (WizardForm.CurPageID = wpSelectTasks) then
+    ComputerUseExplicitlySelected := WizardIsTaskSelected('computeruse');
+end;
+
+procedure InitializeWizard;
+begin
+  WizardForm.TasksList.OnClickCheck := @ComputerUseTaskChanged;
+end;
 
 { Inno cannot abort an already running ssPostInstall transition. Report any
   failed opt-in enrollment as a nonzero installer process exit instead of a
@@ -345,7 +360,7 @@ begin
   if CurStep <> ssPostInstall then exit;
   { Computer Use is strictly opt-in. Never interpret a silent setup,
     CLI-supplied /TASKS, or an automated build as interactive user consent. }
-  if WizardSilent or not WizardIsTaskSelected('computeruse') then exit;
+  if WizardSilent or not ComputerUseExplicitlySelected or not WizardIsTaskSelected('computeruse') then exit;
   if not IsAdminInstallMode then begin
     Log('E_PROTECTED_INTERACTION_ADMIN_REQUIRED');
     ComputerUsePostInstallFailed := True;
