@@ -236,7 +236,7 @@ test('persistent owner retires on overlapping offer or control loss during activ
             const control=startIssuedMainLeaseControl(ingress,nativeIn,nativeOut,owner.signal);
             try{
                 await ready;
-                nativeIn.write(offer);
+                nativeIn.write(Buffer.from(offer));
                 [peer]=await accepted;
                 assert.deepEqual((await once(peer,'data'))[0],Buffer.from('H'));
                 const r=once(peer,'data');peer.write(proof);assert.deepEqual((await r)[0],Buffer.from('R'));
@@ -248,7 +248,7 @@ test('persistent owner retires on overlapping offer or control loss during activ
                 }else{
                     const retired=once(nativeOut,'data');peer.destroy();
                     assert.deepEqual((await retired)[0],Buffer.concat([Buffer.from('T'),id]));
-                    nativeIn.write(offer);
+                    nativeIn.write(Buffer.from(offer));
                 }
                 await assert.rejects(control.closed,/E_MAIN_NATIVE_CONTROL/);
                 assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
