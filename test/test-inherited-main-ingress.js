@@ -184,3 +184,79 @@ test('persistent native owner control requires fresh authenticated channels and 
         }finally{await control.close();}
     });
 });
+
+
+test('persistent owner rejects a false server proof and retires the control without granting', {timeout:10000,skip:process.platform!=='win32'}, async()=>{
+    const {createServer}=await import('node:net');
+    const {randomBytes}=await import('node:crypto');
+    const {startIssuedMainLeaseControl}=await import('../dist/security/inherited-main-ingress.js');
+    await withIngress(async({ingress,client,owner,nativeIn,nativeOut})=>{
+        const id=randomBytes(16), proof=randomBytes(32);
+        const name='\\\\.\\pipe\\RDesktopCommander.MainLease.v1.'+id.toString('hex');
+        const listener=createServer();
+        const accepted=once(listener,'connection');
+        listener.listen(name);
+        await once(listener,'listening');
+        let peer;
+        const ready=once(nativeOut,'data');
+        const control=startIssuedMainLeaseControl(ingress,nativeIn,nativeOut,owner.signal);
+        try{
+            await ready;
+            nativeIn.write(Buffer.concat([Buffer.from('I'),id,proof]));
+            [peer]=await accepted;
+            assert.deepEqual((await once(peer,'data'))[0],Buffer.from('H'));
+            const counterfeit=Buffer.from(proof);counterfeit[0]^=1;
+            peer.write(counterfeit);
+            await assert.rejects(control.closed,/E_MAIN_NATIVE_CONTROL/);
+            assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+            assert.equal(nativeIn.destroyed,true);
+            assert.equal(nativeOut.destroyed,true);
+        }finally{
+            await control.close();
+            peer?.destroy();
+            await new Promise(resolve=>listener.close(resolve));
+        }
+    });
+});
+
+test('persistent owner retires on overlapping offer or control loss during active lease', {timeout:15000,skip:process.platform!=='win32'}, async()=>{
+    const {createServer}=await import('node:net');
+    const {randomBytes}=await import('node:crypto');
+    const {startIssuedMainLeaseControl}=await import('../dist/security/inherited-main-ingress.js');
+    for(const mode of ['overlap','loss','replay']){
+        await withIngress(async({ingress,client,owner,nativeIn,nativeOut})=>{
+            const id=randomBytes(16),proof=randomBytes(32);
+            const offer=Buffer.concat([Buffer.from('I'),id,proof]);
+            const listener=createServer();
+            const accepted=once(listener,'connection');
+            listener.listen('\\\\.\\pipe\\RDesktopCommander.MainLease.v1.'+id.toString('hex'));
+            await once(listener,'listening');
+            let peer;
+            const ready=once(nativeOut,'data');
+            const control=startIssuedMainLeaseControl(ingress,nativeIn,nativeOut,owner.signal);
+            try{
+                await ready;
+                nativeIn.write(offer);
+                [peer]=await accepted;
+                assert.deepEqual((await once(peer,'data'))[0],Buffer.from('H'));
+                const r=once(peer,'data');peer.write(proof);assert.deepEqual((await r)[0],Buffer.from('R'));
+                const a=once(peer,'data');peer.write('G');assert.deepEqual((await a)[0],Buffer.from('A'));
+                if(mode==='overlap'){
+                    nativeIn.write(Buffer.concat([Buffer.from('I'),randomBytes(16),randomBytes(32)]));
+                }else if(mode==='loss'){
+                    nativeIn.end();
+                }else{
+                    const retired=once(nativeOut,'data');peer.destroy();
+                    assert.deepEqual((await retired)[0],Buffer.concat([Buffer.from('T'),id]));
+                    nativeIn.write(offer);
+                }
+                await assert.rejects(control.closed,/E_MAIN_NATIVE_CONTROL/);
+                assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+            }finally{
+                await control.close();
+                peer?.destroy();
+                await new Promise(resolve=>listener.close(resolve));
+            }
+        });
+    }
+});
