@@ -22,6 +22,7 @@ const scoped = (name: string): name is 'computer_inspect_scoped' | 'computer_int
 const startupTimeout = 15_000;
 const legacyTimeout = 30 * 60_000;
 const maxLegacyInFlight = 64;
+const maxFrontends = 64;
 
 function scopedTools() {
     return [
@@ -125,6 +126,7 @@ export async function createProtectedMainIngress(legacyTransport: Transport, own
 
         const createServer = () => {
             assertOpen();
+            if (servers.size >= maxFrontends) throw new Error('E_MAIN_INGRESS_BUSY');
             const server = new Server({ name: 'desktop-commander', version: VERSION }, {
                 capabilities: { tools: {}, ...(resources ? { resources: {} } : {}),
                     ...(prompts ? { prompts: {} } : {}) },
@@ -142,7 +144,7 @@ export async function createProtectedMainIngress(legacyTransport: Transport, own
                 if (scoped(name)) {
                     // Neither caller metadata nor ordinary upstream results
                     // participate in the native authority decision.
-                    return gateway.dispatch(name, args, extra.signal);
+                    return gateway.dispatch(name, args, AbortSignal.any([extra.signal, signal]));
                 }
                 if (!ordinaryNames.has(name)) return denied('E_MAIN_LEGACY_TOOL_UNAVAILABLE');
                 if (extra.signal.aborted) return denied('E_MAIN_LEGACY_CANCELLED');
