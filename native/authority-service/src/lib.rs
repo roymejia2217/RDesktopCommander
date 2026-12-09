@@ -78,6 +78,8 @@ mod windows_mutation_pipe;
 #[cfg(windows)]
 mod windows_ordinary_acl;
 #[cfg(windows)]
+mod windows_ordinary_handoff;
+#[cfg(windows)]
 mod windows_ordinary_job;
 #[cfg(windows)]
 pub mod windows_ordinary_wts;
