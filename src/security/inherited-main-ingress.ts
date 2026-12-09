@@ -1,5 +1,7 @@
 import { addAbortListener } from 'node:events';
 import { Socket } from 'node:net';
+import { timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
 import type { Readable, Writable } from 'node:stream';
 import { createIssuedScopedComputerSession } from '../handlers/scoped-computer.js';
 import type { MainChannelComputerLease } from './main-channel-computer-gateway.js';
@@ -113,6 +115,184 @@ export function attachIssuedNativeLease(
     return Object.freeze({ admission, closed, close });
 }
 
+
+type PersistentAdmissionOwner = AdmissionOwner & Readonly<{ revoke: () => Promise<void> }>;
+const leasePipePrefix = '\\\\.\\pipe\\RDesktopCommander.MainLease.v1.';
+const maxOffers = 1024;
+const startupBudget = 15_000;
+
+/** Read a bounded exact field without prefetching from the next protocol
+ * stage. The stream must be owned, paused, binary and have no other reader. */
+function readField(input: Readable, size: number, signal: AbortSignal): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+        let subscription: ReturnType<typeof addAbortListener> | undefined;
+        let done = false;
+        const finish = (value?: Buffer) => {
+            if (done) return;
+            done = true;
+            subscription?.[Symbol.dispose]();
+            input.off('readable', receive);
+            input.off('error', fail);
+            input.off('end', fail);
+            input.off('close', fail);
+            if (value) resolve(value); else reject(Error('E_MAIN_CONTROL_FIELD'));
+        };
+        const fail = () => finish();
+        const receive = () => {
+            if (signal.aborted) return fail();
+            try {
+                const bytes: unknown = input.read(size);
+                if (bytes !== null) {
+                    if (!Buffer.isBuffer(bytes) || bytes.length !== size) return fail();
+                    finish(bytes);
+                } else if (input.destroyed || input.readableEnded) fail();
+            } catch { fail(); }
+        };
+        input.on('readable', receive);
+        input.on('error', fail);
+        input.on('end', fail);
+        input.on('close', fail);
+        subscription = addAbortListener(signal, fail);
+        receive();
+    });
+}
+
+function writeField(output: Writable, bytes: Buffer, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        let subscription: ReturnType<typeof addAbortListener> | undefined;
+        let done = false;
+        const finish = (ok: boolean) => {
+            if (done) return;
+            done = true;
+            subscription?.[Symbol.dispose]();
+            output.off('error', fail);
+            output.off('close', fail);
+            output.off('finish', fail);
+            if (ok && !signal.aborted) resolve(); else reject(Error('E_MAIN_CONTROL_FIELD'));
+        };
+        const fail = () => finish(false);
+        output.on('error', fail);
+        output.on('close', fail);
+        output.on('finish', fail);
+        subscription = addAbortListener(signal, fail);
+        try {
+            if (signal.aborted || output.destroyed || output.writableEnded) fail();
+            else output.write(bytes, error => finish(!error));
+        } catch { fail(); }
+    });
+}
+
+/**
+ * Persistent inherited control: R announces the already bound main ingress.
+ * I + 16-byte fresh pipe ID + 32-byte random server proof is an offer from
+ * the independently authenticated native owner, never from MCP. The fresh
+ * server must attest the exact protected child before disclosing that proof.
+ * The pipe is local, one-shot, first-instance, and must be owned by the
+ * native issuer. A name is NOT authority: H requests the proof, which is
+ * compared against the inherited offer before the existing R/G/A handshake.
+ * T + ID acknowledges JS retirement only; the native issuer must separately
+ * verify kernel retirement before issuing the next I.
+ *
+ * A malformed, overlapping or replayed offer, bad proof, or control loss
+ * retires the controller. Ordinary MCP survives individual lease retirement.
+ * The caller must tie controller death to the persistent owner lifetime.
+ */
+export function startIssuedMainLeaseControl(
+    owner: PersistentAdmissionOwner, input: Readable, output: Writable, ownerSignal: AbortSignal,
+) {
+    if (process.platform !== 'win32' || ownerSignal.aborted ||
+        consumed.has(input) || consumed.has(output) || input.destroyed || input.readableEnded ||
+        output.destroyed || output.writableEnded) throw Error('E_MAIN_NATIVE_CHANNEL');
+    consumed.add(input);
+    consumed.add(output);
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([ownerSignal, lifetime.signal]);
+    const ids = new Set<string>();
+    let socket: Socket | undefined;
+    let lease: ReturnType<typeof attachIssuedNativeLease> | undefined;
+    let busy = false;
+    let requestedClose = false;
+    let closing: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+        if (closing) return closing;
+        requestedClose = true;
+        closing = Promise.resolve().then(async () => {
+            const results = await Promise.allSettled([
+                lease?.close(), owner.revoke(),
+                ...[...new Set<Readable | Writable>([input, output, ...(socket ? [socket] : [])])].map(closeOwnedStream),
+            ]);
+            if (results.some(result => result.status === 'rejected')) throw Error('E_MAIN_NATIVE_SHUTDOWN');
+        });
+        lifetime.abort();
+        return closing;
+    };
+    // Control loss is terminal even while waiting for a native reply or
+    // retirement. Do not turn a failed control channel into a fresh grant.
+    const lost = () => { lifetime.abort(); };
+    const unexpected = () => { if (busy && input.readableLength !== 0) lost(); };
+    input.on('error', lost);
+    input.on('end', lost);
+    input.on('close', lost);
+    output.on('error', lost);
+    output.on('finish', lost);
+    output.on('close', lost);
+    input.on('readable', unexpected);
+    const subscription = addAbortListener(ownerSignal, lost);
+    const loop = async () => {
+        await writeField(output, Buffer.from('R'), signal);
+        for (;;) {
+            const offer = await readField(input, 49, signal);
+            busy = true;
+            try {
+                const id = offer.subarray(1,17).toString('hex');
+                const proof = offer.subarray(17);
+                if (offer[0] !== 0x49 || id === '0'.repeat(32) || proof.every(byte => byte === 0) ||
+                    ids.has(id) || ids.size >= maxOffers || input.readableLength !== 0) throw Error();
+                ids.add(id);
+                const startup = AbortSignal.any([signal, AbortSignal.timeout(startupBudget)]);
+                // Use only the fixed local pipe namespace, never a caller
+                // pathname, server address, environment or reconnect loop.
+                const next = new Socket();
+                socket = next;
+                next.on('error', () => {}); // handled by awaited events/lease
+                const stopStartup = addAbortListener(startup, () => next.destroy());
+                try {
+                    next.connect(leasePipePrefix + id);
+                    await once(next, 'connect', { signal: startup });
+                    await writeField(next, Buffer.from('H'), startup);
+                    const witness = await readField(next, 32, startup);
+                    const authentic = timingSafeEqual(witness, proof);
+                    witness.fill(0);
+                    if (!authentic || next.readableLength !== 0) throw Error();
+                    startup.throwIfAborted();
+                    lease = attachIssuedNativeLease(owner, next, next, signal);
+                    // The startup deadline only governs admission; the live
+                    // worker's own independent native lease governs actions.
+                    await lease.admission;
+                    startup.throwIfAborted();
+                } finally { stopStartup[Symbol.dispose](); }
+                await lease.closed;
+                await owner.revoke();
+                signal.throwIfAborted();
+                lease = undefined;
+                socket = undefined;
+                busy = false;
+                await writeField(output, Buffer.concat([Buffer.from('T'), offer.subarray(1,17)]), signal);
+            } finally { offer.fill(0); }
+        }
+    };
+    const closed = loop().then(close, async () => {
+        const intentional = requestedClose || ownerSignal.aborted;
+        await close();
+        if (!intentional) throw Error('E_MAIN_NATIVE_CONTROL');
+    }).finally(() => {
+        subscription[Symbol.dispose]();
+        input.off('readable', unexpected);
+    });
+    void closed.catch(() => {});
+    return Object.freeze({ close, closed });
+}
+
 /** Windows libuv duplicates inherited fd 0–2 for its stream, and its
  * filesystem close intentionally does not close those original CRT fds.
  * The native server-side owner MUST disconnect and destroy the pipe at
@@ -126,7 +306,15 @@ export function attachIssuedNativeLease(
  * diagnostics. The OS issuer owns both channels and the child job.
  * This entry is not an ordinary command or a production service registration.
  */
-export async function startInheritedMainIngress(pki: ManagedMcpTls, port: number, ownerSignal: AbortSignal) {
+export function startInheritedMainIngress(pki: ManagedMcpTls, port: number, ownerSignal: AbortSignal) {
+    return startOwnedInheritedIngress(pki, port, ownerSignal, false);
+}
+
+export function startPersistentInheritedMainIngress(pki: ManagedMcpTls, port: number, ownerSignal: AbortSignal) {
+    return startOwnedInheritedIngress(pki, port, ownerSignal, true);
+}
+
+async function startOwnedInheritedIngress(pki: ManagedMcpTls, port: number, ownerSignal: AbortSignal, persistent: boolean) {
     ownerSignal.throwIfAborted();
     if (process.platform !== 'win32') throw Error('E_MAIN_INGRESS_PLATFORM');
     const native = new Socket({ fd: 0, readable: true, writable: true });
@@ -138,7 +326,7 @@ export async function startInheritedMainIngress(pki: ManagedMcpTls, port: number
     native.on('close', earlyNativeFailure);
     let legacy: Socket | undefined;
     let endpoint: Awaited<ReturnType<typeof startProtectedMainIngressEndpoint>> | undefined;
-    let lease: ReturnType<typeof attachIssuedNativeLease> | undefined;
+    let lease: ReturnType<typeof attachIssuedNativeLease> | ReturnType<typeof startIssuedMainLeaseControl> | undefined;
     try {
         legacy = new Socket({ fd: 1, readable: true, writable: true });
         endpoint = await startProtectedMainIngressEndpoint(pki, createIssuedLegacyMcpTransport(legacy, legacy), port, signal);
@@ -146,7 +334,12 @@ export async function startInheritedMainIngress(pki: ManagedMcpTls, port: number
         // The native channel has an independent lifetime from here onward.
         native.off('error', earlyNativeFailure);
         native.off('close', earlyNativeFailure);
-        lease = attachIssuedNativeLease(endpoint, native, native, signal);
+        lease = persistent
+            ? startIssuedMainLeaseControl(endpoint, native, native, signal)
+            : attachIssuedNativeLease(endpoint, native, native, signal);
+        // The inherited control owner is persistent, unlike each lease.
+        // Its loss closes the whole ingress instead of leaving it orphaned.
+        if (persistent) void lease.closed.then(() => lifetime.abort(), () => lifetime.abort());
         const nativeLease = lease;
         const ingress = endpoint;
         const close = async () => {
