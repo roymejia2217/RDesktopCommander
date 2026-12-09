@@ -113,6 +113,21 @@ test('protected installer offers explicit local Computer Use provisioning with n
   assert.match(selector, /require_installer_console_session\(\)/);
 });
 
+test('protected GUI Computer Use requires a real task interaction rather than preselected CLI or saved task state', () => {
+  assert.match(installer, /ComputerUseExplicitlySelected:\s*Boolean;/);
+  assert.match(installer, /procedure ComputerUseTaskChanged\(Sender: TObject\);/);
+  assert.match(installer, /WizardForm\.TasksList\.OnClickCheck\s*:=\s*@ComputerUseTaskChanged;/);
+  assert.match(installer, /if not WizardSilent and \(WizardForm\.CurPageID = wpSelectTasks\) then[\s\S]*?ComputerUseExplicitlySelected := WizardIsTaskSelected\('computeruse'\);/);
+  const postinstall = installer.slice(installer.indexOf('procedure CurStepChanged('));
+  assert.match(postinstall, /if WizardSilent or not ComputerUseExplicitlySelected or not WizardIsTaskSelected\('computeruse'\) then exit;/);
+});
+
+test('hosted protected install verifies that scripted Computer Use task selection cannot create OS authority', () => {
+  assert.match(runner, /Invoke-ProtectedInstaller \$protectedSetup \(\$installArgs \+ @\('\/TASKS=computeruse'\)\)/);
+  assert.match(runner, /Assert-ProtectedLifecycleUnchanged \$protectedLifecycleBefore SCRIPTED_OPTIN_DENIED/);
+  assert.match(runner, /WINDOWS_PROTECTED_SCRIPTED_COMPUTER_USE_OPTIN_DENIED=PASS/);
+});
+
 test('protected GUI provisioning rejects a partial SCM pair and retires incomplete owned state', () => {
   assert.match(installer, /function InteractionServicesPresent: Boolean;/);
   assert.match(installer, /ServicePresent\(Manager, 'RDesktopCommanderInteractionLauncher'\) and/);

@@ -105,16 +105,24 @@ fn admitted_pipe_roundtrip_is_bounded_and_terminal_after_unattested_reply() {
         client.read_exact(&mut received).unwrap();
         assert_eq!(received, grant);
         client.write_all(b"A").unwrap();
-        for _ in 0..2 {
+        for reply_index in 0..2 {
             let mut header = [0; 4];
             client.read_exact(&mut header).unwrap();
             let mut input = vec![0; u32::from_be_bytes(header) as usize];
             client.read_exact(&mut input).unwrap();
             assert_eq!(input, request);
-            client
-                .write_all(&(response.len() as u32).to_be_bytes())
-                .unwrap();
-            client.write_all(response).unwrap();
+            let reply = (|| -> std::io::Result<()> {
+                client.write_all(&(response.len() as u32).to_be_bytes())?;
+                client.write_all(response)
+            })();
+            if reply_index == 0 {
+                reply.unwrap(); // The authenticated roundtrip must complete.
+            } else if let Err(error) = reply {
+                // Once the second response reaches a denied after-read
+                // attestation, the service may close before its body is sent.
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+                return;
+            }
         }
         assert!(matches!(client.read(&mut [0; 1]), Ok(0) | Err(_)));
     });
@@ -123,9 +131,21 @@ fn admitted_pipe_roundtrip_is_bounded_and_terminal_after_unattested_reply() {
         pipe.roundtrip(request, || Ok(()), || Ok(())).unwrap(),
         response
     );
+    let mut checked_after_read = false;
     assert!(pipe
-        .roundtrip(request, || Err(IdentityDenied), || Ok(()))
+        .roundtrip(
+            request,
+            || {
+                checked_after_read = true;
+                Err(IdentityDenied)
+            },
+            || Ok(())
+        )
         .is_err());
+    assert!(
+        checked_after_read,
+        "unattested reply must fail after an actual kernel read"
+    );
     assert!(pipe.roundtrip(request, || Ok(()), || Ok(())).is_err());
     drop(pipe);
     child.join().unwrap();

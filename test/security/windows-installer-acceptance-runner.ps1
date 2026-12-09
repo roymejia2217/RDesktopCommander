@@ -305,9 +305,13 @@ try {
       throw 'E_PROTECTED_INSTALL_REDIRECT_ACCEPTED'
     }
     Assert-ProtectedLifecycleUnchanged $protectedLifecycleBefore REDIRECT_REFUSED
-    if ((Invoke-ProtectedInstaller $protectedSetup $installArgs) -ne 0) {
+    # Verify the actual packaged installer rejects a noninteractive CLI task
+    # preselection as authority, even when /TASKS selects Computer Use.
+    if ((Invoke-ProtectedInstaller $protectedSetup ($installArgs + @('/TASKS=computeruse'))) -ne 0) {
       throw 'E_PROTECTED_INSTALL_FAILED'
     }
+    Assert-ProtectedLifecycleUnchanged $protectedLifecycleBefore SCRIPTED_OPTIN_DENIED
+    Write-Output 'WINDOWS_PROTECTED_SCRIPTED_COMPUTER_USE_OPTIN_DENIED=PASS'
     if (!(Test-Path -LiteralPath $protectedKey) -or !(Test-Path -LiteralPath $protectedShortcut) -or
         !(Test-Path -LiteralPath $protectedUninstaller -PathType Leaf) -or
         !(Test-Path -LiteralPath $protectedUninstallData -PathType Leaf)) {
