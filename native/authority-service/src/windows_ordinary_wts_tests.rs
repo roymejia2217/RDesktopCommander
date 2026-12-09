@@ -65,3 +65,24 @@ fn last_writer_must_match_exact_target_logon_not_only_sid() {
     peer.user[16]+=1;
     assert!(!OrdinaryWtsIssuer::matches_issued_logon(&expected,&peer));
 }
+
+
+#[test]
+fn authenticated_userenv_parser_preserves_user_path_without_node_injection() {
+    let source = "SystemRoot=C:\\Windows\0NODE_OPTIONS=--require attacker.js\0Path=C:\\Tools;C:\\Windows\\System32\0APPDATA=C:\\Users\\user\\AppData\0\0";
+    let units:Vec<u16> = source.encode_utf16().collect();
+    assert_eq!(
+        OrdinaryWtsIssuer::extract_user_path(&units).unwrap(),
+        Some("C:\\Tools;C:\\Windows\\System32".to_string()),
+    );
+    for malformed in [
+        "Path=C:\\Tools\0PATH=C:\\Else\0\0",
+        "Path\0\0",
+        "=C:=C:\\Users\0\0",
+        "Path=C:\\Tools\0",
+        "Path=C:\\Tools\0PATH=C:\\Windows\0\0",
+    ] {
+        let units:Vec<u16>=malformed.encode_utf16().collect();
+        assert!(OrdinaryWtsIssuer::extract_user_path(&units).is_err());
+    }
+}
