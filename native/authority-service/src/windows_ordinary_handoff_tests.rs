@@ -1,0 +1,83 @@
+use crate::{
+    windows_ordinary_handoff::RemoteOrdinaryEndpoint,
+    windows_interaction_pipe::InteractionPipe,
+};
+use std::{
+    fs::OpenOptions,
+    os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    ptr,
+};
+use windows_sys::Win32::{
+    Foundation::{CompareObjectHandles, DuplicateHandle, DUPLICATE_SAME_ACCESS},
+    System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    },
+};
+struct OwnedChild(Child);
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _=self.0.kill();
+        let _=self.0.wait();
+    }
+}
+#[test]
+fn native_server_pipe_is_transferred_to_a_live_process_without_exporting_the_original() {
+    // Nonrelease same-token kernel acceptance. The installed service also
+    // requires SCM-pinned distinct host identity before calling this.
+    let node = std::env::var_os("JDC_T011_NODE")
+        .map(PathBuf::from)
+        .unwrap_or_else(||PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"));
+    let mut command=Command::new(&node);
+    if node.file_name().unwrap().to_string_lossy().eq_ignore_ascii_case("node.exe"){
+        command.args(["--input-type=module","--eval",
+            "await new Promise(resolve => setTimeout(resolve, 15000));"]);
+    }else{
+        command.args(["-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 15"]);
+    }
+    let child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("fixed temporary child required");
+    let mut child=OwnedChild(child);
+    let raw=unsafe {
+        OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0, child.0.id())
+    };
+    assert!(!raw.is_null());
+    let target=unsafe { OwnedHandle::from_raw_handle(raw) };
+    let name=format!(r"\\.\pipe\RDC-ordinary-transfer-{}-{}", std::process::id(),child.0.id());
+    let server=InteractionPipe::create_raw(&name,ptr::null())
+        .expect("kernel first-instance local server");
+    let mut ticket=RemoteOrdinaryEndpoint::transfer(server.handle(),target.as_handle())
+        .expect("real kernel cross-process duplication");
+    assert_ne!(ticket.remote_value(),0);
+    assert_ne!(ticket.remote_value(),server.handle().as_raw_handle() as usize,
+        "remote HANDLE table value must not be a purported authority");
+    let mut echoed=ptr::null_mut();
+    assert_ne!(unsafe {
+        DuplicateHandle(
+            target.as_raw_handle(),ticket.remote_value() as *mut _,
+            GetCurrentProcess(),&mut echoed,0,0,DUPLICATE_SAME_ACCESS)
+    },0);
+    let echoed=unsafe { OwnedHandle::from_raw_handle(echoed) };
+    assert_ne!(unsafe {
+        CompareObjectHandles(server.handle().as_raw_handle(),echoed.as_raw_handle())
+    },0,"both processes must refer to the *same* kernel pipe object");
+    ticket.retire().expect("remote service copy must be closed after owned handoff");
+    let mut stale=ptr::null_mut();
+    assert_eq!(unsafe {
+        DuplicateHandle(target.as_raw_handle(),ticket.remote_value() as *mut _,
+            GetCurrentProcess(),&mut stale,0,0,DUPLICATE_SAME_ACCESS)
+    },0,"retired host service cannot reuse transferred handle number");
+    drop(echoed);
+    let regular=OpenOptions::new().read(true).write(true).open("NUL").unwrap();
+    assert!(RemoteOrdinaryEndpoint::transfer(regular.as_handle(),target.as_handle()).is_err(),
+        "non-pipe data handles must never enter main ingress");
+    let stopped=unsafe {
+        windows_sys::Win32::System::Threading::OpenProcess(
+            PROCESS_DUP_HANDLE|PROCESS_QUERY_LIMITED_INFORMATION,0,u32::MAX)
+    };
+    assert!(stopped.is_null());
+    println!("T011_WINDOWS_REMOTE_ORDINARY_HANDLE_PASS_NONRELEASE");
+}
