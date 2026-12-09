@@ -70,6 +70,49 @@ but denied tool as working Computer Use. The current installed tunnel is
 not switched by this code change. No alternative channel may be called
 ChatGPT-web acceptance.
 
+## Protected ingress composition (nonrelease implementation)
+
+The ordinary process must not hold a protected host key or a native lease
+unless its independent OS custody has actually been established. To avoid
+placing the legacy server (including terminal and filesystem tools) in the
+protected process, the separated ingress implementation uses the SDK MCP
+client and server on opposite sides of an independently issued transport.
+
+- `createIssuedLegacyMcpTransport` accepts only already connected owned byte
+  streams. It uses bounded SDK JSON-RPC framing, observes EOF and closes the
+  streams on failure. It cannot launch a process, look up a pipe or reconnect.
+- `createProtectedMainIngress` pins the ordinary tool catalog at startup,
+  rejects duplicate names, replaces reserved scoped descriptors with local
+  definitions and never forwards scoped calls to the ordinary process.
+  Ordinary calls, UI resources and prompts are delegated using the SDK;
+  progress tokens are translated per request and cancellation is propagated.
+  A lost ordinary connection retires ingress and native lease. Native
+  revocation by itself leaves ordinary tools available.
+- `startProtectedMainIngressEndpoint` owns one loopback mTLS listener and
+  uses the existing pinned enrollment and listener custody. Shutdown retires
+  both ingress and listener. There is no public startup flag or automatic
+  activation. The separate upstream uses the full ordinary tool catalog;
+  client-specific legacy meta-tool filtering is not an authority mechanism.
+
+The Windows native issuer remains a distinct mandatory integration gate.
+A protected ingress owner must independently launch and retain the ordinary
+nonprivileged process and its channel, pin immutable payload/process identity
+and job lifetime, own the protected listener and official tunnel client
+credentials, and receive the actual native operator-admitted lease without
+exposing its channel to the ordinary process. The existing on-demand
+interaction host must not be repurposed to run the legacy server or leave
+ordinary tools disconnected when a grant is revoked. No same-user pipe,
+caller-provided PID, port, key or environment flag is authority.
+
+The SDK tests use a real ordinary stdio subprocess, paired byte streams,
+malformed-frame and catalog-spoofing cases. The existing official pinned
+tunnel transport suite also exercises a separately created ordinary process
+over the preconnected stream adapter, with disposable mTLS credentials and
+a synthetic scoped operation. This is an actual transport/composition proof,
+not an OS identity, real window effect, independent human consent, signed
+installer, or live ChatGPT acceptance. The default stdio entrypoint remains
+fail closed; the new endpoint is not installed or activated by these tests.
+
 ## Release proof
 
 The exact installed, signed Windows candidate must pass clean install,
