@@ -1,6 +1,6 @@
 //! Tests run against Win32-created ACL descriptors, not string mockups.
 use crate::windows_ordinary_acl::ReadonlyOrdinaryAcl;
-use std::{ffi::c_void,ptr};
+use std::{ffi::c_void, ptr};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -8,17 +8,26 @@ use windows_sys::Win32::{
 struct OwnedDescriptor(*mut c_void);
 impl Drop for OwnedDescriptor {
     fn drop(&mut self) {
-        if !self.0.is_null() { unsafe { LocalFree(self.0) }; }
+        if !self.0.is_null() {
+            unsafe { LocalFree(self.0) };
+        }
     }
 }
-fn descriptor(value: &str)->OwnedDescriptor {
-    let wide:Vec<u16>=value.encode_utf16().chain(Some(0)).collect();
-    let mut raw=ptr::null_mut();
-    assert_ne!(unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide.as_ptr(),1,&mut raw,ptr::null_mut()
-        )
-    },0,"Win32 SDDL parser must accept the fixture");
+fn descriptor(value: &str) -> OwnedDescriptor {
+    let wide: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    let mut raw = ptr::null_mut();
+    assert_ne!(
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                1,
+                &mut raw,
+                ptr::null_mut(),
+            )
+        },
+        0,
+        "Win32 SDDL parser must accept the fixture"
+    );
     assert!(!raw.is_null());
     OwnedDescriptor(raw)
 }
@@ -29,9 +38,11 @@ fn native_acl_accepts_readonly_inherited_users_without_forcing_program_files_to_
         "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;AU)(A;OICIIO;GA;;;CO)",
         "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;WD)(D;;GW;;;WD)",
     ] {
-        let owner=descriptor(sddl);
-        assert!(ReadonlyOrdinaryAcl::verify_descriptor(owner.0).is_ok(),
-            "ordinary users must be able to read an OS protected installed executable");
+        let owner = descriptor(sddl);
+        assert!(
+            ReadonlyOrdinaryAcl::verify_descriptor(owner.0).is_ok(),
+            "ordinary users must be able to read an OS protected installed executable"
+        );
     }
 }
 
@@ -50,24 +61,28 @@ fn native_acl_denies_world_writable_or_user_owned_or_unbounded_entry_types() {
         "O:SYD:NO_ACCESS_CONTROL",
         "O:BUD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;BU)",
     ] {
-        let owner=descriptor(sddl);
-        assert!(ReadonlyOrdinaryAcl::verify_descriptor(owner.0).is_err(),
-            "unsafe installed executable owner or writer must deny admission");
+        let owner = descriptor(sddl);
+        assert!(
+            ReadonlyOrdinaryAcl::verify_descriptor(owner.0).is_err(),
+            "unsafe installed executable owner or writer must deny admission"
+        );
     }
 }
 
 #[test]
 fn genuine_program_files_acl_is_observed_without_modifying_it() {
     use std::fs::OpenOptions;
-    use std::os::windows::{fs::OpenOptionsExt,io::AsHandle};
+    use std::os::windows::{fs::OpenOptionsExt, io::AsHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,FILE_SHARE_READ
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
-    let parent=crate::windows_ordinary_wts::OrdinaryWtsIssuer::system_program_files().unwrap();
-    let installed=OpenOptions::new().read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT)
+    let parent = crate::windows_ordinary_wts::OrdinaryWtsIssuer::system_program_files().unwrap();
+    let installed = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .share_mode(FILE_SHARE_READ)
-        .open(&parent).unwrap();
+        .open(&parent)
+        .unwrap();
     ReadonlyOrdinaryAcl::verify_handle(installed.as_handle()).unwrap();
     println!("T011_WINDOWS_PROGRAM_FILES_READONLY_DACL_PASS_NONRELEASE");
 }
