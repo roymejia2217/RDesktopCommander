@@ -211,6 +211,17 @@ jobs:
         id: portable_roundtrip
         run: node scripts/distribution-candidate.mjs roundtrip
 
+      - name: Verify Windows runtime rollback and native Scheduler policy
+        if: matrix.target == 'win32-x64'
+        run: >-
+          node --test test/test-tunnel-runtime-cutover.js
+          test/test-tunnel-runtime-cutover-host.js
+          test/test-tunnel-runtime-cutover-cleanup.js
+          test/test-tunnel-runtime-xml.js
+          test/test-tunnel-maintenance-custody.js
+          test/test-tunnel-standalone-recovery.js
+          test/e2e/windows-recovery-policy.test.js
+
       - name: Test packaged MCP client using official SDK
         id: packaged_mcp_acceptance
         run: node scripts/portable-mcp-e2e.mjs "${{ runner.temp }}/jdc-candidate-roundtrip-${{ matrix.target }}"

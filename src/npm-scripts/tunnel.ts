@@ -599,6 +599,23 @@ export async function runTunnel(
     dependencies: WindowsTunnelCommandDependencies = {},
 ): Promise<void> {
     const platform = dependencies.platform ?? process.platform;
+    // Maintenance tasks are owned by Windows Task Scheduler, not by the
+    // tunnel process they may replace. No remote MCP call can invoke them:
+    // they are CLI-only commands with exact, locally verified receipts.
+    if (platform === 'win32' && args[0]?.startsWith('cutover-')) {
+        try {
+            const { runWindowsRuntimeCutoverCommand } =
+                await import('../platform/windows/tunnel-runtime-cutover-operations.js');
+            const state = await runWindowsRuntimeCutoverCommand(args);
+            console.log('RDC_TUNNEL_RUNTIME_CUTOVER=' + state);
+        } catch {
+            // A task/receipt/credential failure must not leak private paths,
+            // task XML, profile contents or OS error messages to a log.
+            console.error('E_TUNNEL_CUTOVER_UNVERIFIED');
+            process.exitCode = 1;
+        }
+        return;
+    }
     if (platform === 'linux') {
         if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
             console.log('Linux tunnel: doctor|install --tunnel-client-bin <absolute> --profile-dir <absolute> --profile <name> | start | stop | restart | status | overview | diagnose | credential-check | uninstall; doctor|install --bundled --profile-dir <absolute> --profile <name>');
