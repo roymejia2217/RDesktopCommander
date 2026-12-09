@@ -91,6 +91,30 @@ impl InteractionPipe {
         Self::create_named(&channel_name(id)?, worker_sid)
     }
 
+    /// A separate local-only, single-instance ordinary-user MCP pipe.
+    /// Node's libuv connects with FILE_GENERIC_READ/WRITE, which includes
+    /// FILE_CREATE_PIPE_INSTANCE. Only the OS-protected first-instance and
+    /// exact one-instance cap prevent impersonation through a second server.
+    /// Never substitute this broader ACL for the native action/consent pipe.
+    pub(super) fn ordinary_channel_name(id: &str) -> Result<String, IdentityDenied> {
+        if id.len() != 32 || id.bytes().all(|b|b==b'0') ||
+            !id.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(IdentityDenied);
+        }
+        Ok(format!(r"\\.\pipe\RDesktopCommander.OrdinaryMcp.v1.{id}"))
+    }
+
+    pub(super) fn ordinary_peer_sddl(user_sid: &[u8]) -> Result<String, IdentityDenied> {
+        let sid = sid_string(user_sid)?;
+        Ok(format!("O:SYD:P(A;;GA;;;SY)(A;;0x0012019f;;;{sid})"))
+    }
+
+    pub(super) fn create_ordinary(id: &str, user_sid: &[u8]) -> Result<Self, IdentityDenied> {
+        let name = Self::ordinary_channel_name(id)?;
+        let sddl = Self::ordinary_peer_sddl(user_sid)?;
+        Self::create_with_sddl(&name, &sddl)
+    }
+
     pub(super) fn create_operator(operator_sid: &[u8]) -> Result<Self, IdentityDenied> {
         Self::create_named(r"\\.\pipe\RDesktopCommander.Operator.v1", operator_sid)
     }
@@ -111,6 +135,10 @@ impl InteractionPipe {
         // Explicit duplex data + read attributes + synchronize, no
         // FILE_CREATE_PIPE_INSTANCE, WRITE_DAC or WRITE_OWNER.
         let sddl = format!("O:SYD:P(A;;GA;;;SY)(A;;0x00100083;;;{sid})");
+        Self::create_with_sddl(name,&sddl)
+    }
+
+    fn create_with_sddl(name: &str, sddl: &str) -> Result<Self, IdentityDenied> {
         let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut raw = ptr::null_mut();
         if unsafe {
