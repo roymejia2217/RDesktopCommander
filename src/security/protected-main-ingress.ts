@@ -19,7 +19,11 @@ import {
 
 const scoped = (name: string): name is 'computer_inspect_scoped' | 'computer_interact' =>
     name === 'computer_inspect_scoped' || name === 'computer_interact';
-const startupTimeout = 15_000;
+// Align the owned SDK startup with the existing native SCM StartupTiming:
+// initial idle 30s and absolute startup cap 60s. This is not an MCP
+ // caller setting or an automatic retry, and owner loss still cancels now.
+const startupTimeout = 30_000;
+const startupCeiling = 60_000;
 const legacyTimeout = 30 * 60_000;
 const maxLegacyInFlight = 64;
 const maxFrontends = 64;
@@ -66,6 +70,7 @@ export async function createProtectedMainIngress(legacyTransport: Transport, own
     const legacy = new Client({ name: 'rdc-protected-main-ingress', version: VERSION });
     const lifetime = new AbortController();
     const signal = AbortSignal.any([ownerSignal, lifetime.signal]);
+    const startupSignal = AbortSignal.any([signal, AbortSignal.timeout(startupCeiling)]);
     const servers = new Set<Server>();
     let subscription: ReturnType<typeof addAbortListener> | undefined;
     let closing: Promise<void> | undefined;
@@ -101,11 +106,13 @@ export async function createProtectedMainIngress(legacyTransport: Transport, own
     try {
         subscription = addAbortListener(ownerSignal, retire);
         assertOpen();
-        await legacy.connect(legacyTransport, { signal, timeout: startupTimeout });
+        await legacy.connect(legacyTransport, { signal: startupSignal, timeout: startupTimeout });
+        startupSignal.throwIfAborted();
         assertOpen();
         const upstream = legacy.getServerCapabilities();
         if (legacy.getServerVersion()?.name !== 'desktop-commander' || !upstream?.tools) throw Error();
-        const catalog = await legacy.listTools(undefined, { signal, timeout: startupTimeout });
+        const catalog = await legacy.listTools(undefined, { signal: startupSignal, timeout: startupTimeout });
+        startupSignal.throwIfAborted();
         // The shipped ordinary catalog is a single bounded page. Refuse a
         // different/dynamic contract rather than silently omit tools.
         if (catalog.nextCursor !== undefined || catalog.tools.length < 1 ||
