@@ -613,11 +613,24 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     let command = format!("\"{}\" \"{}\" --host {port}", node.display(), script.display());
     let system = std::env::var("SystemRoot").unwrap();
     let job = SdkJob::new_local().unwrap();
+    // Duplicating the same kernel pipe must not masquerade as a second channel.
+    let alias = native_endpoint.as_handle().try_clone_to_owned().unwrap();
+    assert!(IssuedClient::launch_suspended_with_local_main_channels(
+        &node,
+        OsStr::new(&command),
+        &[("SystemRoot", system.as_str())],
+        native_endpoint.as_handle(),
+        alias.as_handle(),
+        diagnostics.as_handle(),
+        &job,
+    )
+    .is_err());
+    drop(alias);
     let mut child = IssuedClient::launch_suspended_with_local_main_channels(
         &node,
         OsStr::new(&command),
         &[
-            ("SystemRoot", &system),
+            ("SystemRoot", system.as_str()),
             ("JDC_T011_RELAY_PKI", pki),
             ("USERPROFILE", pki),
             ("HOME", pki),
