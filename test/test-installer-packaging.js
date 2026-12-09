@@ -18,9 +18,10 @@ const valid = (target = 'win32-x64') => ({
     kind: 'unpublished-portable-node-candidate', target, sourceCommit: sha,
     entrypoint: 'dist/index.js',
     runtimeExecutable: target === 'win32-x64' ? 'runtime/node.exe' : 'runtime/node',
-    fileCount: 3, files: [
+    fileCount: target === 'win32-x64' ? 4 : 3, files: [
       { path: 'dist/index.js' }, { path: 'candidate-manifest.json' },
       { path: target === 'win32-x64' ? 'runtime/node.exe' : 'runtime/node' },
+      ...(target === 'win32-x64' ? [{ path: 'dist/ordinary-host.js' }] : []),
     ] },
   target, expectedCommit: sha,
 });
@@ -444,4 +445,24 @@ test('Windows CLI accepts equivalent absolute source paths with forward slashes'
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('Windows installer refuses an artifact lacking the native-issued ordinary MCP host', () => {
+  const incomplete = valid('win32-x64');
+  incomplete.manifest.files = incomplete.manifest.files.filter(file => file.path !== 'dist/ordinary-host.js');
+  incomplete.manifest.fileCount = incomplete.manifest.files.length;
+  assert.throws(() => validateInstallerInput(incomplete), /Missing installer runtime path/,
+    'the fixed Windows runtime cannot start the WTS MCP child without dist/ordinary-host.js');
+  const complete = valid('win32-x64');
+  assert.doesNotThrow(() => validateInstallerInput(complete));
+  assert.doesNotThrow(() => validateInstallerInput(valid('linux-x64')),
+    'the Windows-only installed child must not alter the Linux artifact contract');
+});
+
+test('Windows installed runtime verifies ordinary WTS host presence and complete uninstall', async () => {
+  const acceptance = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  assert.match(acceptance, /Installed ordinary WTS host missing/,
+    'installed per-user candidate must retain ordinary MCP bootstrap');
+  assert.match(acceptance, /Ordinary WTS host remains after uninstall/,
+    'the same installed file must be removed by native Windows uninstaller');
 });

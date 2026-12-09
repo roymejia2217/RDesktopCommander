@@ -292,6 +292,8 @@ try {
   $uninstallerHash = $null
   $uninstallDataHash = $null
   $protectedFailure = $null
+  $ordinaryHost = $null
+  $ordinaryHostDigest = $null
   $custodyVerified = $false
   try {
     # /DIR must not redirect an elevated payload away from the fixed root.
@@ -336,6 +338,15 @@ try {
       }
     }
     Assert-InstalledWorkerDigest
+    $ordinaryHost = Join-Path $protectedRoot 'dist\ordinary-host.js'
+    if (!(Test-Path -LiteralPath $ordinaryHost -PathType Leaf)) {
+      throw 'E_PROTECTED_ORDINARY_MCP_HOST_MISSING'
+    }
+    $ordinaryHostDigest = (Get-FileHash -LiteralPath $ordinaryHost -Algorithm SHA256).Hash
+    # A fixed installed entrypoint is not a useful release candidate if
+    # the actual bundled Node runtime cannot parse it. This is read-only.
+    & $node --check $ordinaryHost
+    if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_ORDINARY_MCP_HOST_INVALID' }
     $entrypoint = Join-Path $protectedRoot 'dist\index.js'
     $before = (Get-FileHash -LiteralPath $entrypoint -Algorithm SHA256).Hash
     if ((Invoke-ProtectedInstaller $protectedSetup $installArgs) -ne 7) {
@@ -356,6 +367,9 @@ try {
       throw 'E_PROTECTED_INSTALL_CUSTODY_WITNESS_MISSING'
     }
     Assert-InstalledWorkerDigest
+    if ((Get-FileHash -LiteralPath $ordinaryHost -Algorithm SHA256).Hash -cne $ordinaryHostDigest) {
+      throw 'E_PROTECTED_ORDINARY_MCP_HOST_MUTATED'
+    }
     # Even the elevated runner may not commission through redirected streams.
     $commission = Join-Path $protectedRoot 'interaction-commission\RDesktopCommander.InteractionCommission.exe'
     foreach ($command in @('check','register','remove-stopped','quiesce-owned','decommission-owned','prepare-inbox','discard-inbox','stage-inbox C:\Windows\Temp\MissingIssuer','import-enrollment','verify-enrollment','discard-enrollment','discard-identities',
@@ -464,6 +478,9 @@ try {
     if (!$custodyVerified -and (Test-Path -LiteralPath $protectedRoot)) {
       # The disposable runner will be destroyed; do not elevate an untrusted uninstaller.
       throw 'E_PROTECTED_INSTALL_CUSTODY_CLEANUP_UNSAFE'
+    }
+    if ($null -ne $ordinaryHost -and (Test-Path -LiteralPath $ordinaryHost)) {
+      throw 'E_PROTECTED_ORDINARY_MCP_HOST_REMAINS'
     }
     foreach ($path in @($protectedRoot, $protectedKey, $protectedShortcut)) {
       if (Test-Path -LiteralPath $path) { throw 'E_PROTECTED_INSTALL_RESOURCE_REMAINS' }

@@ -34,6 +34,7 @@ function requiredCandidatePaths(runtimeExecutable, fuzzyKernel = false) {
   return [
     runtimeExecutable, 'NODE-LICENSE', 'LICENSE', 'package.json',
     'package-lock.json', 'dist/index.js',
+    ...(runtimeExecutable === 'runtime/node.exe' ? ['dist/ordinary-host.js'] : []),
     'dist/npm-scripts/verify-ripgrep.js', 'dist/build-provenance.json',
     ...(fuzzyKernel ? fuzzyKernelPaths : []),
   ];

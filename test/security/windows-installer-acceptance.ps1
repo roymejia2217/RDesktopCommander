@@ -333,7 +333,7 @@ public static class JdcInstallerAccessProbe {
     }
   }
   foreach ($relative in @('runtime','dist','tools','tools\tunnel-client',
-      'runtime\node.exe','dist\index.js','jdc-tunnel-operator-ui.exe',
+      'runtime\node.exe','dist\index.js','dist\ordinary-host.js','jdc-tunnel-operator-ui.exe',
       'interaction-worker','interaction-worker\RDesktopCommander.InteractionWorker.exe',
       'RDesktopCommander.InteractionLauncher.exe','interaction-payload-manifest.json',
       'interaction-host','interaction-host\RDesktopCommander.InteractionHost.exe',
@@ -595,6 +595,9 @@ if (!(Test-Path -LiteralPath $runtime)) { throw 'Installed runtime missing' }
 & $runtime --version
 if ($LASTEXITCODE -ne 0) { throw 'Installed Node execution failed' }
 if (!(Test-Path (Join-Path $target 'dist/index.js'))) { throw 'Installed MCP entrypoint missing' }
+if (!(Test-Path -LiteralPath (Join-Path $target 'dist/ordinary-host.js') -PathType Leaf)) {
+  throw 'Installed ordinary WTS host missing'
+}
 $tunnel = Join-Path $target 'tools/tunnel-client/tunnel-client.exe'
 if (!(Test-Path -LiteralPath $tunnel)) { throw 'Installed tunnel client missing' }
 $tunnelVersion = & $tunnel --version
@@ -621,6 +624,9 @@ if (Test-Path $operatorShortcut) { throw 'Windows operator shortcut remains afte
 if (Test-Path $runtime) { throw 'Installed Node runtime remains after uninstall' }
 if (Test-Path $tunnel) { throw 'Bundled tunnel client remains after uninstall' }
 if (Test-Path (Join-Path $target 'dist/index.js')) { throw 'MCP entrypoint remains after uninstall' }
+if (Test-Path -LiteralPath (Join-Path $target 'dist/ordinary-host.js')) {
+  throw 'Ordinary WTS host remains after uninstall'
+}
 if (Test-Path -LiteralPath $target) { throw 'Installer directory remains after uninstall' }
 $tasksAfterUninstall = @(Get-ScheduledTask | Where-Object { $_.TaskName -match 'RDesktop|Desktop Commander' } |
   Sort-Object TaskName | ForEach-Object { $_.TaskName + '|' + $_.Actions[0].Execute })

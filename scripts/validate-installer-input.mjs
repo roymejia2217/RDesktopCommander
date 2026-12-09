@@ -38,7 +38,10 @@ export function validateInstallerInput({ pkg, manifest, target, expectedCommit }
     assert.ok(!seen.has(folded), 'Case-folded duplicate');
     seen.add(folded);
   }
-  for (const required of ['dist/index.js', manifest.runtimeExecutable]) {
+  for (const required of [
+    'dist/index.js', manifest.runtimeExecutable,
+    ...(target === 'win32-x64' ? ['dist/ordinary-host.js'] : []),
+  ]) {
     assert.ok(seen.has(required.toLowerCase()), 'Missing installer runtime path');
   }
   return { version: pkg.version, target, sourceCommit: expectedCommit };
