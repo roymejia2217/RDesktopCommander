@@ -204,6 +204,15 @@ jobs:
         id: issued_sdk_runtime
         run: npm run build
 
+      - name: Verify issued ordinary MCP host with real Windows named pipe
+        id: windows_issued_ordinary_host
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test test/test-ordinary-issued-host.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Verify ordinary process-tree job with real Windows descendants
         id: windows_ordinary_job_descendants
         if: matrix.target == 'win32-x64'
