@@ -912,6 +912,13 @@ pub struct AdmittedInteractionWorker {
     selected: OwnedHandle,
 }
 impl AdmittedInteractionWorker {
+    /// Share precisely the same approved WTS logon, absolute expiry and
+    /// revocation fence with the independent ordinary MCP owner. This does
+    /// not issue another window or extend the operator's consent.
+    pub(super) fn shared_session_lease(&self) -> crate::windows_interaction_session::SessionLease {
+        self.owner.peer.lease.clone()
+    }
+
     pub(super) fn remaining_seconds(&self) -> Result<u32, IdentityDenied> {
         self.owner.peer.lease.remaining_seconds()
     }
