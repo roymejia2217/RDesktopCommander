@@ -142,6 +142,23 @@ already entered `ssPostInstall` phase, so failed opt-in enrollment or failed
 post-enrollment verification sets a dedicated failure state; its documented
 `GetCustomSetupExitCode` returns **42** instead of zero after those errors.
 The ordinary unselected Computer Use task does not enter that failure state.
+
+For an explicitly selected installation, the elevated native provisioner
+returns **only a fixed phase exit status** when a safeguard fails. Inno
+records `E_PROTECTED_INTERACTION_NATIVE_PROVISION_EXIT_<status>` before
+attempting its unchanged exact-owner rollback. Exit **4** means the
+administrator check failed. The eleven safe, nonsecret phase statuses are:
+21 console session, 22 WTS worker identity, 23 protected install root,
+24 SCM/resource preflight, 25 machine-private root/instance, 26 native SAM
+operator provision, 27 independent identity admission, 28 installed
+identity policy/role ACLs, 29 local TLS issuance, 30 enrollment verification,
+31 stopped SCM registration. An unlaunchable native binary is recorded
+separately as `E_PROTECTED_INTERACTION_NATIVE_EXECUTION_FAILED`.
+No account, SID, key, certificate, directory or private OS error is logged.
+Inno's outer failure exit remains **42**; phase codes are diagnostic, not
+new installation success conditions. These markers must be reproduced with
+real user-selected opt-in before assigning a product root cause.
+
 A nonzero installer exit does not falsely claim that the base package was
 rolled back: any owner-verifiable remainder stays installed for safe recovery.
 

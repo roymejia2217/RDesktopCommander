@@ -61,14 +61,16 @@ fn main() -> std::process::ExitCode {
             eprintln!("E_INTERACTION_INSTALLER_ADMIN_REQUIRED");
             return ExitCode::from(4);
         }
-        return match registration::activate_installed_local() {
+        return match registration::activate_installed_local_detailed() {
             Ok(()) => {
                 println!("INSTALLER_LOCAL_COMPUTER_USE_REGISTERED_NOT_STARTED");
                 ExitCode::SUCCESS
             }
-            Err(_) => {
+            Err(stage) => {
+                // Constant stage name only. Never print Windows/SAM/LSA/TLS details.
+                eprintln!("{}", stage.code());
                 eprintln!("E_INTERACTION_INSTALLER_PROVISION_UNVERIFIED");
-                ExitCode::from(4)
+                ExitCode::from(stage.exit_code())
             }
         };
     }

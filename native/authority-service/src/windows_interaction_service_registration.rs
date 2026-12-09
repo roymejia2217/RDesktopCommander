@@ -76,7 +76,7 @@ mod installer_activation;
 mod operator_account;
 #[path = "windows_interaction_private_root.rs"]
 mod private_root;
-pub use installer_activation::activate_installed_local;
+pub use installer_activation::{activate_installed_local, activate_installed_local_detailed};
 pub use operator_account::{provision_installed_operator, retire_installed_operator};
 #[path = "windows_interaction_decommission.rs"]
 mod decommission;

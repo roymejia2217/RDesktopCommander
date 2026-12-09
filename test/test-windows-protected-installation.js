@@ -125,12 +125,24 @@ test('protected installer offers explicit local Computer Use provisioning with n
   assert.match(installer, /E_PROTECTED_INTERACTION_PROVISIONING_FAILED/);
   assert.match(native, /if installer_provision \{/);
   assert.match(native, /require_installer_administrator\(\)/);
-  assert.match(native, /activate_installed_local\(\)/);
+  assert.match(native, /activate_installed_local_detailed\(\)/);
+  assert.match(native, /ExitCode::from\(stage\.exit_code\(\)\)/);
   const selector = read('../native/authority-service/src/windows_interaction_installer_activation.rs');
   assert.match(selector, /WTSGetActiveConsoleSessionId/);
   assert.match(selector, /WTSQuerySessionInformationW/);
   assert.match(selector, /validate_worker_sid/);
   assert.match(selector, /require_installer_console_session\(\)/);
+});
+
+test('protected Inno logs the native phase exit without exposing identity or TLS details', () => {
+  const provision = installer.match(/function RunNativeInteractionProvisioning: Boolean;[\s\S]*?\nend;/)?.[0];
+  assert.ok(provision, 'native provision function exists');
+  assert.match(provision, /--installer-provision/);
+  assert.match(provision, /E_PROTECTED_INTERACTION_NATIVE_EXECUTION_FAILED/);
+  assert.match(provision, /E_PROTECTED_INTERACTION_NATIVE_PROVISION_EXIT_/);
+  assert.match(provision, /IntToStr\(ResultCode\)/);
+  assert.match(provision, /Result := \(ResultCode = 0\)/);
+  assert.doesNotMatch(provision, /Log\([^)]*(?:Sid|Password|Key|Certificate)/i);
 });
 
 test('protected GUI Computer Use requires a real task interaction rather than preselected CLI or saved task state', () => {

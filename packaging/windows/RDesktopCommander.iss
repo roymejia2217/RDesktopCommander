@@ -276,7 +276,15 @@ begin
   if CompareText(ExpandConstant('{app}'),
     ExpandConstant('{autopf}\RDesktopCommander Managed Candidate')) <> 0 then exit;
   if not Exec(ExpandConstant('{app}\interaction-commission\RDesktopCommander.InteractionCommission.exe'),
-    '--installer-provision', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then exit;
+    '--installer-provision', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+    Log('E_PROTECTED_INTERACTION_NATIVE_EXECUTION_FAILED');
+    exit;
+  end;
+  { Only a fixed numeric exit status crosses the installer/native boundary.
+    Status 4 means non-admin; statuses 21..31 identify protected activation
+    phases, without account names, Windows paths or private TLS material. }
+  if ResultCode <> 0 then
+    Log('E_PROTECTED_INTERACTION_NATIVE_PROVISION_EXIT_' + IntToStr(ResultCode));
   Result := (ResultCode = 0);
 end;
 
