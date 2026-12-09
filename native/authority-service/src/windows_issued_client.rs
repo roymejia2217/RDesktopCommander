@@ -35,6 +35,15 @@ use windows_sys::Win32::{
     },
 };
 
+// Private creation-time handle contract. The native owner must independently
+// establish origin and custody of each connected endpoint; handle inequality
+// alone cannot attest that the two pipes belong to distinct principals.
+struct InheritedStandardChannels<'a> {
+    native: BorrowedHandle<'a>,
+    diagnostics: BorrowedHandle<'a>,
+    ordinary: Option<BorrowedHandle<'a>>,
+}
+
 fn wide(value: &OsStr) -> Result<Vec<u16>, IdentityDenied> {
     let encoded: Vec<u16> = value.encode_wide().collect();
     if encoded.is_empty() || encoded.len() >= 32_767 || encoded.contains(&0) {
@@ -1444,12 +1453,63 @@ impl IssuedClient {
         client_process: Option<BorrowedHandle<'_>>,
         job: Option<BorrowedHandle<'_>>,
     ) -> Result<Self, IdentityDenied> {
+        Self::launch_suspended_with_inherited_channels(
+            executable,
+            command_line,
+            environment,
+            InheritedStandardChannels {
+                native: endpoint,
+                diagnostics,
+                ordinary: None,
+            },
+            client_process,
+            job,
+        )
+    }
+
+    // Same-token native proof. The shipping computer-only service retains
+    // its fixed single-channel entry until the persistent independent SCM
+    // owner and both protected endpoint origins have been accepted.
+    #[cfg(test)]
+    pub(crate) fn launch_suspended_with_local_main_channels(
+        executable: &Path,
+        command_line: &OsStr,
+        environment: &[(&str, &str)],
+        native: BorrowedHandle<'_>,
+        ordinary: BorrowedHandle<'_>,
+        diagnostics: BorrowedHandle<'_>,
+        job: &crate::windows_sdk_job::SdkJob,
+    ) -> Result<Self, IdentityDenied> {
+        let child = Self::launch_suspended_with_inherited_channels(
+            executable,
+            command_line,
+            environment,
+            InheritedStandardChannels {
+                native,
+                ordinary: Some(ordinary),
+                diagnostics,
+            },
+            None,
+            Some(job.as_handle()),
+        )?;
+        job.verify_member(child.process_handle())?;
+        Ok(child)
+    }
+
+    fn launch_suspended_with_inherited_channels(
+        executable: &Path,
+        command_line: &OsStr,
+        environment: &[(&str, &str)],
+        channels: InheritedStandardChannels<'_>,
+        client_process: Option<BorrowedHandle<'_>>,
+        job: Option<BorrowedHandle<'_>>,
+    ) -> Result<Self, IdentityDenied> {
         use windows_sys::Win32::{
             Foundation::{
-                DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_INSUFFICIENT_BUFFER,
+                CompareObjectHandles, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_INSUFFICIENT_BUFFER,
                 HANDLE,
             },
-            Storage::FileSystem::SYNCHRONIZE,
+            Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE, SYNCHRONIZE},
             System::Threading::{
                 DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
                 UpdateProcThreadAttribute, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
@@ -1494,9 +1554,30 @@ impl IssuedClient {
             }
             Ok(unsafe { OwnedHandle::from_raw_handle(result) })
         };
-        let input = duplicate(endpoint)?;
-        let output = duplicate(diagnostics)?;
+        if let Some(ordinary) = channels.ordinary {
+            let native = channels.native.as_raw_handle();
+            let ordinary = ordinary.as_raw_handle();
+            let diagnostics = channels.diagnostics.as_raw_handle();
+            // Reject raw or duplicated aliases and non-pipe data handles.
+            // Distinct endpoint provenance is still the owner's duty.
+            if job.is_none()
+                || client_process.is_some()
+                || unsafe { GetFileType(native) } != FILE_TYPE_PIPE
+                || unsafe { GetFileType(ordinary) } != FILE_TYPE_PIPE
+                || unsafe { CompareObjectHandles(native, ordinary) } != 0
+                || unsafe { CompareObjectHandles(native, diagnostics) } != 0
+                || unsafe { CompareObjectHandles(ordinary, diagnostics) } != 0
+            {
+                return Err(IdentityDenied);
+            }
+        }
+        let input = duplicate(channels.native)?;
+        let output = duplicate(channels.diagnostics)?;
+        let ordinary = channels.ordinary.map(duplicate).transpose()?;
         let mut handles: Vec<HANDLE> = vec![input.as_raw_handle(), output.as_raw_handle()];
+        if let Some(ordinary) = &ordinary {
+            handles.push(ordinary.as_raw_handle());
+        }
         // A separate service inherits only reduced process handles in
         // addition to the connected server endpoint and diagnostics.
         let pin = |source: HANDLE| -> Result<OwnedHandle, IdentityDenied> {
@@ -1615,7 +1696,7 @@ impl IssuedClient {
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = input.as_raw_handle();
-        startup.StartupInfo.hStdOutput = output.as_raw_handle();
+        startup.StartupInfo.hStdOutput = ordinary.as_ref().map_or(output.as_raw_handle(), AsRawHandle::as_raw_handle);
         startup.StartupInfo.hStdError = output.as_raw_handle();
         startup.lpAttributeList = list;
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
