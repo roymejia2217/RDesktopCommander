@@ -11,7 +11,7 @@ fn production_issuer_requires_fixed_installed_image_paths() {
     for (image, source) in [
         (root.join("runtime").join("cmd.exe"),entry.clone()),
         (node.clone(),root.join("dist").join("index.js")),
-        (root.join("..\evil\runtime\node.exe"),entry.clone()),
+        (root.join(r"..\evil\runtime\node.exe"),entry.clone()),
         (Path::new(r"C:\Users\Public\node.exe").to_path_buf(),entry.clone()),
         (node.clone(),Path::new(r"C:\Users\Public\ordinary-host.js").to_path_buf()),
     ] {
