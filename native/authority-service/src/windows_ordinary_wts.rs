@@ -235,6 +235,78 @@ impl OrdinaryWtsIssuer {
         Ok(result)
     }
 
+    /// The target-user PATH is the *only* inherited user-supplied variable.
+    /// All profile locations come from target-user known folders; no
+    /// NODE_OPTIONS, NODE_PATH, installer override, service-token variable or
+    /// credential is promoted into this ordinary runtime.
+    pub(crate) fn extract_user_path(block: &[u16]) -> Result<Option<String>, IdentityDenied> {
+        if block.len() < 2 || block.len() > 32767 ||
+            block[block.len()-2..] != [0,0] { return Err(IdentityDenied); }
+        if block == [0,0] { return Ok(None); }
+        let mut position=0usize;
+        let mut path=None;
+        let mut count=0u32;
+        while position < block.len() {
+            let len=block[position..].iter().position(|&x|x==0).ok_or(IdentityDenied)?;
+            if len==0 {
+                if position != block.len()-1 { return Err(IdentityDenied); }
+                return Ok(path);
+            }
+            count+=1;
+            if count>256 { return Err(IdentityDenied); }
+            let entry=String::from_utf16(&block[position..position+len]).map_err(|_|IdentityDenied)?;
+            if entry.starts_with('=') {
+                // Windows may report =C:=C:\Users as a drive cwd entry.
+                let bytes=entry.as_bytes();
+                if bytes.len()<4 || !bytes[1].is_ascii_alphabetic() ||
+                    bytes[2]!=b':' || bytes[3]!=b'=' { return Err(IdentityDenied); }
+            } else {
+                let (name,value)=entry.split_once('=').ok_or(IdentityDenied)?;
+                if name.is_empty() || name.len()>256 || name.chars().any(char::is_control) {
+                    return Err(IdentityDenied);
+                }
+                if name.eq_ignore_ascii_case("Path") {
+                    if path.is_some() || value.encode_utf16().count()>8192 {
+                        return Err(IdentityDenied);
+                    }
+                    path=Some(value.to_owned());
+                }
+            }
+            position+=len+1;
+        }
+        Err(IdentityDenied)
+    }
+
+    fn target_user_path(token:BorrowedHandle<'_>)->Result<Option<String>,IdentityDenied>{
+        use std::ffi::c_void;
+        #[link(name = "userenv")]
+        unsafe extern "system" {
+            fn CreateEnvironmentBlock(output:*mut *mut c_void,token:*mut c_void,inherit:i32)->i32;
+            fn DestroyEnvironmentBlock(environment:*mut c_void)->i32;
+        }
+        struct OwnedEnv(*mut c_void);
+        impl Drop for OwnedEnv {
+            fn drop(&mut self) {
+                if !self.0.is_null() { unsafe { DestroyEnvironmentBlock(self.0) }; }
+            }
+        }
+        let mut raw=ptr::null_mut();
+        if unsafe { CreateEnvironmentBlock(&mut raw,token.as_raw_handle(),0) } == 0 || raw.is_null() {
+            return Err(IdentityDenied);
+        }
+        let owner=OwnedEnv(raw);
+        // The Windows API guarantees a double-NUL UTF-16 environment block.
+        // Scan to its first terminator with an absolute, fail-closed upper
+        // bound; never copy arbitrary data after the official terminator.
+        let buffer=owner.0.cast::<u16>();
+        let mut units=Vec::new();
+        for index in 0..32767 {
+            units.push(unsafe { *buffer.add(index) });
+            if units.len()>=2 && units[units.len()-2..]==[0,0] { break; }
+        }
+        Self::extract_user_path(&units)
+    }
+
     fn ordinary_environment(token: BorrowedHandle<'_>, payload: &FixedOrdinaryPayload) -> Result<Vec<u16>, IdentityDenied> {
         use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, FOLDERID_RoamingAppData, FOLDERID_LocalAppData};
         let user = Self::known(token, &FOLDERID_Profile)?;
@@ -254,7 +326,11 @@ impl OrdinaryWtsIssuer {
             payload.node.parent().ok_or(IdentityDenied)?.to_path_buf(),
             local.join("Microsoft").join("WindowsApps"),
         ];
-        let search = paths.iter().map(|p|p.to_str().ok_or(IdentityDenied)).collect::<Result<Vec<_>,_>>()?.join(";");
+        let fixed = paths.iter().map(|p|p.to_str().ok_or(IdentityDenied)).collect::<Result<Vec<_>,_>>()?.join(";");
+        let search = match Self::target_user_path(token)? {
+            Some(path) if !path.is_empty() => format!("{fixed};{path}"),
+            _ => fixed,
+        };
         let pairs = [
             ("SystemRoot", sys.to_str().ok_or(IdentityDenied)?),
             ("USERPROFILE", user.to_str().ok_or(IdentityDenied)?),
