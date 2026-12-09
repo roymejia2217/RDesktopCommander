@@ -346,9 +346,16 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
             crate::windows_pipe_peer::verify_live_issued_peer_after_read(
                 pipe.handle(),
                 child.0.as_handle(),
-            )?;
-            let actual = crate::windows_pipe_peer::observe_client_logon_after_read(pipe.handle())?;
+            ).map_err(|_| {
+                eprintln!("ORDINARY_PIPE_PROCESS_ORIGIN_REFUSED");
+                IdentityDenied
+            })?;
+            let actual = crate::windows_pipe_peer::observe_client_logon_after_read(pipe.handle()).map_err(|_| {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_TOKEN_REFUSED");
+                IdentityDenied
+            })?;
             if actual.user != sid || actual.session == 0 || actual.authentication == (0, 0) {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_STAMP_REFUSED");
                 return Err(IdentityDenied);
             }
             Ok(())
