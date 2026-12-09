@@ -76,6 +76,8 @@ mod windows_managed_volume;
 mod windows_mutation_pipe;
 #[cfg(windows)]
 mod windows_sdk_job;
+#[cfg(windows)]
+mod windows_ordinary_job;
 
 #[cfg(windows)]
 pub mod windows_acl_snapshot;
