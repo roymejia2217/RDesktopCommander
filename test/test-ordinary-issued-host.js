@@ -39,9 +39,12 @@ async function runFixture(command, exercise) {
             adoptSocket: s => {socket=s; return s;}});
     } finally {
         socket?.destroy();
-        child.kill();
-        await Promise.race([once(child,'exit').catch(() => {}), new Promise(resolve=>setTimeout(resolve,4000))]);
-        if(child.exitCode===null) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) {
+            const exit = once(child, 'exit').catch(() => {});
+            child.kill();
+            await Promise.race([exit, new Promise(resolve => setTimeout(resolve, 4000))]);
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        }
         await new Promise(resolve=>listener.close(resolve));
         await rm(directory,{recursive:true,force:true});
     }
@@ -84,7 +87,7 @@ test('ordinary runtime never accepts noncanonical or extra launch selectors',
     assert.ok(existsSync(resolve(source,'dist/ordinary-host.js')),'must ship an ordinary host entrypoint');
     for(const args of [['0'.repeat(32)],['../untrusted'],['a'.repeat(31)],['a'.repeat(32),'extra']]){
         await runFixture(args,async({child})=>{
-            const [code]=await once(child,'exit');
+            const code = child.exitCode !== null ? child.exitCode : (await once(child,'exit'))[0];
             assert.equal(code,1);
         });
     }
