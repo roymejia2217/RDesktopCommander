@@ -91,11 +91,13 @@ impl FixedOrdinaryPayload {
         let node = root.join("runtime/node.exe");
         let entry = root.join("dist/ordinary-host.js");
         Self::validate_paths(&program_files, &node, &entry)?;
+        let runtime = root.join("runtime");
+        let dist = root.join("dist");
         let paths = [
             (program_files.as_path(), true),
             (root, true),
-            (root.join("runtime").as_path(), true),
-            (root.join("dist").as_path(), true),
+            (runtime.as_path(), true),
+            (dist.as_path(), true),
             (&node, false),
             (&entry, false),
         ];
