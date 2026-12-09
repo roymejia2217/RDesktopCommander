@@ -10,7 +10,7 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -156,6 +156,45 @@ async function withRecoveryMutex(receipt: Receipt, f: () => Promise<string>): Pr
         close(mutex);
     }
 }
+// Keep these pure operations in the copied recovery image itself.
+export function buildRecoveryTargetXml(originalXml: string, prevProfile: string, nextProfile: string): string {
+    // Task Scheduler exports element text with literal apostrophes; the
+    // source builder escapes them. Accept exactly one unambiguous encoding.
+    const text = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const quoted = (s: string) => text(s).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+    if (!windowsFile(prevProfile) || !windowsFile(nextProfile) ||
+        prevProfile.toLowerCase() === nextProfile.toLowerCase() ||
+        prevProfile.length < 4 || nextProfile.length < 4) throw Error();
+    const candidates = new Map<string, string>([
+        [quoted(prevProfile), quoted(nextProfile)],
+        [text(prevProfile), text(nextProfile)],
+    ]);
+    const matches = [...candidates].filter(([previous]) => originalXml.includes(previous));
+    if (matches.length !== 1) throw Error();
+    const [previous, replacement] = matches[0];
+    const occurrences = originalXml.split(previous);
+    if (occurrences.length !== 2) throw Error();
+    const target = occurrences.join(replacement);
+    const reverse = target.split(replacement);
+    if (reverse.length !== 2 || reverse.join(previous) !== originalXml) throw Error();
+    return target;
+}
+export function sameRecoveryPolicy(current: unknown, expected: unknown): boolean {
+    const record = (v: unknown): v is Record<string, unknown> =>
+        !!v && typeof v === 'object' && !Array.isArray(v);
+    if (!record(current) || !record(expected) ||
+        !record(current.Settings) || !record(expected.Settings)) return false;
+    const policy = (settings: Record<string, unknown>) => {
+        const { Enabled, ...rest } = settings;
+        if (Object.prototype.hasOwnProperty.call(settings, 'Enabled') &&
+            ![true, false, 'true', 'false'].includes(Enabled as string | boolean)) return null;
+        return rest;
+    };
+    const a = policy(current.Settings), b = policy(expected.Settings);
+    if (!a || !b || !isDeepStrictEqual(a, b)) return false;
+    return ['Actions', 'Principals', 'Triggers'].every(name =>
+        record(current[name]) && record(expected[name]) && isDeepStrictEqual(current[name], expected[name]));
+}
 async function restore(receipt: Receipt): Promise<string> {
     await verifyPrevious(receipt);
     const root = receipt.oldRuntimeRoot;
@@ -164,22 +203,22 @@ async function restore(receipt: Receipt): Promise<string> {
     const statusModule = pathToFileURL(path.join(root, 'dist', 'platform', 'windows', 'tunnel-status.js')).href;
     const nativeModule = pathToFileURL(path.join(root, 'dist', 'platform', 'windows', 'tunnel-lifecycle.js')).href;
     const [{ installWindowsScheduledTask, resolveSchtasksExecutable },
-        { observeWindowsTunnelTaskRegistration, getWindowsTunnelTaskEnabled, parseWindowsTunnelTaskRegistration },
+        { parseWindowsTunnelTaskEnabled, parseWindowsTunnelTaskRegistration },
         { requestWindowsTunnelStopForRestart, requestWindowsTunnelStartForRestart }] = await Promise.all([
         import(schedulerModule), import(statusModule), import(nativeModule),
     ]);
     const originalXml = (await exactFile(receipt.originalTaskXmlPath, 512 * 1024)).toString('utf8');
-    const prevProfile = receipt.old.profileDir;
-    const occurrences = originalXml.split(prevProfile);
-    if (occurrences.length !== 2 || prevProfile.length < 4) throw Error();
-    const targetXml = occurrences.join(receipt.next.profileDir);
+    const targetXml = buildRecoveryTargetXml(originalXml, receipt.old.profileDir, receipt.next.profileDir);
     if (!equal(parseWindowsTunnelTaskRegistration(originalXml), receipt.old) ||
         !equal(parseWindowsTunnelTaskRegistration(targetXml), receipt.next)) throw Error();
     const require = createRequire(path.join(root, 'package.json'));
-    const { XMLParser } = require('fast-xml-parser');
-    const parse = (xml: string) => new XMLParser({
-        ignoreAttributes: true, removeNSPrefix: true, processEntities: true,
-    }).parse(xml)?.Task;
+    const { XMLParser, XMLValidator } = require('fast-xml-parser');
+    const parse = (xml: string) => {
+        if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml) || XMLValidator.validate(xml) !== true) throw Error();
+        return new XMLParser({
+            ignoreAttributes: false, removeNSPrefix: true, processEntities: true,
+        }).parse(xml)?.Task;
+    };
     const originalTask = parse(originalXml);
     const targetTask = parse(targetXml);
     if (!originalTask || !targetTask ||
@@ -194,24 +233,22 @@ async function restore(receipt: Receipt): Promise<string> {
             { encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 512 * 1024 });
         return out.stdout;
     }
-    function samePolicy(current: unknown, expected: unknown): boolean {
-        const a = current as Record<string, unknown>;
-        const b = expected as Record<string, unknown>;
-        if (!a || !b) return false;
-        return ['Actions', 'Principals', 'Settings', 'Triggers'].every(
-            name => JSON.stringify(a[name]) === JSON.stringify(b[name]));
+    async function observe() {
+        const currentXml = await readCurrentTaskXml();
+        const current: Registration = parseWindowsTunnelTaskRegistration(currentXml);
+        const previous = equal(current, receipt.old);
+        if (!previous && !equal(current, receipt.next)) throw Error();
+        if (!sameRecoveryPolicy(parse(currentXml), previous ? originalTask : targetTask)) throw Error();
+        return { previous, enabled: parseWindowsTunnelTaskEnabled(currentXml) as boolean };
     }
     return withRecoveryMutex(receipt, async () => {
-        const observed = await observeWindowsTunnelTaskRegistration(MAIN);
-        const current: Registration = observed.registration;
-        if (!equal(current, receipt.old) && !equal(current, receipt.next)) throw Error();
-        const currentXml = await readCurrentTaskXml();
-        const currentDoc = parse(currentXml);
-        if (!samePolicy(currentDoc, equal(current, receipt.old) ? originalTask : targetTask)) throw Error();
-        const enabled: boolean = await getWindowsTunnelTaskEnabled(MAIN);
-        if (!enabled) return 'operator_stop_retained';
-        if (!equal(current, receipt.old)) {
+        const current = await observe();
+        if (!current.enabled) return 'operator_stop_retained';
+        if (!current.previous) {
             await requestWindowsTunnelStopForRestart(MAIN);
+            const stopped = await observe();
+            if (!stopped.enabled) return 'operator_stop_retained';
+            if (stopped.previous) throw Error();
             // Restore the *previous* OS Scheduler definition byte-for-byte.
             // Never call tunnel install: its doctor requires the remote
             // provider and may replace a separate restart supervisor.
@@ -221,9 +258,10 @@ async function restore(receipt: Receipt): Promise<string> {
                 tempPrefix: 'rdc-tunnel-offline-rollback-',
                 replaceExisting: true,
             });
-            const restored = await observeWindowsTunnelTaskRegistration(MAIN);
-            if (!equal(restored.registration, receipt.old)) throw Error();
         }
+        const restored = await observe();
+        if (!restored.previous) throw Error();
+        if (!restored.enabled) return 'operator_stop_retained';
         await requestWindowsTunnelStartForRestart(MAIN);
         return 'previous_runtime_restart_requested';
     });
@@ -235,7 +273,9 @@ async function main(): Promise<void> {
     const result = await restore(receipt);
     process.stdout.write('RDC_TUNNEL_RECOVERY=' + result + '\n');
 }
-void main().catch(() => {
-    process.stderr.write('E_TUNNEL_RECOVERY_DENIED\n');
-    process.exitCode = 1;
-});
+if (import.meta.main) {
+    void main().catch(() => {
+        process.stderr.write('E_TUNNEL_RECOVERY_DENIED\n');
+        process.exitCode = 1;
+    });
+}

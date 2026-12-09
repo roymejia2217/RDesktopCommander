@@ -123,6 +123,12 @@ test('rollback independently verifies previous runtime and official client even 
       nodeExecutable:join(newRoot,'runtime','node.exe'),
       cliEntrypoint:join(newRoot,'dist','index.js'),
     };
+    // The real filesystem integration is Windows-specific. On POSIX the
+    // same actual temporary paths must be denied by the Windows plan contract.
+    if(process.platform!=='win32'){
+      await assert.rejects(verifyPreviousRuntimeForRollback(plan),/E_TUNNEL_CUTOVER_PLAN/);
+      return;
+    }
     assert.equal((await verifyPreviousRuntimeForRollback(plan)).sourceCommit,source);
     await writeFile(join(oldRoot,'dist','index.js'),'tampered');
     await assert.rejects(verifyPreviousRuntimeForRollback(plan),/E_TUNNEL_PREVIOUS_RUNTIME_UNVERIFIED/);

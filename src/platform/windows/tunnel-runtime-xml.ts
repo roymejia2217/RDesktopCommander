@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import path from 'node:path';
-import { escapeWindowsTaskXml } from './scheduled-task.js';
+// Share the exact byte transformation with the independently copied recovery image.
+import { buildRecoveryTargetXml } from '../../npm-scripts/tunnel-standalone-recovery.js';
 import {
     parseWindowsTunnelTaskRegistration,
     type WindowsTunnelTaskRegistration,
@@ -56,16 +57,10 @@ export function buildRuntimeTunnelXmlPair(
             typeof settings.RestartOnFailure !== 'object' ||
             settings.RestartOnFailure.Interval !== 'PT1M' ||
             Number(settings.RestartOnFailure.Count) !== 5) throw Error();
-        const originalProfile = escapeWindowsTaskXml(old.profileDir);
-        const replacementProfile = escapeWindowsTaskXml(next.profileDir);
         // An exact one-for-one substitution of the task arguments is the
         // only allowed mutation. No serialization of the rest of the XML.
-        const fragments = originalXml.split(originalProfile);
-        if (fragments.length !== 2 || originalProfile === replacementProfile ||
-            originalProfile.length < 4 || replacementProfile.length < 4) throw Error();
-        const nextXml = fragments.join(replacementProfile);
-        if (!sameRegistration(parseWindowsTunnelTaskRegistration(nextXml), next) ||
-            nextXml.replace(replacementProfile, originalProfile) !== originalXml) throw Error();
+        const nextXml = buildRecoveryTargetXml(originalXml, old.profileDir, next.profileDir);
+        if (!sameRegistration(parseWindowsTunnelTaskRegistration(nextXml), next)) throw Error();
         const originalSha256 = createHash('sha256').update(originalXml, 'utf8').digest('hex');
         const nextSha256 = createHash('sha256').update(nextXml, 'utf8').digest('hex');
         return Object.freeze({ originalXml, nextXml, originalSha256, nextSha256 });

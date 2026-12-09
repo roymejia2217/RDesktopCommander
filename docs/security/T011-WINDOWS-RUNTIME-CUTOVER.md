@@ -76,7 +76,12 @@ the exact previous/target task registration and preserves an explicit
 operator-disabled STOP. It independently validates the original XML
 saved outside the target runtime, then compares the active task's
 principal, triggers, settings and action with the exact expected
-previous or target XML. If the previous registration remains after
+previous or target XML, ignoring only the validated task Enabled transition
+so that deliberate STOP is retained. Registration, policy and enabled state
+are derived from one Scheduler export; they are rechecked before restoration
+and restart. The forward and offline recovery paths share one reversible
+XML text substitution, including the native Scheduler apostrophe encoding.
+If the previous registration remains after
 a partial cutover, it requests a real start; registration alone is not
 a successful connection. If the new one is installed, it restores
 the original XML through native Task Scheduler, entirely offline,
@@ -107,7 +112,11 @@ metadata, full candidate hash verification, profile isolation,
 receipt single creation, scheduler XML boundaries, recovery-before-cutover,
 operator STOP preservation, foreign task refusal, uncertain recovery,
 a target runtime disappearing, and the actual previous Node running the
-separately staged recovery image in a fail-closed offline probe.
+separately staged recovery image in a fail-closed offline probe. The
+Windows distribution job additionally runs the rollback contract tests and
+a disposable native S4U registration/disable/profile replacement/restore
+fixture. It verifies actual Scheduler XML, preserves STOP and removes the
+fixture; it does not execute a tunnel action or use the primary task.
 
 Before using this on the connected operator PC: an independently
 authorized disposable Windows VM must demonstrate a real cutover,
