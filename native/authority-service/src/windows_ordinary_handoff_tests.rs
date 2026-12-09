@@ -39,7 +39,7 @@ fn native_server_pipe_is_transferred_to_a_live_process_without_exporting_the_ori
     }
     let child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().expect("fixed temporary child required");
-    let mut child=OwnedChild(child);
+    let child=OwnedChild(child);
     let raw=unsafe {
         OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             0, child.0.id())
@@ -81,4 +81,52 @@ fn native_server_pipe_is_transferred_to_a_live_process_without_exporting_the_ori
     };
     assert!(stopped.is_null());
     println!("T011_WINDOWS_REMOTE_ORDINARY_HANDLE_PASS_NONRELEASE");
+}
+
+
+#[test]
+fn native_transfer_ownership_has_one_ack_and_no_issuer_double_close() {
+    // The issuer retains the remote handle until a verified SCM host receipt.
+    // On success it relinquishes it exactly once; the host owns the slot.
+    let image=PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let child=Command::new(image)
+        .args(["-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 10"])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("fixed host peer");
+    let child=OwnedChild(child);
+    let raw=unsafe {
+        OpenProcess(PROCESS_DUP_HANDLE|PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SYNCHRONIZE,
+            0,child.0.id())
+    };
+    assert!(!raw.is_null());
+    let target=unsafe{OwnedHandle::from_raw_handle(raw)};
+    let name=format!(r"\\.\pipe\RDC-transfer-ack-{}-{}",std::process::id(),child.0.id());
+    let server=InteractionPipe::create_raw(&name,ptr::null()).unwrap();
+    let mut transfer=RemoteOrdinaryEndpoint::transfer(server.handle(),target.as_handle()).unwrap();
+    let remote=transfer.remote_value();
+    transfer.release_after_verified_receipt().unwrap();
+    assert_eq!(transfer.remote_value(),0);
+    assert!(transfer.release_after_verified_receipt().is_err());
+    drop(transfer);
+    // Dropping a transferred ticket must not close the host's owned slot.
+    let mut copied=ptr::null_mut();
+    assert_ne!(unsafe{
+        DuplicateHandle(target.as_raw_handle(),remote as *mut _,
+            GetCurrentProcess(),&mut copied,0,0,DUPLICATE_SAME_ACCESS)
+    },0);
+    assert_ne!(unsafe{CompareObjectHandles(server.handle().as_raw_handle(),copied)},0);
+    drop(unsafe{OwnedHandle::from_raw_handle(copied)});
+    // The receiving service owns ordinary terminal cleanup after ACK.
+    let mut reclaimed=ptr::null_mut();
+    assert_ne!(unsafe{
+        DuplicateHandle(target.as_raw_handle(),remote as *mut _,
+            GetCurrentProcess(),&mut reclaimed,0,0,
+            DUPLICATE_SAME_ACCESS|windows_sys::Win32::Foundation::DUPLICATE_CLOSE_SOURCE)
+    },0);
+    drop(unsafe{OwnedHandle::from_raw_handle(reclaimed)});
+    let mut stale=ptr::null_mut();
+    assert_eq!(unsafe{
+        DuplicateHandle(target.as_raw_handle(),remote as *mut _,
+            GetCurrentProcess(),&mut stale,0,0,DUPLICATE_SAME_ACCESS)
+    },0);
 }
