@@ -569,3 +569,62 @@ test('main-channel failed native retirement permanently seals reuse until indepe
     new AbortController().signal)).structuredContent.error.code,
     'E_COMPUTER_AUTHORITY_UNAVAILABLE');
 });
+
+
+test('official main tunnel reaches isolated legacy process and only protected ingress owns scoped authority',{timeout:60000},async()=>{
+  const {startProtectedMainIngressEndpoint}=await import('../../dist/security/protected-main-ingress.js');
+  const {StdioClientTransport}=await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const isolated=await mkdtemp(path.join(tmpdir(),'rdc-isolated-main-'));
+  const ownerSignal=new AbortController();
+  const transport=new StdioClientTransport({
+    command:process.execPath,args:['dist/index.js','--no-onboarding'],
+    cwd:path.resolve(import.meta.dirname,'../..'),stderr:'ignore',
+    env:{...process.env,HOME:isolated,USERPROFILE:isolated,APPDATA:path.join(isolated,'appdata'),
+      LOCALAPPDATA:path.join(isolated,'localappdata'),DESKTOP_COMMANDER_CONFIG_DIR:path.join(isolated,'config'),
+      DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1',NODE_OPTIONS:'',PUPPETEER_SKIP_DOWNLOAD:'1',
+      OPENCODE_GATEWAY_RDC_BRIDGE_TOKEN_FILE:path.join(isolated,'no-bridge-token'),DC_FLAG_URL:'http://127.0.0.1:9/'},
+  });
+  let endpoint;
+  let submitted=0;
+  let retired=0;
+  const act={snapshotId:'a'.repeat(32),elementId:'e1',kind:'invoke'};
+  try{
+    await transportFixture.withOfficialTunnelSdk(process.env.JDC_T011_OFFICIAL_TUNNEL_BIN,
+      async pki=>{
+        endpoint=await startProtectedMainIngressEndpoint(pki,transport,0,ownerSignal.signal);
+        return endpoint;
+      },
+      ()=>assert.equal(submitted,0),
+      async sdk=>{
+        const names=(await sdk.listTools()).tools.map(t=>t.name);
+        assert.equal(new Set(names).size,names.length);
+        for(const name of ['tunnel_probe','read_file','computer_inspect','computer_inspect_scoped','computer_interact']){
+          assert.ok(names.includes(name),name);
+        }
+        const ordinary=await sdk.callTool({name:'tunnel_probe',arguments:{challenge:'a'.repeat(32)}});
+        assert.equal(ordinary.structuredContent.challenge,'a'.repeat(32));
+        const denied=await sdk.callTool({name:'computer_interact',arguments:act,_meta:{consent:true}});
+        assert.equal(denied.structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+        assert.equal(submitted,0);
+        const grant=new AbortController();
+        endpoint.admit({signal:grant.signal,execute:async()=>{submitted++;return {status:'applied'}},close(){retired++}});
+        assert.equal((await sdk.callTool({name:'computer_interact',arguments:act})).structuredContent.status,'applied');
+        grant.abort();
+        await endpoint.revoke();
+        assert.equal(retired,1);
+        assert.equal(submitted,1);
+        assert.equal((await sdk.callTool({name:'computer_interact',arguments:act})).structuredContent.error.code,
+          'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+        const probe=await sdk.callTool({name:'tunnel_probe',arguments:{challenge:'b'.repeat(32)}});
+        assert.equal(probe.structuredContent.challenge,'b'.repeat(32));
+        assert.equal(probe.structuredContent.runtimeInstanceId,ordinary.structuredContent.runtimeInstanceId);
+      });
+    await endpoint.closed;
+    assert.equal(retired,1);
+  }finally{
+    ownerSignal.abort();
+    await endpoint?.close().catch(()=>{});
+    await transport.close().catch(()=>{});
+    await rm(isolated,{recursive:true,force:true});
+  }
+});
