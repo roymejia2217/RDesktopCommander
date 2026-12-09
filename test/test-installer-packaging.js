@@ -457,3 +457,11 @@ test('Windows installer refuses an artifact lacking the native-issued ordinary M
   assert.doesNotThrow(() => validateInstallerInput(valid('linux-x64')),
     'the Windows-only installed child must not alter the Linux artifact contract');
 });
+
+test('Windows installed runtime verifies ordinary WTS host presence and complete uninstall', async () => {
+  const acceptance = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  assert.match(acceptance, /Installed ordinary WTS host missing/,
+    'installed per-user candidate must retain ordinary MCP bootstrap');
+  assert.match(acceptance, /Ordinary WTS host remains after uninstall/,
+    'the same installed file must be removed by native Windows uninstaller');
+});
