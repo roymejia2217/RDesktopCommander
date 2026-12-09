@@ -280,26 +280,15 @@ begin
   Result := (ResultCode = 0);
 end;
 
-function InitializeUninstall: Boolean;
+{ A clean protected installation must not need to start a privileged
+  native retirement coordinator. Complete absence is proven with the same
+  fail-closed filesystem and SCM observations used after real retirement.
+  Unknown/error states never count as absence. }
+function ProtectedInteractionResourcesAbsent: Boolean;
 begin
-  Result := False;
-  { The native coordinator owns and releases the commissioning mutex on each
-    bounded retirement transition. Never hold the Inno mutex while executing
-    the child, or the two trusted owners would deadlock. }
-  if not RunNativeInteractionRetirement then begin
-    Log('E_PROTECTED_INTERACTION_NATIVE_RETIREMENT_FAILED');
-    SuppressibleMsgBox('The owned Computer Use resources could not be verified and retired. The installation is preserved.', mbError, MB_OK, IDOK);
-    exit;
-  end;
-  if not AcquireInteractionLock then begin
-    Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
-    exit;
-  end;
-  { Never abandon or silently remove independently owned enrollment state. }
   Result := CommissioningObjectAbsent(ExpandConstant('{app}\interaction-services.receipt')) and
             { The native ownership ledger and client TLS secrets live under
-              the OS machine-private namespace, never Program Files. The
-              uninstaller refuses any protected residue until native retirement. }
+              the OS machine-private namespace, never Program Files. }
             CommissioningObjectAbsent(ExpandConstant('{commonappdata}\RDesktopCommander\ComputerUse')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.json')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-policy.pending')) and
@@ -307,6 +296,30 @@ begin
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-host\pki.pending')) and
             CommissioningObjectAbsent(ExpandConstant('{app}\interaction-commission\enrollment-inbox')) and
             InteractionServicesAbsent;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := False;
+  { Native retirement is necessary only when an owned resource remains or
+    an absence probe fails. An unrecognized object never authorizes deletion.
+    Never hold the Inno mutex while executing the native coordinator, since
+    each owner acquires and releases the same kernel mutex independently. }
+  if not ProtectedInteractionResourcesAbsent then begin
+    if not RunNativeInteractionRetirement then begin
+      Log('E_PROTECTED_INTERACTION_NATIVE_RETIREMENT_FAILED');
+      SuppressibleMsgBox('The owned Computer Use resources could not be verified and retired. The installation is preserved.', mbError, MB_OK, IDOK);
+      exit;
+    end;
+  end;
+  if not AcquireInteractionLock then begin
+    Log('E_PROTECTED_INTERACTION_COMMISSIONING_BUSY');
+    exit;
+  end;
+  { Recheck the entire native/private state under the installer mutex.
+    A concurrent provisioning attempt cannot make a clean-check authoritative
+    once resources have been created: refuse the uninstall if anything remains. }
+  Result := ProtectedInteractionResourcesAbsent;
   if not Result then begin
     ReleaseInteractionLock;
     Log('E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED');

@@ -54,7 +54,7 @@ test('protected uninstall accepts missing Windows parent directories but never a
     'access denied must never be treated as an absent private resource');
 });
 
-test('protected Inno uninstall runs native receipt-owned retirement before taking the commissioning mutex', () => {
+test('protected Inno uninstall performs required native retirement before taking the commissioning mutex', () => {
   const begin = installer.indexOf('function InitializeUninstall: Boolean;');
   const end = installer.indexOf('function PrepareToInstall(', begin);
   assert.ok(begin > 0 && end > begin, 'protected uninstall code missing');
@@ -68,8 +68,28 @@ test('protected Inno uninstall runs native receipt-owned retirement before takin
   assert.match(installer, /--installer-retire/);
   assert.match(installer, /ResultCode = 0/);
   assert.match(installer, /E_PROTECTED_INTERACTION_NATIVE_RETIREMENT_FAILED/);
-  assert.match(body, /CommissioningObjectAbsent\(ExpandConstant\('\{commonappdata\}\\RDesktopCommander\\ComputerUse'\)\)/);
-  assert.match(body, /InteractionServicesAbsent/);
+  const observation = installer.slice(installer.indexOf('function ProtectedInteractionResourcesAbsent: Boolean;'), begin);
+  assert.match(observation, /CommissioningObjectAbsent\(ExpandConstant\('\{commonappdata\}\\RDesktopCommander\\ComputerUse'\)\)/);
+  assert.match(observation, /InteractionServicesAbsent/);
+});
+
+test('clean protected uninstall skips native retirement only after a complete negative resource observation and rechecks under mutex', () => {
+  const helperStart = installer.indexOf('function ProtectedInteractionResourcesAbsent: Boolean;');
+  const init = installer.indexOf('function InitializeUninstall: Boolean;');
+  const after = installer.indexOf('function PrepareToInstall(', init);
+  assert.ok(helperStart > 0 && init > helperStart && after > init,
+    'protected resource observation must precede the guarded retirement');
+  const observation = installer.slice(helperStart, init);
+  for (const artifact of ['interaction-services.receipt', 'interaction-policy.json',
+    'interaction-policy.pending', 'interaction-host\\pki', 'interaction-host\\pki.pending',
+    'interaction-commission\\enrollment-inbox', 'RDesktopCommander\\ComputerUse']) {
+    assert.ok(observation.includes(artifact), `missing protected artifact: ${artifact}`);
+  }
+  assert.match(observation, /InteractionServicesAbsent/);
+  const body = installer.slice(init, after);
+  assert.match(body, /if not ProtectedInteractionResourcesAbsent then begin\s+if not RunNativeInteractionRetirement then begin/);
+  assert.match(body, /if not AcquireInteractionLock then begin[\s\S]*Result := ProtectedInteractionResourcesAbsent;/);
+  assert.match(body, /if not Result then begin[\s\S]*E_PROTECTED_INTERACTION_DECOMMISSION_REQUIRED/);
 });
 
 test('native installed coordinator allows silent installer retirement only with actual elevated administrator token', () => {

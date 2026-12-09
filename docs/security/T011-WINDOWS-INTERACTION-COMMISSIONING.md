@@ -145,11 +145,14 @@ The ordinary unselected Computer Use task does not enter that failure state.
 A nonzero installer exit does not falsely claim that the base package was
 rolled back: any owner-verifiable remainder stays installed for safe recovery.
 
-The normal protected Inno uninstaller now calls the same native registrar
-with `--installer-retire` before taking the commissioning mutex. Only an
-elevated local Windows administrator can enter that noninteractive path.
-Native service quiescence and exact-owned receipt/LSA/SAM/PKI retirement
-run first; Inno then reacquires the lock and independently verifies no
+The protected Inno uninstaller first observes the complete protected
+receipt, policy, enrollment, private-root and SCM service set. If every
+resource is demonstrably absent, the clean installation needs no native
+retirement process. A present resource or an unknown/denied observation
+instead requires the same native registrar's `--installer-retire` path;
+only an elevated local Windows administrator can enter it. Native service
+quiescence and exact-owned receipt/LSA/SAM/PKI retirement run when needed.
+Inno then acquires its commissioning mutex and independently rechecks that no
 services, enrollment, policy or ProgramData private root remain. If either
 native retirement or that independent inventory fails, the package and
 remaining ownership evidence are preserved, not falsely declared removed.
