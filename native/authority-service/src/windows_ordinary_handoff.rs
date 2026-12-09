@@ -97,6 +97,22 @@ impl RemoteOrdinaryEndpoint {
         self.remote.map(|value|value as usize).unwrap_or(0)
     }
 
+    /// Only after the authenticated SCM receiver has sent an exact receipt
+    /// (and the issuer has rechecked that receiver's pinned OS identity)
+    /// does the issuer relinquish the remote handle-table entry. At that
+    /// point the receiver must already hold the slot as an OwnedHandle.
+    ///
+    /// The method itself is not an authority check: callers MUST verify
+    /// the receipt through the protected pipe before calling it.
+    pub(crate) fn release_after_verified_receipt(&mut self) -> Result<(), IdentityDenied> {
+        if self.remote.is_none() ||
+            unsafe { WaitForSingleObject(self.target.as_raw_handle(),0) } != WAIT_TIMEOUT {
+            return Err(IdentityDenied);
+        }
+        self.remote.take();
+        Ok(())
+    }
+
     /// Consume the host SCM process's temporary copy after explicit host
     /// receipt. Its independently inherited Node child copy stays live
     /// until the source owner's kernel DisconnectNamedPipe retirement.
