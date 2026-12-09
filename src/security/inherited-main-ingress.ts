@@ -13,7 +13,8 @@ const consumed = new WeakSet<Readable | Writable>();
 /**
  * Attach one independently authenticated native owner channel after the
  * protected listener is ready. R announces readiness, G releases exactly
- * one lease after the native owner confirms consent. EOF, malformed bytes,
+ * one lease after the native owner confirms consent; A acknowledges admission.
+ * EOF, malformed bytes,
  * cancellation and unknown outcomes permanently retire this channel.
  *
  * R/G are sequencing, NOT authentication. The caller must obtain the
@@ -48,17 +49,20 @@ export function attachIssuedNativeLease(
         subscription?.[Symbol.dispose]();
         resolveAdmission('denied');
         closing = Promise.resolve().then(async () => {
-            session?.close();
             const results = await Promise.allSettled([...new Set<Readable | Writable>([input, output])].map(closeOwnedStream));
             if (results.some(result => result.status === 'rejected')) throw Error('E_MAIN_NATIVE_SHUTDOWN');
         });
+        // Fence synchronous dispatch before returning to the event loop.
+        // The installed promise makes callbacks from session.close reentrant.
+        session?.close();
         void closing.then(resolveClosed, rejectClosed);
         return closing;
     };
     const retire = () => { void close().catch(() => {}); };
     const receive = () => {
         if (phase !== 'pending' || !ready) return;
-        const marker: unknown = input.read();
+        let marker: unknown;
+        try { marker = input.read(); } catch { retire(); return; }
         if (marker === null) return;
         if (!Buffer.isBuffer(marker) || !marker.equals(Buffer.from('G')) || ownerSignal.aborted) {
             retire();
@@ -78,7 +82,12 @@ export function attachIssuedNativeLease(
             }));
             if (ownedSession.signal.aborted || ownerSignal.aborted) throw Error();
             phase = 'admitted';
-            resolveAdmission('admitted');
+            // Queue A before any external action can enter this event loop.
+            // The native relay waits for this exact byte before reading frames.
+            output.write(Buffer.from('A'), error => {
+                if (error || ownedSession.signal.aborted || ownerSignal.aborted) return retire();
+                resolveAdmission('admitted');
+            });
         } catch { retire(); }
     };
     input.on('error', retire);
@@ -93,11 +102,13 @@ export function attachIssuedNativeLease(
     else {
         // Do not accept G until the R write has completed. Any G that
         // arrives while that write drains remains buffered, not dispatched.
-        output.write(Buffer.from('R'), error => {
-            if (error || ownerSignal.aborted) return retire();
-            ready = true;
-            receive();
-        });
+        try {
+            output.write(Buffer.from('R'), error => {
+                if (error || ownerSignal.aborted) return retire();
+                ready = true;
+                receive();
+            });
+        } catch { retire(); }
     }
     return Object.freeze({ admission, closed, close });
 }
