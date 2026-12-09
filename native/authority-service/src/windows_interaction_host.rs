@@ -244,26 +244,38 @@ impl HostPayload {
     }
 }
 
-
 fn write_launcher_control(
     pipe: &OwnedHandle,
     revocation: &SessionRevocation,
     end: Instant,
     bytes: &[u8],
 ) -> Result<(), IdentityDenied> {
-    if bytes.is_empty() || bytes.len()>16 || revocation.is_revoked(){
+    if bytes.is_empty() || bytes.len() > 16 || revocation.is_revoked() {
         return Err(IdentityDenied);
     }
-    let event=io::event()?;
-    let mut ov: OVERLAPPED=unsafe{std::mem::zeroed()};
-    ov.hEvent=event.as_raw_handle();
-    let started=unsafe {
-        WriteFile(pipe.as_raw_handle(),bytes.as_ptr(),bytes.len() as u32,ptr::null_mut(),&mut ov)
+    let event = io::event()?;
+    let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+    ov.hEvent = event.as_raw_handle();
+    let started = unsafe {
+        WriteFile(
+            pipe.as_raw_handle(),
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            ptr::null_mut(),
+            &mut ov,
+        )
     };
     if io::finish_cancellable(
-        pipe.as_handle(),&mut ov,started,io::remaining(end)?,
-        Some(revocation.event()),|_|{},
-    )? != bytes.len() {return Err(IdentityDenied);}
+        pipe.as_handle(),
+        &mut ov,
+        started,
+        io::remaining(end)?,
+        Some(revocation.event()),
+        |_| {},
+    )? != bytes.len()
+    {
+        return Err(IdentityDenied);
+    }
     Ok(())
 }
 
@@ -281,74 +293,103 @@ fn connect_launcher(
         .open_service(LAUNCHER, ServiceAccess::QUERY_STATUS)
         .map_err(|_| IdentityDenied)?;
     let status = service.query_status().map_err(|_| IdentityDenied)?;
-    let pid = status.process_id.filter(|pid| *pid != 0).ok_or(IdentityDenied)?;
+    let pid = status
+        .process_id
+        .filter(|pid| *pid != 0)
+        .ok_or(IdentityDenied)?;
     if status.current_state != ServiceState::Running
-        || status.service_type != ServiceType::OWN_PROCESS {
+        || status.service_type != ServiceType::OWN_PROCESS
+    {
         return Err(IdentityDenied);
     }
     let raw = unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid)
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
     };
-    if raw.is_null(){return Err(IdentityDenied);}
-    let process=unsafe {OwnedHandle::from_raw_handle(raw)};
+    if raw.is_null() {
+        return Err(IdentityDenied);
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
     windows_token::require_interaction_launcher_process_identity(process.as_handle())
-        .map_err(|_|IdentityDenied)?;
+        .map_err(|_| IdentityDenied)?;
     let name: Vec<u16> = r"\\.\pipe\RDesktopCommander.InteractionHost.v1"
-        .encode_utf16().chain(Some(0)).collect();
-    let raw=unsafe {
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let raw = unsafe {
         CreateFileW(
-            name.as_ptr(),FILE_READ_DATA|FILE_WRITE_DATA|FILE_READ_ATTRIBUTES|SYNCHRONIZE,
-            0,ptr::null(),OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,
+            name.as_ptr(),
+            FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            0,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
             ptr::null_mut(),
         )
     };
-    if raw.is_null()||raw==INVALID_HANDLE_VALUE {return Err(IdentityDenied);}
-    let pipe=unsafe{OwnedHandle::from_raw_handle(raw)};
-    let attest=||{
-        let status=service.query_status().map_err(|_|IdentityDenied)?;
-        let mut server=0;
-        if revocation.is_revoked() || status.current_state!=ServiceState::Running ||
-            status.process_id!=Some(pid) ||
-            unsafe {GetNamedPipeServerProcessId(pipe.as_raw_handle(),&mut server)}==0 ||
-            server!=pid ||
-            unsafe {GetProcessId(process.as_raw_handle())}!=pid ||
-            unsafe {WaitForSingleObject(process.as_raw_handle(),0)}!=WAIT_TIMEOUT {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(IdentityDenied);
+    }
+    let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let attest = || {
+        let status = service.query_status().map_err(|_| IdentityDenied)?;
+        let mut server = 0;
+        if revocation.is_revoked()
+            || status.current_state != ServiceState::Running
+            || status.process_id != Some(pid)
+            || unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server) } == 0
+            || server != pid
+            || unsafe { GetProcessId(process.as_raw_handle()) } != pid
+            || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != WAIT_TIMEOUT
+        {
             return Err(IdentityDenied);
         }
         windows_token::require_interaction_launcher_process_identity(process.as_handle())
-            .map_err(|_|IdentityDenied)
+            .map_err(|_| IdentityDenied)
     };
     attest()?;
-    let end=io::deadline(Duration::from_secs(10))?;
-    write_launcher_control(&pipe,revocation,end,b"H")?;
-    let mut header=[0u8;2];
+    let end = io::deadline(Duration::from_secs(10))?;
+    write_launcher_control(&pipe, revocation, end, b"H")?;
+    let mut header = [0u8; 2];
     io::read_checked_cancellable(
-        pipe.as_handle(),&mut header,end,Some(revocation.event()),
-        &mut |_| {},&attest,
+        pipe.as_handle(),
+        &mut header,
+        end,
+        Some(revocation.event()),
+        &mut |_| {},
+        &attest,
     )?;
     let ordinary = match header {
-        [b'A',b'C']=>None,
-        [b'A',b'M']=>{
-            let mut rest=[0u8;8];
+        [b'A', b'C'] => None,
+        [b'A', b'M'] => {
+            let mut rest = [0u8; 8];
             io::read_checked_cancellable(
-                pipe.as_handle(),&mut rest,end,Some(revocation.event()),
-                &mut |_|{},&attest,
+                pipe.as_handle(),
+                &mut rest,
+                end,
+                Some(revocation.event()),
+                &mut |_| {},
+                &attest,
             )?;
-            let mut frame=[0u8;10];
+            let mut frame = [0u8; 10];
             frame[..2].copy_from_slice(&header);
             frame[2..].copy_from_slice(&rest);
-            let HostRelease::Main(remote)=HostRelease::decode(&frame)? else {
+            let HostRelease::Main(remote) = HostRelease::decode(&frame)? else {
                 return Err(IdentityDenied);
             };
-            let handle=remote as windows_sys::Win32::Foundation::HANDLE;
-            let mut server=0u32;
-            let mut validate=|| {
-                if handle.is_null() || handle==INVALID_HANDLE_VALUE ||
-                    unsafe{GetFileType(handle)}!=FILE_TYPE_PIPE ||
-                    unsafe{CompareObjectHandles(handle,pipe.as_raw_handle())}!=0 ||
-                    unsafe{GetNamedPipeServerProcessId(handle,&mut server)}==0 ||
-                    server!=pid {
+            let handle = remote as windows_sys::Win32::Foundation::HANDLE;
+            let mut server = 0u32;
+            let mut validate = || {
+                if handle.is_null()
+                    || handle == INVALID_HANDLE_VALUE
+                    || unsafe { GetFileType(handle) } != FILE_TYPE_PIPE
+                    || unsafe { CompareObjectHandles(handle, pipe.as_raw_handle()) } != 0
+                    || unsafe { GetNamedPipeServerProcessId(handle, &mut server) } == 0
+                    || server != pid
+                {
                     return Err(IdentityDenied);
                 }
                 attest()
@@ -356,22 +397,28 @@ fn connect_launcher(
             validate()?;
             // The native issuer retains the remote slot until the host has
             // verified this actual kernel object and sent a bounded receipt.
-            write_launcher_control(&pipe,revocation,end,b"B")?;
-            let mut acknowledgement=[0u8;1];
+            write_launcher_control(&pipe, revocation, end, b"B")?;
+            let mut acknowledgement = [0u8; 1];
             io::read_checked_cancellable(
-                pipe.as_handle(),&mut acknowledgement,end,Some(revocation.event()),
-                &mut |_|{},&attest,
+                pipe.as_handle(),
+                &mut acknowledgement,
+                end,
+                Some(revocation.event()),
+                &mut |_| {},
+                &attest,
             )?;
-            if acknowledgement!=*b"O" {return Err(IdentityDenied);}
+            if acknowledgement != *b"O" {
+                return Err(IdentityDenied);
+            }
             validate()?;
             // O is the exact ownership-transfer witness. Do not adopt
             // before it; otherwise issuer-side cleanup would double-close.
-            Some(unsafe{OwnedHandle::from_raw_handle(handle)})
-        },
-        _=>return Err(IdentityDenied),
+            Some(unsafe { OwnedHandle::from_raw_handle(handle) })
+        }
+        _ => return Err(IdentityDenied),
     };
     attest()?;
-    Ok((pipe,process,ordinary))
+    Ok((pipe, process, ordinary))
 }
 
 fn startup_live(
@@ -536,12 +583,21 @@ fn run_host(
     ];
     let mut child = match ordinary.as_ref() {
         Some(ordinary) => IssuedClient::launch_interaction_host_main(
-            &payload.node,OsStr::new(&command),&environment,
-            endpoint.as_handle(),ordinary.as_handle(),diagnostics.as_handle(),&job,
+            &payload.node,
+            OsStr::new(&command),
+            &environment,
+            endpoint.as_handle(),
+            ordinary.as_handle(),
+            diagnostics.as_handle(),
+            &job,
         )?,
         None => IssuedClient::launch_interaction_host(
-            &payload.node,OsStr::new(&command),&environment,
-            endpoint.as_handle(),diagnostics.as_handle(),&job,
+            &payload.node,
+            OsStr::new(&command),
+            &environment,
+            endpoint.as_handle(),
+            diagnostics.as_handle(),
+            &job,
         )?,
     };
     *stage = HostStage::Resume;

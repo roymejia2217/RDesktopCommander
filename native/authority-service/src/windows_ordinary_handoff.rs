@@ -13,12 +13,12 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        DuplicateHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
-        DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        DuplicateHandle, GetHandleInformation, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS,
+        HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{
-        GetFileType, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_TYPE_PIPE,
-        FILE_WRITE_DATA, SYNCHRONIZE,
+        GetFileType, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_TYPE_PIPE, FILE_WRITE_DATA,
+        SYNCHRONIZE,
     },
     System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, GetProcessId, WaitForSingleObject,
@@ -29,35 +29,43 @@ use windows_sys::Win32::{
 /// A *private already-authenticated* launcher-to-host capability receipt.
 /// The encoded HANDLE is meaningful only in the destination process's
 /// private Windows handle table; this is NEVER permission by itself.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostRelease {
     ComputerOnly,
     Main(usize),
 }
 impl HostRelease {
-    pub(crate) fn encode(self) -> Result<Vec<u8>,IdentityDenied> {
+    pub(crate) fn encode(self) -> Result<Vec<u8>, IdentityDenied> {
         match self {
             Self::ComputerOnly => Ok(b"AC".to_vec()),
             Self::Main(value) => {
-                if value==0 || value==usize::MAX { return Err(IdentityDenied); }
-                let mut frame=Vec::with_capacity(10);
+                if value == 0 || value == usize::MAX {
+                    return Err(IdentityDenied);
+                }
+                let mut frame = Vec::with_capacity(10);
                 frame.extend_from_slice(b"AM");
-                frame.extend_from_slice(&u64::try_from(value).map_err(|_|IdentityDenied)?.to_le_bytes());
+                frame.extend_from_slice(
+                    &u64::try_from(value)
+                        .map_err(|_| IdentityDenied)?
+                        .to_le_bytes(),
+                );
                 Ok(frame)
             }
         }
     }
 
-    pub(crate) fn decode(bytes:&[u8])->Result<Self,IdentityDenied>{
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityDenied> {
         match bytes {
-            b"AC"=>Ok(Self::ComputerOnly),
-            [b'A',b'M',rest @ ..] if rest.len()==8 => {
-                let value=u64::from_le_bytes(rest.try_into().map_err(|_|IdentityDenied)?);
-                let value=usize::try_from(value).map_err(|_|IdentityDenied)?;
-                if value==0 || value==usize::MAX { return Err(IdentityDenied); }
+            b"AC" => Ok(Self::ComputerOnly),
+            [b'A', b'M', rest @ ..] if rest.len() == 8 => {
+                let value = u64::from_le_bytes(rest.try_into().map_err(|_| IdentityDenied)?);
+                let value = usize::try_from(value).map_err(|_| IdentityDenied)?;
+                if value == 0 || value == usize::MAX {
+                    return Err(IdentityDenied);
+                }
                 Ok(Self::Main(value))
-            },
-            _=>Err(IdentityDenied),
+            }
+            _ => Err(IdentityDenied),
         }
     }
 }
@@ -81,10 +89,10 @@ impl RemoteOrdinaryEndpoint {
     ) -> Result<Self, IdentityDenied> {
         crate::windows_token::verify_interaction_host_process_identity(process)
             .map_err(|_| IdentityDenied)?;
-        let ticket = Self::transfer(pipe,process)?;
+        let ticket = Self::transfer(pipe, process)?;
         crate::windows_token::verify_interaction_host_process_identity(process)
             .map_err(|_| IdentityDenied)?;
-        if unsafe { WaitForSingleObject(process.as_raw_handle(),0) } != WAIT_TIMEOUT {
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != WAIT_TIMEOUT {
             return Err(IdentityDenied);
         }
         Ok(ticket)
@@ -93,54 +101,72 @@ impl RemoteOrdinaryEndpoint {
     pub(crate) fn transfer(
         pipe: BorrowedHandle<'_>,
         process: BorrowedHandle<'_>,
-    ) -> Result<Self,IdentityDenied>{
-        let origin=pipe.as_raw_handle();
-        let process=process.as_raw_handle();
-        let current=unsafe { GetCurrentProcess() };
-        let mut flags=0u32;
-        if origin.is_null() ||
-            origin == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE ||
-            process.is_null() ||
-            process == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE ||
-            unsafe { GetFileType(origin) } != FILE_TYPE_PIPE ||
-            unsafe { GetHandleInformation(origin,&mut flags) } == 0 ||
-            flags & HANDLE_FLAG_INHERIT != 0 {
+    ) -> Result<Self, IdentityDenied> {
+        let origin = pipe.as_raw_handle();
+        let process = process.as_raw_handle();
+        let current = unsafe { GetCurrentProcess() };
+        let mut flags = 0u32;
+        if origin.is_null()
+            || origin == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+            || process.is_null()
+            || process == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+            || unsafe { GetFileType(origin) } != FILE_TYPE_PIPE
+            || unsafe { GetHandleInformation(origin, &mut flags) } == 0
+            || flags & HANDLE_FLAG_INHERIT != 0
+        {
             return Err(IdentityDenied);
         }
-        let mut owned_target=ptr::null_mut();
+        let mut owned_target = ptr::null_mut();
         // Require the source handle to already possess DUP_HANDLE rights;
         // a mere PROCESS_QUERY right cannot transfer any handles.
         if unsafe {
             DuplicateHandle(
-                current,process,current,&mut owned_target,
+                current,
+                process,
+                current,
+                &mut owned_target,
                 PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,0,
+                0,
+                0,
             )
-        } == 0 || owned_target.is_null(){
+        } == 0
+            || owned_target.is_null()
+        {
             return Err(IdentityDenied);
         }
-        let target=unsafe { OwnedHandle::from_raw_handle(owned_target) };
-        let pid=unsafe { GetProcessId(target.as_raw_handle()) };
-        if pid==0 || pid==unsafe{GetCurrentProcessId()} ||
-            unsafe { WaitForSingleObject(target.as_raw_handle(),0) } != WAIT_TIMEOUT {
+        let target = unsafe { OwnedHandle::from_raw_handle(owned_target) };
+        let pid = unsafe { GetProcessId(target.as_raw_handle()) };
+        if pid == 0
+            || pid == unsafe { GetCurrentProcessId() }
+            || unsafe { WaitForSingleObject(target.as_raw_handle(), 0) } != WAIT_TIMEOUT
+        {
             return Err(IdentityDenied);
         }
-        let mut remote=ptr::null_mut();
+        let mut remote = ptr::null_mut();
         // Reduce the target's rights to ordinary bidirectional stream I/O,
         // never WRITE_DAC/WRITE_OWNER or FILE_CREATE_PIPE_INSTANCE. The
         // issuer retains the original full server handle for kernel revoke.
-        if unsafe{
+        if unsafe {
             DuplicateHandle(
-                current,origin,target.as_raw_handle(),&mut remote,
+                current,
+                origin,
+                target.as_raw_handle(),
+                &mut remote,
                 FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                0,0,
+                0,
+                0,
             )
-        } == 0 || remote.is_null() {
+        } == 0
+            || remote.is_null()
+        {
             return Err(IdentityDenied);
         }
-        let mut ticket=Self {target,remote:Some(remote)};
-        if unsafe { WaitForSingleObject(ticket.target.as_raw_handle(),0) } != WAIT_TIMEOUT {
-            let _=ticket.retire();
+        let mut ticket = Self {
+            target,
+            remote: Some(remote),
+        };
+        if unsafe { WaitForSingleObject(ticket.target.as_raw_handle(), 0) } != WAIT_TIMEOUT {
+            let _ = ticket.retire();
             return Err(IdentityDenied);
         }
         Ok(ticket)
@@ -148,8 +174,8 @@ impl RemoteOrdinaryEndpoint {
 
     /// This is an opaque process-relative HANDLE slot for an authenticated
     /// service channel, NEVER a transferable authorization token.
-    pub(crate) fn remote_value(&self)->usize{
-        self.remote.map(|value|value as usize).unwrap_or(0)
+    pub(crate) fn remote_value(&self) -> usize {
+        self.remote.map(|value| value as usize).unwrap_or(0)
     }
 
     /// Only after the authenticated SCM receiver has sent an exact receipt
@@ -160,8 +186,9 @@ impl RemoteOrdinaryEndpoint {
     /// The method itself is not an authority check: callers MUST verify
     /// the receipt through the protected pipe before calling it.
     pub(crate) fn release_after_verified_receipt(&mut self) -> Result<(), IdentityDenied> {
-        if self.remote.is_none() ||
-            unsafe { WaitForSingleObject(self.target.as_raw_handle(),0) } != WAIT_TIMEOUT {
+        if self.remote.is_none()
+            || unsafe { WaitForSingleObject(self.target.as_raw_handle(), 0) } != WAIT_TIMEOUT
+        {
             return Err(IdentityDenied);
         }
         self.remote.take();
@@ -171,20 +198,27 @@ impl RemoteOrdinaryEndpoint {
     /// Consume the host SCM process's temporary copy after explicit host
     /// receipt. Its independently inherited Node child copy stays live
     /// until the source owner's kernel DisconnectNamedPipe retirement.
-    pub(crate) fn retire(&mut self)->Result<(),IdentityDenied>{
-        let Some(remote)=self.remote.take() else { return Err(IdentityDenied); };
-        let mut local=ptr::null_mut();
-        let status=unsafe {
+    pub(crate) fn retire(&mut self) -> Result<(), IdentityDenied> {
+        let Some(remote) = self.remote.take() else {
+            return Err(IdentityDenied);
+        };
+        let mut local = ptr::null_mut();
+        let status = unsafe {
             DuplicateHandle(
-                self.target.as_raw_handle(),remote,GetCurrentProcess(),&mut local,
-                0,0,DUPLICATE_SAME_ACCESS|DUPLICATE_CLOSE_SOURCE,
+                self.target.as_raw_handle(),
+                remote,
+                GetCurrentProcess(),
+                &mut local,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
             )
         };
-        if status==0 || local.is_null(){
+        if status == 0 || local.is_null() {
             // Win32 closes the source even when DUPLICATE_CLOSE_SOURCE
             // reports an error. An exited target has itself closed all
             // handles; never retry a potentially reused numeric HANDLE.
-            if unsafe { WaitForSingleObject(self.target.as_raw_handle(),0) } == WAIT_OBJECT_0 {
+            if unsafe { WaitForSingleObject(self.target.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
                 return Ok(());
             }
             return Err(IdentityDenied);
@@ -194,11 +228,13 @@ impl RemoteOrdinaryEndpoint {
     }
 }
 impl Drop for RemoteOrdinaryEndpoint {
-    fn drop(&mut self){
-        if self.remote.is_some() { let _=self.retire(); }
+    fn drop(&mut self) {
+        if self.remote.is_some() {
+            let _ = self.retire();
+        }
     }
 }
 
 #[cfg(test)]
-#[path="windows_ordinary_handoff_tests.rs"]
+#[path = "windows_ordinary_handoff_tests.rs"]
 mod tests;

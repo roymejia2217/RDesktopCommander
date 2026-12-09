@@ -569,19 +569,21 @@ fn exercise_inherited_main_channels(persistent: bool, installed: bool) {
     // or real operator consent; kernel duplex/mTLS/official SDK are real.
     let bundle = if installed {
         assert!(!persistent);
-        let staged=temp.path().join("interaction-host");
-        let staged_dist=staged.join("dist");
-        let staged_pki=staged.join("pki");
+        let staged = temp.path().join("interaction-host");
+        let staged_dist = staged.join("dist");
+        let staged_pki = staged.join("pki");
         std::fs::create_dir_all(&staged_dist).unwrap();
         std::fs::create_dir_all(&staged_pki).unwrap();
-        for name in ["ca.pem","server.pem","server.key","host.pem"] {
-            std::fs::copy(temp.path().join(name),staged_pki.join(name)).unwrap();
+        for name in ["ca.pem", "server.pem", "server.key", "host.pem"] {
+            std::fs::copy(temp.path().join(name), staged_pki.join(name)).unwrap();
         }
-        std::fs::write(staged_pki.join("port.txt"),&port).unwrap();
-        let file=staged_dist.join("interaction-host.bundle.mjs");
-        std::fs::copy(root.join("dist/interaction-host.bundle.mjs"),&file).unwrap();
+        std::fs::write(staged_pki.join("port.txt"), &port).unwrap();
+        let file = staged_dist.join("interaction-host.bundle.mjs");
+        std::fs::copy(root.join("dist/interaction-host.bundle.mjs"), &file).unwrap();
         Some(file)
-    } else { None };
+    } else {
+        None
+    };
     let suffix = format!(
         "{}-{}",
         std::process::id(),
@@ -652,9 +654,17 @@ fn exercise_inherited_main_channels(persistent: bool, installed: bool) {
         "--host"
     };
     let command = if let Some(bundle) = &bundle {
-        format!("\"{}\" \"{}\" --issued-main",node.display(),bundle.display())
+        format!(
+            "\"{}\" \"{}\" --issued-main",
+            node.display(),
+            bundle.display()
+        )
     } else {
-        format!("\"{}\" \"{}\" {mode} {port}",node.display(),script.display())
+        format!(
+            "\"{}\" \"{}\" {mode} {port}",
+            node.display(),
+            script.display()
+        )
     };
     let system = std::env::var("SystemRoot").unwrap();
     let job = SdkJob::new_local().unwrap();

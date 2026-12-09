@@ -1537,14 +1537,17 @@ impl IssuedClient {
     ) -> Result<Self, IdentityDenied> {
         crate::windows_token::verify_interaction_host_current_identity()
             .map_err(|_| IdentityDenied)?;
-        let child=Self::launch_suspended_with_inherited_channels(
-            executable,command_line,environment,
+        let child = Self::launch_suspended_with_inherited_channels(
+            executable,
+            command_line,
+            environment,
             InheritedStandardChannels {
                 native,
-                ordinary:Some(ordinary),
+                ordinary: Some(ordinary),
                 diagnostics,
             },
-            None,Some(job.as_handle()),
+            None,
+            Some(job.as_handle()),
         )?;
         crate::windows_token::verify_interaction_host_process_identity(child.process_handle())
             .map_err(|_| IdentityDenied)?;

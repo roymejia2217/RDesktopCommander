@@ -173,20 +173,28 @@ fn wts_observation_reads_only_validated_level_one_fields() {
     assert!(unsafe { decode_observation(raw, size_of::<WTSINFOEXW>(), 7) }.is_err());
 }
 
-
 #[test]
 fn sharing_one_admitted_wts_session_never_extends_expiry_or_grants_a_second_lease() {
     let started = Instant::now();
     let original = observation(11, 200, 300);
-    let primary = SessionLease::admit_observation(original, started, Duration::from_secs(4)).unwrap();
+    let primary =
+        SessionLease::admit_observation(original, started, Duration::from_secs(4)).unwrap();
     let ordinary = primary.clone();
-    assert!(primary.check_observation(Ok(original), started + Duration::from_secs(3)).is_ok());
-    assert!(ordinary.check_observation(Ok(original), started + Duration::from_secs(4)).is_err());
-    assert!(primary.revocation().is_revoked(),
-        "all copies must share terminal expiry and cannot re-admit");
+    assert!(primary
+        .check_observation(Ok(original), started + Duration::from_secs(3))
+        .is_ok());
+    assert!(ordinary
+        .check_observation(Ok(original), started + Duration::from_secs(4))
+        .is_err());
+    assert!(
+        primary.revocation().is_revoked(),
+        "all copies must share terminal expiry and cannot re-admit"
+    );
     let fresh = SessionLease::admit_observation(original, started, Duration::from_secs(4)).unwrap();
     let other = fresh.clone();
     fresh.revoke();
-    assert!(other.check_observation(Ok(original), started).is_err(),
-        "a cloned WTS lease must not outlive native SCM STOP");
+    assert!(
+        other.check_observation(Ok(original), started).is_err(),
+        "a cloned WTS lease must not outlive native SCM STOP"
+    );
 }

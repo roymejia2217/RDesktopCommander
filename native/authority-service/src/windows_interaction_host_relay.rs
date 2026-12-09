@@ -4,10 +4,10 @@ use crate::{
     windows_bounded_pipe_io as io,
     windows_interaction_pipe::InteractionPipe,
     windows_interaction_session::{SessionLease, SessionRevocation},
-    windows_ordinary_handoff::HostRelease,
-    windows_ordinary_wts::OrdinaryWtsIssuer,
     windows_interaction_startup::{StartupBudget, StartupTiming},
     windows_issued_client::AdmittedInteractionWorker,
+    windows_ordinary_handoff::HostRelease,
+    windows_ordinary_wts::OrdinaryWtsIssuer,
     IdentityDenied,
 };
 use serde::{Deserialize, Deserializer};
@@ -281,11 +281,13 @@ pub(super) fn serve(
                 // operator admission. No synthetic status or remote MCP
                 // request may issue G. The restricted main host returns A
                 // before the launcher may enter the native relay.
-                let admission_end=io::deadline(Duration::from_secs(10))?.min(ceiling);
-                pipe.write(b"G",admission_end)?;
-                let mut admitted=[0u8;1];
-                pipe.read(&mut admitted,admission_end,&mut||peer.after_read(pipe))?;
-                if admitted!=*b"A" {return Err(IdentityDenied);}
+                let admission_end = io::deadline(Duration::from_secs(10))?.min(ceiling);
+                pipe.write(b"G", admission_end)?;
+                let mut admitted = [0u8; 1];
+                pipe.read(&mut admitted, admission_end, &mut || peer.after_read(pipe))?;
+                if admitted != *b"A" {
+                    return Err(IdentityDenied);
+                }
                 peer.check()?;
                 worker.borrow().check_live()?;
                 loop {
@@ -395,8 +397,10 @@ fn with_owned_host(
         }
         live()?;
         peer.check()?;
-        let mut offer = ordinary.as_ref()
-            .map(|owner| owner.offer_to_verified_host(peer.process.as_handle())).transpose()?;
+        let mut offer = ordinary
+            .as_ref()
+            .map(|owner| owner.offer_to_verified_host(peer.process.as_handle()))
+            .transpose()?;
         let mode = match offer.as_ref() {
             Some(ticket) => HostRelease::Main(ticket.remote_value()),
             None => HostRelease::ComputerOnly,
@@ -406,15 +410,20 @@ fn with_owned_host(
             // B is a receipt written by the independently pinned SCM
             // virtual-account host after it actually opened the target's
             // named-pipe HANDLE and verified its kernel origin.
-            let mut receipt=[0u8;1];
-            pipe.read(&mut receipt,startup_end,&mut||peer.after_read(&pipe))?;
-            if receipt!=*b"B" { return Err(IdentityDenied); }
+            let mut receipt = [0u8; 1];
+            pipe.read(&mut receipt, startup_end, &mut || peer.after_read(&pipe))?;
+            if receipt != *b"B" {
+                return Err(IdentityDenied);
+            }
             peer.check()?;
             live()?;
-            ordinary.as_ref().ok_or(IdentityDenied)?.ordinary_endpoint()?;
+            ordinary
+                .as_ref()
+                .ok_or(IdentityDenied)?
+                .ordinary_endpoint()?;
             // From this exact point the SCM host owns the remote slot.
             ticket.release_after_verified_receipt()?;
-            pipe.write(b"O",startup_end)?;
+            pipe.write(b"O", startup_end)?;
         }
         // Connection and custody are separate stages, both bounded by the
         // original lease. A slow SCM launch does not consume the entire

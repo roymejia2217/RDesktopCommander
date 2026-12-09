@@ -574,10 +574,11 @@ impl OrdinaryWtsIssuer {
         host: BorrowedHandle<'_>,
     ) -> Result<crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint, IdentityDenied> {
         self.verify_liveness()?;
-        let pipe=self.ordinary_endpoint()?;
-        let offer=crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint::transfer_verified_host(
-            pipe,host
-        )?;
+        let pipe = self.ordinary_endpoint()?;
+        let offer =
+            crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint::transfer_verified_host(
+                pipe, host,
+            )?;
         self.verify_liveness()?;
         Ok(offer)
     }
