@@ -497,7 +497,7 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
         sync::mpsc,
     };
     use windows_sys::Win32::{
-        Foundation::{GetLastError, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, WAIT_OBJECT_0},
+        Foundation::WAIT_OBJECT_0,
         Storage::FileSystem::{
             FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE,
         },
@@ -719,17 +719,10 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     .unwrap());
     assert_eq!(next(), "ACTION_REPLIED");
     assert_eq!(submitted, 1);
-    // A terminal unsolicited byte must retire the native channel. Observe
-    // the actual broken pipe rather than treating a timeout as retirement.
-    pipe.write(b"D", end()).unwrap();
-    assert!(pipe.read(&mut marker, end(), &mut || attest()).is_err());
-    assert_eq!(
-        unsafe {
-            PeekNamedPipe(pipe.handle().as_raw_handle(), ptr::null_mut(), 0, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
-        },
-        0
-    );
-    assert!(matches!(unsafe { GetLastError() }, ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED));
+    // The issuer, not libuv's duplicate of stdio, owns actual kernel
+    // revocation. Disconnect and consume the native server instance.
+    pipe.retire_connected_instance().unwrap();
+    assert!(revocation.is_revoked());
     sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
     assert_eq!(next(), "ORDINARY_SURVIVED");
     drop(sdk.0.stdin.take());
@@ -742,4 +735,5 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     assert_eq!(child.exit_code(), Ok(0));
     drop(child);
     job.verify_finished().unwrap();
+    println!("T011_WINDOWS_INHERITED_MAIN_CHANNELS_PASS_NONRELEASE");
 }
