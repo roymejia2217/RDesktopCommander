@@ -4,8 +4,6 @@
 import './bootstrap.js';
 import { Socket } from 'node:net';
 import { once } from 'node:events';
-import { createJdcServer } from './server.js';
-import { createIssuedLegacyMcpTransport } from './security/issued-legacy-mcp-transport.js';
 
 const prefix = '\\\\.\\pipe\\RDesktopCommander.OrdinaryMcp.v1.';
 const maxStartup = 30_000;
@@ -26,6 +24,13 @@ async function main(): Promise<void> {
         socket.connect(pipe);
         await once(socket, 'connect', { signal: startup });
         startup.throwIfAborted();
+        // Do not load ordinary runtime dependencies before rejecting an
+        // untrusted/stale launch shape. Fail closed immediately on bad args.
+        const [{ createJdcServer }, { createIssuedLegacyMcpTransport }] =
+            await Promise.all([
+                import('./server.js'),
+                import('./security/issued-legacy-mcp-transport.js'),
+            ]);
         const server = createJdcServer();
         await import('./command-manager.js');
         const transport = createIssuedLegacyMcpTransport(socket, socket);
