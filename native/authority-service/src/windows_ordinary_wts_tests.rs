@@ -106,8 +106,8 @@ fn authenticated_userenv_parser_preserves_user_path_without_node_injection() {
 fn native_userenv_returns_target_user_path_without_inheriting_system_secrets() {
     use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Security::{OpenProcessToken, TOKEN_QUERY, TOKEN_DUPLICATE},
-        System::Threading::GetCurrentProcess,
+        Security::{TOKEN_QUERY, TOKEN_DUPLICATE},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
     let mut raw=std::ptr::null_mut();
     assert_ne!(unsafe {
