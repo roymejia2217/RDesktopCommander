@@ -132,3 +132,55 @@ test('independent fresh native channel can be admitted only after prior retireme
         }finally{await third.close();}
     });
 });
+
+
+test('persistent native owner control requires fresh authenticated channels and preserves ordinary MCP across two grants', {timeout:15000,skip:process.platform!=='win32'}, async()=>{
+    const {createServer}=await import('node:net');
+    const {randomBytes}=await import('node:crypto');
+    const {startIssuedMainLeaseControl}=await import('../dist/security/inherited-main-ingress.js');
+    await withIngress(async({ingress,client,owner,nativeIn,nativeOut})=>{
+        const ready=once(nativeOut,'data');
+        const control=startIssuedMainLeaseControl(ingress,nativeIn,nativeOut,owner.signal);
+        assert.deepEqual((await ready)[0],Buffer.from('R'));
+        try{
+            for(let i=0;i<2;i++){
+                const id=randomBytes(16), proof=randomBytes(32);
+                const name=String.raw`\\.\pipe\RDesktopCommander.MainLease.v1.${id.toString('hex')}`;
+                const listener=createServer();
+                const accepted=once(listener,'connection');
+                listener.listen(name);
+                await once(listener,'listening');
+                let peer;
+                try{
+                    nativeIn.write(Buffer.concat([Buffer.from('I'),id,proof]));
+                    [peer]=await accepted;
+                    const hello=once(peer,'data');
+                    assert.deepEqual((await hello)[0],Buffer.from('H'));
+                    const grantReady=once(peer,'data');
+                    peer.write(proof);
+                    assert.deepEqual((await grantReady)[0],Buffer.from('R'));
+                    assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+                    const ack=once(peer,'data');
+                    peer.write('G');
+                    assert.deepEqual((await ack)[0],Buffer.from('A'));
+                    const framed=once(peer,'data');
+                    const action=call(client,'computer_interact',act);
+                    const bytes=(await framed)[0];
+                    assert.deepEqual(JSON.parse(bytes.subarray(4)),{method:'act',...act});
+                    const reply=Buffer.from('{"status":"applied"}'),header=Buffer.alloc(4);
+                    header.writeUInt32BE(reply.length);
+                    peer.write(Buffer.concat([header,reply]));
+                    assert.deepEqual((await action).structuredContent,{status:'applied'});
+                    const retired=once(nativeOut,'data');
+                    peer.destroy();
+                    assert.deepEqual((await retired)[0],Buffer.concat([Buffer.from('T'),id]));
+                    assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+                    assert.equal((await call(client,'tunnel_probe',{challenge:'c'.repeat(32)})).structuredContent.challenge,'c'.repeat(32));
+                }finally{
+                    peer?.destroy();
+                    await new Promise(resolve=>listener.close(resolve));
+                }
+            }
+        }finally{await control.close();}
+    });
+});
