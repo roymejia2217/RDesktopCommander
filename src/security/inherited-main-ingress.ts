@@ -1,5 +1,4 @@
 import { addAbortListener } from 'node:events';
-import { closeSync } from 'node:fs';
 import { Socket } from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 import { createIssuedScopedComputerSession } from '../handlers/scoped-computer.js';
@@ -114,26 +113,13 @@ export function attachIssuedNativeLease(
     return Object.freeze({ admission, closed, close });
 }
 
-/** Transfer a fixed Windows inherited stdio descriptor to the socket.
- * libuv uv_pipe_open duplicates descriptors 0–2 on Windows specifically
- * to avoid closing the original CRT descriptor when uv_close runs:
- * https://github.com/nodejs/node/blob/v24.18.0/deps/uv/src/win/pipe.c#L2264-L2281
- * This isolated host never uses process.stdin/stdout as Node stdio.
- * Without closing the original, retiring the JS socket leaves a live
- * kernel pipe until the entire protected ingress process terminates.
+/** Windows libuv duplicates inherited fd 0–2 for its stream, and its
+ * filesystem close intentionally does not close those original CRT fds.
+ * The native server-side owner MUST disconnect and destroy the pipe at
+ * retirement. A JS socket close alone cannot certify kernel revocation.
+ * https://github.com/nodejs/node/blob/v24.18.0/deps/uv/src/win/pipe.c
+ * https://github.com/libuv/libuv/blob/v1.x/src/win/fs.c
  */
-function takeInheritedWindowsDuplex(fd: 0 | 1): Socket {
-    if (process.platform !== 'win32') throw Error('E_MAIN_INGRESS_PLATFORM');
-    const socket = new Socket({ fd, readable: true, writable: true });
-    try {
-        closeSync(fd);
-        return socket;
-    } catch {
-        socket.destroy();
-        throw Error('E_MAIN_INGRESS_DESCRIPTOR');
-    }
-}
-
 /**
  * Fixed inherited descriptors only. stdin is the native admission/semantic
  * channel; stdout is a distinct duplex ordinary MCP channel. stderr remains
@@ -142,7 +128,8 @@ function takeInheritedWindowsDuplex(fd: 0 | 1): Socket {
  */
 export async function startInheritedMainIngress(pki: ManagedMcpTls, port: number, ownerSignal: AbortSignal) {
     ownerSignal.throwIfAborted();
-    const native = takeInheritedWindowsDuplex(0);
+    if (process.platform !== 'win32') throw Error('E_MAIN_INGRESS_PLATFORM');
+    const native = new Socket({ fd: 0, readable: true, writable: true });
     // Attach error observers before asynchronous endpoint startup.
     const lifetime = new AbortController();
     const signal = AbortSignal.any([ownerSignal, lifetime.signal]);
@@ -153,7 +140,7 @@ export async function startInheritedMainIngress(pki: ManagedMcpTls, port: number
     let endpoint: Awaited<ReturnType<typeof startProtectedMainIngressEndpoint>> | undefined;
     let lease: ReturnType<typeof attachIssuedNativeLease> | undefined;
     try {
-        legacy = takeInheritedWindowsDuplex(1);
+        legacy = new Socket({ fd: 1, readable: true, writable: true });
         endpoint = await startProtectedMainIngressEndpoint(pki, createIssuedLegacyMcpTransport(legacy, legacy), port, signal);
         signal.throwIfAborted();
         // The native channel has an independent lifetime from here onward.
