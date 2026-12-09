@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -48,8 +49,12 @@ async function runFixture(command, exercise) {
 
 test('ordinary user runtime attaches only to one issuer-created local endpoint and provides real MCP tools',
     {timeout:45000,skip:process.platform!=='win32'}, async()=>{
+    assert.ok(existsSync(resolve(source,'dist/ordinary-host.js')),'must ship an ordinary host entrypoint');
     await runFixture(null, async({child,connected,adoptSocket})=>{
-        const [socket]=await connected;
+        const [socket]=await Promise.race([
+            connected,
+            once(child,'exit').then(([code])=>{throw Error('E_ORDINARY_HOST_STARTUP_'+code);}),
+        ]);
         adoptSocket(socket);
         const client=new Client({name:'rdc-ordinary-host-proof',version:'1'});
         try{
@@ -76,6 +81,7 @@ test('ordinary user runtime attaches only to one issuer-created local endpoint a
 
 test('ordinary runtime never accepts noncanonical or extra launch selectors',
     {timeout:15000,skip:process.platform!=='win32'}, async()=>{
+    assert.ok(existsSync(resolve(source,'dist/ordinary-host.js')),'must ship an ordinary host entrypoint');
     for(const args of [['0'.repeat(32)],['../untrusted'],['a'.repeat(31)],['a'.repeat(32),'extra']]){
         await runFixture(args,async({child})=>{
             const [code]=await once(child,'exit');
