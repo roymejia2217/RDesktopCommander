@@ -277,6 +277,17 @@ pub(super) fn serve(
                     peer.check()?;
                     worker.borrow().check_live()
                 })?;
+                // G releases exactly one semantic lease after the *real*
+                // operator admission. No synthetic status or remote MCP
+                // request may issue G. The restricted main host returns A
+                // before the launcher may enter the native relay.
+                let admission_end=io::deadline(Duration::from_secs(10))?.min(ceiling);
+                pipe.write(b"G",admission_end)?;
+                let mut admitted=[0u8;1];
+                pipe.read(&mut admitted,admission_end,&mut||peer.after_read(pipe))?;
+                if admitted!=*b"A" {return Err(IdentityDenied);}
+                peer.check()?;
+                worker.borrow().check_live()?;
                 loop {
                     if revocation.stopped_by_control() {
                         return Ok(());
