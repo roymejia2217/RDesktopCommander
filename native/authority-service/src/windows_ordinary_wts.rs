@@ -8,7 +8,7 @@ use crate::{
     windows_bounded_pipe_io as io,
     windows_interaction_pipe::InteractionPipe,
     windows_interaction_session::SessionLease,
-    windows_issued_client::{environment_block, IssuedClient},
+    windows_issued_client::{environment_block, CrossSessionInteractionWorker, IssuedClient},
     windows_ordinary_job::OrdinaryProcessJob,
     windows_pipe_peer,
     windows_token::InteractiveWorkerToken,
@@ -20,7 +20,7 @@ use std::{
     os::windows::{
         ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsHandle, AsRawHandle, BorrowedHandle},
+        io::{AsRawHandle, BorrowedHandle},
     },
     path::{Component, Path, PathBuf},
     ptr,
@@ -164,7 +164,7 @@ impl OrdinaryWtsIssuer {
         // The process is created suspended and placed in the independently
         // owned job by PROC_THREAD_ATTRIBUTE_JOB_LIST at CreateProcessAsUser.
         // No token/primary-thread handle crosses into the Node main channel.
-        let child = IssuedClient::create_suspended_ordinary_with_token(
+        let child = CrossSessionInteractionWorker::create_suspended_ordinary_with_token(
             token.borrow_handle(), &payload.node, &payload.entry, &id, &job, env,
         )?;
         token.verify_worker(child.process_handle(), &lease).map_err(|_| IdentityDenied)?;
