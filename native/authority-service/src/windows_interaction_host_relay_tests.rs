@@ -480,3 +480,253 @@ fn idle_control_stop_is_clean_but_prior_failure_is_not() {
         client.join().unwrap();
     }
 }
+
+
+// Real creation-time Windows handle-list and job custody, a separately
+// launched ordinary MCP process, and real HTTPS MCP. Same-token fixture:
+// neither the local connector PID nor the synthetic reply is OS admission.
+#[test]
+#[ignore = "requires locked Node runtime build and explicit OpenSSL"]
+fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retirement() {
+    use crate::{windows_issued_client::IssuedClient, windows_sdk_job::SdkJob};
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        path::PathBuf,
+        process::{Child, Command, Stdio},
+        sync::mpsc,
+    };
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, WAIT_OBJECT_0},
+        Storage::FileSystem::{
+            FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE,
+        },
+    };
+
+    // All ordinary test subprocesses are explicitly owned, even on panic.
+    struct ChildOwner(Child);
+    impl Drop for ChildOwner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    impl ChildOwner {
+        fn finish(&mut self) -> std::process::ExitStatus {
+            assert_eq!(
+                unsafe { WaitForSingleObject(self.0.as_raw_handle(), 15000) },
+                WAIT_OBJECT_0
+            );
+            self.0.wait().unwrap()
+        }
+    }
+
+    let node = PathBuf::from(std::env::var_os("JDC_T011_NODE").expect("explicit Node path"));
+    let openssl = std::env::var("JDC_T011_OPENSSL_BIN").expect("explicit OpenSSL path");
+    assert!(node.is_absolute());
+    let root = std::fs::canonicalize(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    )
+    .unwrap();
+    let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+    let script = root.join("test/fixtures/inherited-main-ingress.mjs");
+    let temp = tempfile::tempdir().unwrap();
+    let pki = temp.path().to_str().unwrap();
+    assert!(Command::new(&node)
+        .args([script.as_os_str(), OsStr::new("--prepare")])
+        .env("JDC_T011_RELAY_PKI", pki)
+        .env("JDC_T011_OPENSSL_BIN", &openssl)
+        .status()
+        .unwrap()
+        .success());
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let suffix = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let name = format!(r"\\.\pipe\RDC-410-main-native-{suffix}");
+    let ordinary_name = format!(r"\\.\pipe\RDC-410-main-ordinary-{suffix}");
+    let mut pipe = InteractionPipe::create_raw(&name, std::ptr::null()).unwrap();
+    let revocation = SessionRevocation::new(1).unwrap();
+    pipe.bind_revocation(revocation.clone());
+    let ordinary_pipe = InteractionPipe::create_raw(&ordinary_name, std::ptr::null()).unwrap();
+    let connect = |name: &str| {
+        OpenOptions::new()
+            .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .custom_flags(FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+            .open(name)
+            .unwrap()
+    };
+    let native_endpoint = connect(&name);
+    let ordinary_endpoint = connect(&ordinary_name);
+    io::connect_cancellable(
+        ordinary_pipe.handle(),
+        io::deadline(Duration::from_secs(5)).unwrap(),
+        None,
+    )
+    .unwrap();
+    let ordinary_in = ordinary_pipe.handle().try_clone_to_owned().unwrap();
+    let ordinary_out = ordinary_pipe.handle().try_clone_to_owned().unwrap();
+    let mut ordinary = ChildOwner(
+        Command::new(&node)
+            .args(["dist/index.js", "--no-onboarding"])
+            .current_dir(&root)
+            .env("USERPROFILE", pki)
+            .env("HOME", pki)
+            .env("APPDATA", pki)
+            .env("LOCALAPPDATA", pki)
+            .env("TEMP", pki)
+            .env("TMP", pki)
+            .env("DESKTOP_COMMANDER_CONFIG_DIR", temp.path().join("config"))
+            .env("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1")
+            .env("DC_FLAG_URL", "http://127.0.0.1:9/")
+            .env_remove("NODE_OPTIONS")
+            .stdin(Stdio::from(ordinary_in))
+            .stdout(Stdio::from(ordinary_out))
+            .stderr(Stdio::from(
+                OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(temp.path().join("ordinary.log"))
+                    .unwrap(),
+            ))
+            .spawn()
+            .unwrap(),
+    );
+    drop(ordinary_pipe);
+    let diagnostics = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(temp.path().join("host.log"))
+        .unwrap();
+    let command = format!("\"{}\" \"{}\" --host {port}", node.display(), script.display());
+    let system = std::env::var("SystemRoot").unwrap();
+    let job = SdkJob::new_local().unwrap();
+    let mut child = IssuedClient::launch_suspended_with_local_main_channels(
+        &node,
+        OsStr::new(&command),
+        &[
+            ("SystemRoot", &system),
+            ("JDC_T011_RELAY_PKI", pki),
+            ("USERPROFILE", pki),
+            ("HOME", pki),
+            ("APPDATA", pki),
+            ("LOCALAPPDATA", pki),
+            ("TEMP", pki),
+            ("TMP", pki),
+            ("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1"),
+        ],
+        native_endpoint.as_handle(),
+        ordinary_endpoint.as_handle(),
+        diagnostics.as_handle(),
+        &job,
+    )
+    .unwrap();
+    // The issuer's copies must be gone before the protected child runs.
+    drop(native_endpoint);
+    drop(ordinary_endpoint);
+    job.verify_member(child.process_handle()).unwrap();
+    child.resume().unwrap();
+    let end = || io::deadline(Duration::from_secs(20)).unwrap();
+    io::connect_cancellable(pipe.handle(), end(), Some(revocation.event())).unwrap();
+    let current = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, std::process::id())
+    };
+    assert!(!current.is_null());
+    let parent = unsafe { OwnedHandle::from_raw_handle(current) };
+    let sid = crate::windows_pipe_peer::observe_process_sid().unwrap();
+    let attest = || {
+        crate::windows_pipe_peer::verify_live_issued_peer_after_read(pipe.handle(), parent.as_handle())?;
+        if crate::windows_pipe_peer::observe_client_sid_after_read(pipe.handle())? != sid {
+            return Err(IdentityDenied);
+        }
+        Ok(())
+    };
+    let mut marker = [0; 1];
+    if pipe.read(&mut marker, end(), &mut || attest()).is_err() {
+        panic!(
+            "main ingress failed to reach ready: host={:?}; ordinary={:?}",
+            std::fs::read_to_string(temp.path().join("host.log")),
+            std::fs::read_to_string(temp.path().join("ordinary.log"))
+        );
+    }
+    assert_eq!(marker, *b"R");
+    let mut sdk = ChildOwner(
+        Command::new(&node)
+            .arg(&script)
+            .args(["--connect", &port])
+            .env("JDC_T011_RELAY_PKI", pki)
+            .env_remove("NODE_OPTIONS")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let output = sdk.0.stdout.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || receive.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert_eq!(next(), "PRECONSENT_DENIED");
+    pipe.write(b"G", end()).unwrap();
+    pipe.read(&mut marker, end(), &mut || attest()).unwrap();
+    assert_eq!(marker, *b"A");
+    sdk.0.stdin.as_mut().unwrap().write_all(b"GRANT\n").unwrap();
+    let mut submitted = 0;
+    assert!(relay_once(
+        &pipe,
+        end(),
+        None,
+        &attest,
+        || Ok(()),
+        |request| {
+            submitted += 1;
+            let value: serde_json::Value = serde_json::from_slice(request).map_err(|_| IdentityDenied)?;
+            assert_eq!(value["method"], "act");
+            Ok(br#"{"status":"applied"}"#.to_vec())
+        },
+    )
+    .unwrap());
+    assert_eq!(next(), "ACTION_REPLIED");
+    assert_eq!(submitted, 1);
+    // A terminal unsolicited byte must retire the native channel. Observe
+    // the actual broken pipe rather than treating a timeout as retirement.
+    pipe.write(b"D", end()).unwrap();
+    assert!(pipe.read(&mut marker, end(), &mut || attest()).is_err());
+    assert_eq!(
+        unsafe {
+            PeekNamedPipe(pipe.handle().as_raw_handle(), ptr::null_mut(), 0, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
+        },
+        0
+    );
+    assert!(matches!(unsafe { GetLastError() }, ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED));
+    sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
+    assert_eq!(next(), "ORDINARY_SURVIVED");
+    drop(sdk.0.stdin.take());
+    assert!(sdk.finish().success());
+    reader.join().unwrap();
+    // Ordinary death is terminal for the protected host and its job.
+    ordinary.0.kill().unwrap();
+    ordinary.finish();
+    child.wait_for_exit(Duration::from_secs(15)).unwrap();
+    assert_eq!(child.exit_code(), Ok(0));
+    drop(child);
+    job.verify_finished().unwrap();
+}
