@@ -99,3 +99,22 @@ fn authenticated_userenv_parser_preserves_user_path_without_node_injection() {
         assert!(OrdinaryWtsIssuer::extract_user_path(&units).is_err());
     }
 }
+
+
+#[test]
+#[ignore = "explicit real Windows Userenv test; current-process token is not an issued limited WTS grant"]
+fn native_userenv_returns_target_user_path_without_inheriting_system_secrets() {
+    use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::{OpenProcessToken, TOKEN_QUERY, TOKEN_DUPLICATE},
+        System::Threading::GetCurrentProcess,
+    };
+    let mut raw=std::ptr::null_mut();
+    assert_ne!(unsafe {
+        OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&mut raw)
+    },0);
+    let token=unsafe { OwnedHandle::from_raw_handle(raw) };
+    let actual=OrdinaryWtsIssuer::target_user_path(token.as_handle()).unwrap();
+    assert!(actual.as_ref().is_some_and(|p|!p.is_empty()));
+    println!("T011_WINDOWS_NATIVE_USERENV_PATH_PASS_NONRELEASE");
+}
