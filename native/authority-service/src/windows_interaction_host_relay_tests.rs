@@ -621,8 +621,16 @@ fn exercise_inherited_main_channels(persistent: bool) {
         .write(true)
         .open(temp.path().join("host.log"))
         .unwrap();
-    let mode = if persistent { "--host-persistent" } else { "--host" };
-    let command = format!("\"{}\" \"{}\" {mode} {port}", node.display(), script.display());
+    let mode = if persistent {
+        "--host-persistent"
+    } else {
+        "--host"
+    };
+    let command = format!(
+        "\"{}\" \"{}\" {mode} {port}",
+        node.display(),
+        script.display()
+    );
     let system = std::env::var("SystemRoot").unwrap();
     let job = SdkJob::new_local().unwrap();
     // Duplicating the same kernel pipe must not masquerade as a second channel.
@@ -697,7 +705,14 @@ fn exercise_inherited_main_channels(persistent: bool) {
     let mut sdk = ChildOwner(
         Command::new(&node)
             .arg(&script)
-            .args([if persistent { "--connect-persistent" } else { "--connect" }, &port])
+            .args([
+                if persistent {
+                    "--connect-persistent"
+                } else {
+                    "--connect"
+                },
+                &port,
+            ])
             .env("JDC_T011_RELAY_PKI", pki)
             .env_remove("NODE_OPTIONS")
             .stdin(Stdio::piped())
@@ -728,7 +743,9 @@ fn exercise_inherited_main_channels(persistent: bool) {
                     sdk: &mut ChildOwner| {
         session.write(b"G", end()).unwrap();
         let mut marker = [0; 1];
-        session.read(&mut marker, end(), &mut || attest_session()).unwrap();
+        session
+            .read(&mut marker, end(), &mut || attest_session())
+            .unwrap();
         assert_eq!(marker, *b"A");
         sdk.0.stdin.as_mut().unwrap().write_all(b"GRANT\n").unwrap();
         let mut submitted = 0;
@@ -745,7 +762,8 @@ fn exercise_inherited_main_channels(persistent: bool) {
                 assert_eq!(value["method"], "act");
                 Ok(br#"{"status":"applied"}"#.to_vec())
             },
-        ).unwrap());
+        )
+        .unwrap());
         assert_eq!(next(), "ACTION_REPLIED");
         assert_eq!(submitted, 1);
     };
@@ -757,12 +775,17 @@ fn exercise_inherited_main_channels(persistent: bool) {
             assert_eq!(next(), "PRECONSENT_DENIED");
             let mut offer = zeroize::Zeroizing::new([0u8; 49]);
             offer[0] = b'I';
-            assert_eq!(unsafe {
-                BCryptGenRandom(
-                    ptr::null_mut(), offer[1..].as_mut_ptr(), 48,
-                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-                )
-            }, 0);
+            assert_eq!(
+                unsafe {
+                    BCryptGenRandom(
+                        ptr::null_mut(),
+                        offer[1..].as_mut_ptr(),
+                        48,
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                    )
+                },
+                0
+            );
             let id: String = offer[1..17].iter().map(|b| format!("{b:02x}")).collect();
             let lease_name = format!(r"\\.\pipe\RDesktopCommander.MainLease.v1.{id}");
             // Same-token proof uses the fixture's default DACL. Installed
@@ -771,22 +794,29 @@ fn exercise_inherited_main_channels(persistent: bool) {
             let session_revocation = SessionRevocation::new(1).unwrap();
             session.bind_revocation(session_revocation.clone());
             pipe.write(&offer[..], end()).unwrap();
-            io::connect_cancellable(session.handle(), end(), Some(session_revocation.event())).unwrap();
+            io::connect_cancellable(session.handle(), end(), Some(session_revocation.event()))
+                .unwrap();
             let fresh_attest = || {
                 crate::windows_pipe_peer::verify_live_issued_peer_after_read(
-                    session.handle(), child.process_handle(),
+                    session.handle(),
+                    child.process_handle(),
                 )?;
-                if crate::windows_pipe_peer::observe_client_sid_after_read(session.handle())? != sid {
+                if crate::windows_pipe_peer::observe_client_sid_after_read(session.handle())? != sid
+                {
                     return Err(IdentityDenied);
                 }
                 job.verify_member(child.process_handle())
             };
             let mut marker = [0; 1];
-            session.read(&mut marker, end(), &mut || fresh_attest()).unwrap();
+            session
+                .read(&mut marker, end(), &mut || fresh_attest())
+                .unwrap();
             assert_eq!(marker, *b"H");
             // Proof is disclosed only after actual kernel peer attestation.
             session.write(&offer[17..], end()).unwrap();
-            session.read(&mut marker, end(), &mut || fresh_attest()).unwrap();
+            session
+                .read(&mut marker, end(), &mut || fresh_attest())
+                .unwrap();
             assert_eq!(marker, *b"R");
             exercise(&session, &fresh_attest, &mut sdk);
             session.retire_connected_instance().unwrap();
@@ -795,7 +825,12 @@ fn exercise_inherited_main_channels(persistent: bool) {
             pipe.read(&mut retired, end(), &mut || attest()).unwrap();
             assert_eq!(retired[0], b'T');
             assert_eq!(retired[1..], offer[1..17]);
-            sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
+            sdk.0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"REVOKED\n")
+                .unwrap();
             assert_eq!(next(), "ORDINARY_SURVIVED");
         }
     } else {
@@ -803,7 +838,12 @@ fn exercise_inherited_main_channels(persistent: bool) {
         exercise(&pipe, &attest, &mut sdk);
         pipe.retire_connected_instance().unwrap();
         assert!(revocation.is_revoked());
-        sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
+        sdk.0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"REVOKED\n")
+            .unwrap();
         assert_eq!(next(), "ORDINARY_SURVIVED");
     }
     drop(sdk.0.stdin.take());
