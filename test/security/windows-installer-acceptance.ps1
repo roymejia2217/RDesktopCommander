@@ -333,7 +333,7 @@ public static class JdcInstallerAccessProbe {
     }
   }
   foreach ($relative in @('runtime','dist','tools','tools\tunnel-client',
-      'runtime\node.exe','dist\index.js','jdc-tunnel-operator-ui.exe',
+      'runtime\node.exe','dist\index.js','dist\ordinary-host.js','jdc-tunnel-operator-ui.exe',
       'interaction-worker','interaction-worker\RDesktopCommander.InteractionWorker.exe',
       'RDesktopCommander.InteractionLauncher.exe','interaction-payload-manifest.json',
       'interaction-host','interaction-host\RDesktopCommander.InteractionHost.exe',
