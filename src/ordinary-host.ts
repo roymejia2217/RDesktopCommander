@@ -24,6 +24,26 @@ async function main(): Promise<void> {
         socket.connect(pipe);
         await once(socket, 'connect', { signal: startup });
         startup.throwIfAborted();
+        // A separate native issuer creates and owns the first-instance
+        // protected pipe, and MUST read these bytes itself, attest the
+        // kernel's last writer plus the retained issued-process handle,
+        // and only then send the fixed ACK. This proof carries no grant.
+        // The first SDK byte must be sent only after acknowledgement so
+        // the issuer never consumes or discards an MCP frame.
+        const hello = Buffer.alloc(20);
+        hello.write('RDO1', 0, 'ascii');
+        Buffer.from(process.argv[2]!, 'hex').copy(hello, 4);
+        await new Promise<void>((resolve, reject) => {
+            socket.write(hello, err => err ? reject(err) : resolve());
+        });
+        startup.throwIfAborted();
+        while (socket.readableLength < 4) {
+            await once(socket, 'readable', { signal: startup });
+        }
+        const ack = socket.read(4);
+        if (!Buffer.isBuffer(ack) || ack.toString('ascii') !== 'RDOA' ||
+            socket.readableLength !== 0) throw Error('E_ORDINARY_HOST_ISSUER_REJECTED');
+        startup.throwIfAborted();
         // Do not load ordinary runtime dependencies before rejecting an
         // untrusted/stale launch shape. Fail closed immediately on bad args.
         const [{ createJdcServer }, { createIssuedLegacyMcpTransport }] =
