@@ -103,8 +103,15 @@ impl FixedOrdinaryPayload {
         Self::validate_paths(&program_files, &node, &entry)?;
         let runtime = root.join("runtime");
         let dist = root.join("dist");
+        // The OS's Program Files parent normally uses an inherited DACL.
+        // Requiring a protected application DACL on that machine-wide
+        // directory would reject clean Windows installations. Validate its
+        // non-reparse OS folder, but pin only the installer-owned subtree.
+        let parent = std::fs::symlink_metadata(&program_files).map_err(|_| IdentityDenied)?;
+        if !parent.is_dir() || parent.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(IdentityDenied);
+        }
         let paths = [
-            (program_files.as_path(), true),
             (root, true),
             (runtime.as_path(), true),
             (dist.as_path(), true),
