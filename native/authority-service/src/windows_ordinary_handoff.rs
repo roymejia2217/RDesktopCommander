@@ -26,6 +26,42 @@ use windows_sys::Win32::{
     },
 };
 
+/// A *private already-authenticated* launcher-to-host capability receipt.
+/// The encoded HANDLE is meaningful only in the destination process's
+/// private Windows handle table; this is NEVER permission by itself.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum HostRelease {
+    ComputerOnly,
+    Main(usize),
+}
+impl HostRelease {
+    pub(crate) fn encode(self) -> Result<Vec<u8>,IdentityDenied> {
+        match self {
+            Self::ComputerOnly => Ok(b"AC".to_vec()),
+            Self::Main(value) => {
+                if value==0 || value==usize::MAX { return Err(IdentityDenied); }
+                let mut frame=Vec::with_capacity(10);
+                frame.extend_from_slice(b"AM");
+                frame.extend_from_slice(&u64::try_from(value).map_err(|_|IdentityDenied)?.to_le_bytes());
+                Ok(frame)
+            }
+        }
+    }
+
+    pub(crate) fn decode(bytes:&[u8])->Result<Self,IdentityDenied>{
+        match bytes {
+            b"AC"=>Ok(Self::ComputerOnly),
+            [b'A',b'M',rest @ ..] if rest.len()==8 => {
+                let value=u64::from_le_bytes(rest.try_into().map_err(|_|IdentityDenied)?);
+                let value=usize::try_from(value).map_err(|_|IdentityDenied)?;
+                if value==0 || value==usize::MAX { return Err(IdentityDenied); }
+                Ok(Self::Main(value))
+            },
+            _=>Err(IdentityDenied),
+        }
+    }
+}
+
 pub(crate) struct RemoteOrdinaryEndpoint {
     // Pin the exact process's kernel object across the entire handoff.
     // Never reopen by a client-supplied or post-hoc PID.
