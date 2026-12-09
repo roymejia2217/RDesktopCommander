@@ -1,7 +1,6 @@
-import { addAbortListener } from 'node:events';
+import { addAbortListener, once } from 'node:events';
 import { Socket } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
-import { once } from 'node:events';
 import type { Readable, Writable } from 'node:stream';
 import { createIssuedScopedComputerSession } from '../handlers/scoped-computer.js';
 import type { MainChannelComputerLease } from './main-channel-computer-gateway.js';
@@ -229,7 +228,13 @@ export function startIssuedMainLeaseControl(
     // Control loss is terminal even while waiting for a native reply or
     // retirement. Do not turn a failed control channel into a fresh grant.
     const lost = () => { lifetime.abort(); };
-    const unexpected = () => { if (busy && input.readableLength !== 0) lost(); };
+    const unexpected = () => {
+        if (!busy) return;
+        if (input.readableLength !== 0) lost();
+        // In paused readable mode, EOF may not emit end until read(0).
+        // Observe it even when the semantic lease owns the active request.
+        else input.read(0);
+    };
     input.on('error', lost);
     input.on('end', lost);
     input.on('close', lost);
