@@ -188,11 +188,20 @@ import {
     resolveWindowsSystemTool,
 } from './scheduled-task.js';
 import { buildRuntimeTunnelXmlPair } from './tunnel-runtime-xml.js';
+import { createMaintenanceTaskCustody, observeWindowsMaintenanceTask } from './tunnel-maintenance-custody.js';
 import {
     requestWindowsTunnelStopForRestart, requestWindowsTunnelStartForRestart,
 } from './tunnel-lifecycle.js';
 
 const execSafe = promisify(execFile);
+const schedulerIO = {
+    runExecutable: async (executable: string, args: readonly string[]) => {
+        const { stdout, stderr } = await execSafe(executable, [...args], {
+            shell: false, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024,
+        });
+        return { stdout, stderr };
+    },
+};
 const ALLOWED_ROOT_FOLDER = 'RDesktopCommander';
 const MUTEX_NAME = 'Global\\RDesktopCommander-Tunnel-Cutover-v1';
 
@@ -406,7 +415,7 @@ async function restoreExactTaskXml(plan: RuntimeCutoverPlan, which: 'old' | 'nex
         taskXml: which === 'old' ? pair.originalXml : pair.nextXml,
         tempPrefix: 'rdc-tunnel-exact-task-',
         replaceExisting: true,
-    });
+    }, schedulerIO);
     const observed = await taskBinding();
     const expected = which === 'old' ? plan.old : plan.next;
     if (observed.executable.toLowerCase() !== expected.executable.toLowerCase() ||
@@ -463,8 +472,13 @@ export async function cleanupVerifiedCutoverArtifacts(planInput: RuntimeCutoverP
     }
 }
 
-function runtimeDependencies(): RuntimeCutoverDependencies {
+function runtimeDependencies(plan: RuntimeCutoverPlan): RuntimeCutoverDependencies & { requireApplyArmed: () => Promise<void> } {
+    const custody = createMaintenanceTaskCustody(plan, {
+        observe: observeWindowsMaintenanceTask,
+        act: (action, name) => runWindowsScheduledTaskAction(action, name, schedulerIO),
+    });
     return {
+        requireApplyArmed: custody.requireApplyArmed,
         readRegistration: taskBinding,
         isTaskEnabled: () => getWindowsTunnelTaskEnabled(MAIN_TUNNEL_TASK_NAME),
         verifyImmutableSource: verifyRuntimeProfileBindings,
@@ -485,40 +499,31 @@ function runtimeDependencies(): RuntimeCutoverDependencies {
                 taskXml: buildRuntimeCutoverTaskXml(plan, 'rollback'),
                 tempPrefix: 'rdc-tunnel-cutover-recovery-',
                 replaceExisting: false,
-            });
+            }, schedulerIO);
+            await custody.requireArmedRollback();
         },
         scheduleCutover: async plan => {
+            await custody.requireArmedRollback();
             await installWindowsScheduledTask({
                 taskName: CUTOVER_TASK_NAME,
                 taskXml: buildRuntimeCutoverTaskXml(plan, 'apply'),
                 tempPrefix: 'rdc-tunnel-cutover-apply-',
                 replaceExisting: false,
-            });
+            }, schedulerIO);
         },
-        startCutover: async () => {
-            await runWindowsScheduledTaskAction('start', CUTOVER_TASK_NAME);
-        },
+        startCutover: custody.startApply,
         stopCurrent: async () => {
             // Preserve enabled task state; a later real operator STOP disables it.
-            await requestWindowsTunnelStopForRestart(MAIN_TUNNEL_TASK_NAME);
+            await requestWindowsTunnelStopForRestart(MAIN_TUNNEL_TASK_NAME, schedulerIO);
         },
         installNew: async plan => { await restoreExactTaskXml(plan, 'next'); },
         installOld: async plan => { await restoreExactTaskXml(plan, 'old'); },
         startCurrent: async () => {
-            await requestWindowsTunnelStartForRestart(MAIN_TUNNEL_TASK_NAME);
+            await requestWindowsTunnelStartForRestart(MAIN_TUNNEL_TASK_NAME, schedulerIO);
         },
-        disableRecovery: async () => {
-            await runWindowsScheduledTaskAction('disable', ROLLBACK_TASK_NAME);
-        },
-        removeRecovery: async () => {
-            await runWindowsScheduledTaskAction('stop', ROLLBACK_TASK_NAME);
-            await runWindowsScheduledTaskAction('uninstall', ROLLBACK_TASK_NAME);
-        },
-        removeCutover: async () => {
-            await runWindowsScheduledTaskAction('disable', CUTOVER_TASK_NAME);
-            await runWindowsScheduledTaskAction('stop', CUTOVER_TASK_NAME);
-            await runWindowsScheduledTaskAction('uninstall', CUTOVER_TASK_NAME);
-        },
+        disableRecovery: custody.disableRollback,
+        removeRecovery: custody.retireRollback,
+        removeCutover: custody.retireApply,
         deleteReceipt: cleanupVerifiedCutoverArtifacts,
     };
 }
@@ -554,13 +559,19 @@ export async function runWindowsRuntimeCutoverCommand(
     return withWindowsCutoverMutex(async () => {
         const plan = parsed.action === 'cutover-stage'
             ? await stagePlan(parsed.path) : await verifiedReceipt(parsed.path);
-        const deps = runtimeDependencies();
+        const deps = runtimeDependencies(plan);
         if (parsed.action === 'cutover-stage') {
             const result = await stageRuntimeCutover(plan, deps);
             return result.state;
         }
         if (parsed.action === 'cutover-apply') {
             await verifyRuntimeProfileBindings(plan);
+            await deps.requireApplyArmed();
+            // Hashing both full packages may consume the rollback window.
+            // Never stop the primary task if the independent fallback is late.
+            if (Date.now() >= Date.parse(plan.rollbackAt) - 60_000) {
+                throw Error('E_TUNNEL_CUTOVER_DEADLINE');
+            }
             return (await applyRuntimeCutover(plan, deps)).state;
         }
         if (parsed.action === 'cutover-rollback') {

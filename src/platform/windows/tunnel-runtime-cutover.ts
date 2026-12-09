@@ -201,9 +201,10 @@ export async function commitRuntimeCutover(planInput: RuntimeCutoverPlan, deps: 
     if (!deps.verifyRemoteRuntime || !await deps.verifyRemoteRuntime(plan)) {
         throw Error('E_TUNNEL_REMOTE_ACK_UNVERIFIED');
     }
+    // Fence the apply task before disarming the independently armed fallback.
+    await deps.removeCutover();
     await deps.disableRecovery();
     await deps.removeRecovery();
-    await deps.removeCutover();
     await deps.deleteReceipt(plan);
     return Object.freeze({ state: 'committed' as const });
 }

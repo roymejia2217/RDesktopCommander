@@ -22,8 +22,14 @@ The fixed Windows Task Scheduler primary task is
 `RDesktopCommander Tunnel Runtime Cutover` (on-demand) and
 `RDesktopCommander Tunnel Runtime Rollback` (single local TimeTrigger)
 perform only their assigned operations under the least-privilege **S4U**
-identity. Neither task uses PowerShell, cmd.exe, an injected command, or an
-ambient shell. Transaction state is guarded by the fixed Windows global
+identity. Neither task action uses PowerShell, cmd.exe, an injected command,
+or an ambient shell. A bounded, read-only system PowerShell COM query observes
+the actual registered definition, enabled state and running instance count.
+Only the two fixed maintenance names are queried; an explicit file-not-found
+HRESULT is the sole absence result. The local coordinator checks both exact
+receipt-bound task definitions before retirement, verifies disable and stop,
+and confirms removal. This coordinates cooperative RDC callers, not concurrent
+external administrator replacement. Transaction state is guarded by the fixed Windows global
 mutex `RDesktopCommander-Tunnel-Cutover-v1`. An abandoned mutex refuses
 ordinary cutover/commit, while the independent rollback path can reconcile
 it from verified receipts and OS task ownership.
@@ -83,8 +89,9 @@ An explicit operator commit requires a separate genuine ChatGPT MCP
 observed by the operator. CLI-supplied source, challenge and echo are
 **operator testimony, not cryptographic remote attestation**: they cannot
 authorize Computer Use or an OS identity. The commit requires exact target task registration, source testimony
-before the scheduled fallback deadline, and then retires the rollback
-task before deleting its receipt; any failed stage must surface a nonzero
+before the scheduled fallback deadline, fences and retires the apply task
+before disabling and retiring the rollback task, then deletes its receipt.
+Any failed stage must surface a nonzero
 outcome and retain bounded recovery evidence. After an actual rollback,
 `cutover-abort --receipt` is the local, explicit cleanup operation: it
 requires the exact previous task registration, fences the pending

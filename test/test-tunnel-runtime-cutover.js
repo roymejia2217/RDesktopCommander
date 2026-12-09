@@ -129,7 +129,7 @@ test('operator commit accepts only remote source-authenticated evidence and disa
   assert.equal((await commitRuntimeCutover(plan, {
     ...deps, verifyRemoteRuntime: async () => true,
   })).state, 'committed');
-  assert.deepEqual(trace, ['disable-recovery', 'remove-recovery', 'remove-cutover', 'delete-receipt']);
+  assert.deepEqual(trace, ['remove-cutover', 'disable-recovery', 'remove-recovery', 'delete-receipt']);
   const wrong = fixture(old);
   await assert.rejects(commitRuntimeCutover(plan, wrong.deps), /E_TUNNEL_FOREIGN_REGISTRATION/);
 });
@@ -146,4 +146,12 @@ test('separate rollback scheduler action references only fixed exact CLI and no 
   assert.match(apply, /<LogonType>S4U<\/LogonType>/);
   assert.ok(!apply.includes('<TimeTrigger>'));
   assert.ok(!apply.includes('<RestartOnFailure>'));
+});
+
+test('failed apply-task retirement cannot disarm the independent recovery during commit',async()=>{
+  const {deps,trace}=fixture(next);
+  deps.verifyRemoteRuntime=async()=>true;
+  deps.removeCutover=async()=>{trace.push('remove-cutover');throw Error('foreign apply task')};
+  await assert.rejects(commitRuntimeCutover(plan,deps),/foreign apply task/);
+  assert.deepEqual(trace,['remove-cutover']);
 });
