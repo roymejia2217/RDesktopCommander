@@ -130,3 +130,23 @@ fn native_transfer_ownership_has_one_ack_and_no_issuer_double_close() {
             GetCurrentProcess(),&mut stale,0,0,DUPLICATE_SAME_ACCESS)
     },0);
 }
+
+
+#[test]
+fn forged_unprivileged_host_token_cannot_receive_ordinary_mcp_pipe() {
+    let child=Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        .args(["-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 10"])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let child=OwnedChild(child);
+    let raw=unsafe { OpenProcess(
+        PROCESS_DUP_HANDLE|PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SYNCHRONIZE,
+        0,child.0.id(),
+    )};
+    assert!(!raw.is_null());
+    let target=unsafe{OwnedHandle::from_raw_handle(raw)};
+    let name=format!(r"\\.\pipe\RDC-host-forgery-{}-{}",std::process::id(),child.0.id());
+    let pipe=InteractionPipe::create_raw(&name,ptr::null()).unwrap();
+    assert!(RemoteOrdinaryEndpoint::transfer_verified_host(
+        pipe.handle(),target.as_handle(),
+    ).is_err(),"same-user process with PROCESS_DUP_HANDLE is not an SCM host");
+}
