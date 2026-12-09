@@ -681,30 +681,58 @@ impl CrossSessionInteractionWorker {
     ) -> Result<IssuedClient, IdentityDenied> {
         let system = std::env::var("SystemRoot").map_err(|_| IdentityDenied)?;
         let env = environment_block(&[("SystemRoot", &system)])?;
-        Self::create_suspended_with_job(token, image, arguments, job.as_handle(), headless, true, env)
+        Self::create_suspended_with_job(
+            token,
+            image,
+            arguments,
+            job.as_handle(),
+            headless,
+            true,
+            env,
+        )
     }
 
     /// Only the protected LocalSystem issuer may supply the independently
     /// validated WTS primary token, fixed executable, channel and job. Ordinary
     /// users may spawn descendants; no native action-worker grant is supplied.
     pub(crate) fn create_suspended_ordinary_with_token(
-        token: BorrowedHandle<'_>, image: &Path, entry: &Path, id: &str,
+        token: BorrowedHandle<'_>,
+        image: &Path,
+        entry: &Path,
+        id: &str,
         job: &crate::windows_ordinary_job::OrdinaryProcessJob,
         environment: Vec<u16>,
     ) -> Result<IssuedClient, IdentityDenied> {
-        crate::windows_token::require_interaction_launcher_identity().map_err(|_| IdentityDenied)?;
+        crate::windows_token::require_interaction_launcher_identity()
+            .map_err(|_| IdentityDenied)?;
         crate::windows_interaction_pipe::InteractionPipe::ordinary_channel_name(id)?;
-        if !image.is_absolute() || !entry.is_absolute() || environment.len() < 2 ||
-            environment.last() != Some(&0) || environment[environment.len()-2] != 0 {
+        if !image.is_absolute()
+            || !entry.is_absolute()
+            || environment.len() < 2
+            || environment.last() != Some(&0)
+            || environment[environment.len() - 2] != 0
+        {
             return Err(IdentityDenied);
         }
         let arguments = format!("\"{}\" {id}", entry.to_str().ok_or(IdentityDenied)?);
-        Self::create_suspended_with_job(token, image, &arguments, job.as_handle(), true, false, environment)
+        Self::create_suspended_with_job(
+            token,
+            image,
+            &arguments,
+            job.as_handle(),
+            true,
+            false,
+            environment,
+        )
     }
 
     fn create_suspended_with_job(
-        token: BorrowedHandle<'_>, image: &Path, arguments: &str,
-        job: BorrowedHandle<'_>, headless: bool, deny_children: bool,
+        token: BorrowedHandle<'_>,
+        image: &Path,
+        arguments: &str,
+        job: BorrowedHandle<'_>,
+        headless: bool,
+        deny_children: bool,
         mut env: Vec<u16>,
     ) -> Result<IssuedClient, IdentityDenied> {
         use windows_sys::Win32::{
@@ -731,7 +759,14 @@ impl CrossSessionInteractionWorker {
         let handles = [job.as_raw_handle()];
         let policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
         let mut needed = 0usize;
-        if unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), if deny_children { 2 } else { 1 }, 0, &mut needed) } != 0
+        if unsafe {
+            InitializeProcThreadAttributeList(
+                ptr::null_mut(),
+                if deny_children { 2 } else { 1 },
+                0,
+                &mut needed,
+            )
+        } != 0
             || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
             || !(1..=65536).contains(&needed)
         {
@@ -739,7 +774,15 @@ impl CrossSessionInteractionWorker {
         }
         let mut storage = vec![0usize; needed.div_ceil(std::mem::size_of::<usize>())];
         let list = storage.as_mut_ptr().cast();
-        if unsafe { InitializeProcThreadAttributeList(list, if deny_children { 2 } else { 1 }, 0, &mut needed) } == 0 {
+        if unsafe {
+            InitializeProcThreadAttributeList(
+                list,
+                if deny_children { 2 } else { 1 },
+                0,
+                &mut needed,
+            )
+        } == 0
+        {
             return Err(IdentityDenied);
         }
         struct Attributes(*mut std::ffi::c_void);
@@ -760,17 +803,18 @@ impl CrossSessionInteractionWorker {
                 ptr::null(),
             )
         } == 0
-            || (deny_children && unsafe {
-                UpdateProcThreadAttribute(
-                    list,
-                    0,
-                    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY as usize,
-                    (&policy as *const u32).cast(),
-                    std::mem::size_of_val(&policy),
-                    ptr::null_mut(),
-                    ptr::null(),
-                )
-            } == 0)
+            || (deny_children
+                && unsafe {
+                    UpdateProcThreadAttribute(
+                        list,
+                        0,
+                        PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY as usize,
+                        (&policy as *const u32).cast(),
+                        std::mem::size_of_val(&policy),
+                        ptr::null_mut(),
+                        ptr::null(),
+                    )
+                } == 0)
         {
             return Err(IdentityDenied);
         }

@@ -97,8 +97,12 @@ impl InteractionPipe {
     /// exact one-instance cap prevent impersonation through a second server.
     /// Never substitute this broader ACL for the native action/consent pipe.
     pub(super) fn ordinary_channel_name(id: &str) -> Result<String, IdentityDenied> {
-        if id.len() != 32 || id.bytes().all(|b|b==b'0') ||
-            !id.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if id.len() != 32
+            || id.bytes().all(|b| b == b'0')
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(IdentityDenied);
         }
         Ok(format!(r"\\.\pipe\RDesktopCommander.OrdinaryMcp.v1.{id}"))
@@ -135,7 +139,7 @@ impl InteractionPipe {
         // Explicit duplex data + read attributes + synchronize, no
         // FILE_CREATE_PIPE_INSTANCE, WRITE_DAC or WRITE_OWNER.
         let sddl = format!("O:SYD:P(A;;GA;;;SY)(A;;0x00100083;;;{sid})");
-        Self::create_with_sddl(name,&sddl)
+        Self::create_with_sddl(name, &sddl)
     }
 
     fn create_with_sddl(name: &str, sddl: &str) -> Result<Self, IdentityDenied> {
