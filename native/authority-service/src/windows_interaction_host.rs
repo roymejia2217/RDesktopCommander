@@ -244,9 +244,49 @@ impl HostPayload {
     }
 }
 
+fn write_launcher_control(
+    pipe: &OwnedHandle,
+    revocation: &SessionRevocation,
+    end: Instant,
+    bytes: &[u8],
+) -> Result<(), IdentityDenied> {
+    if bytes.is_empty() || bytes.len() > 16 || revocation.is_revoked() {
+        return Err(IdentityDenied);
+    }
+    let event = io::event()?;
+    let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+    ov.hEvent = event.as_raw_handle();
+    let started = unsafe {
+        WriteFile(
+            pipe.as_raw_handle(),
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            ptr::null_mut(),
+            &mut ov,
+        )
+    };
+    if io::finish_cancellable(
+        pipe.as_handle(),
+        &mut ov,
+        started,
+        io::remaining(end)?,
+        Some(revocation.event()),
+        |_| {},
+    )? != bytes.len()
+    {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+
 fn connect_launcher(
     revocation: &SessionRevocation,
-) -> Result<(OwnedHandle, OwnedHandle), IdentityDenied> {
+) -> Result<(OwnedHandle, OwnedHandle, Option<OwnedHandle>), IdentityDenied> {
+    use crate::windows_ordinary_handoff::HostRelease;
+    use windows_sys::Win32::{
+        Foundation::CompareObjectHandles,
+        Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
+    };
     let manager = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
         .map_err(|_| IdentityDenied)?;
     let service = manager
@@ -312,43 +352,73 @@ fn connect_launcher(
     };
     attest()?;
     let end = io::deadline(Duration::from_secs(10))?;
-    let event = io::event()?;
-    let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-    ov.hEvent = event.as_raw_handle();
-    let millis = io::remaining(end)?;
-    let started = unsafe {
-        WriteFile(
-            pipe.as_raw_handle(),
-            b"H".as_ptr(),
-            1,
-            ptr::null_mut(),
-            &mut ov,
-        )
-    };
-    if io::finish_cancellable(
-        pipe.as_handle(),
-        &mut ov,
-        started,
-        millis,
-        Some(revocation.event()),
-        |_| {},
-    )? != 1
-    {
-        return Err(IdentityDenied);
-    }
-    let mut ack = [0; 1];
+    write_launcher_control(&pipe, revocation, end, b"H")?;
+    let mut header = [0u8; 2];
     io::read_checked_cancellable(
         pipe.as_handle(),
-        &mut ack,
+        &mut header,
         end,
         Some(revocation.event()),
         &mut |_| {},
-        attest,
+        &attest,
     )?;
-    if ack != *b"A" {
-        return Err(IdentityDenied);
-    }
-    Ok((pipe, process))
+    let ordinary = match header {
+        [b'A', b'C'] => None,
+        [b'A', b'M'] => {
+            let mut rest = [0u8; 8];
+            io::read_checked_cancellable(
+                pipe.as_handle(),
+                &mut rest,
+                end,
+                Some(revocation.event()),
+                &mut |_| {},
+                &attest,
+            )?;
+            let mut frame = [0u8; 10];
+            frame[..2].copy_from_slice(&header);
+            frame[2..].copy_from_slice(&rest);
+            let HostRelease::Main(remote) = HostRelease::decode(&frame)? else {
+                return Err(IdentityDenied);
+            };
+            let handle = remote as windows_sys::Win32::Foundation::HANDLE;
+            let mut server = 0u32;
+            let mut validate = || {
+                if handle.is_null()
+                    || handle == INVALID_HANDLE_VALUE
+                    || unsafe { GetFileType(handle) } != FILE_TYPE_PIPE
+                    || unsafe { CompareObjectHandles(handle, pipe.as_raw_handle()) } != 0
+                    || unsafe { GetNamedPipeServerProcessId(handle, &mut server) } == 0
+                    || server != pid
+                {
+                    return Err(IdentityDenied);
+                }
+                attest()
+            };
+            validate()?;
+            // The native issuer retains the remote slot until the host has
+            // verified this actual kernel object and sent a bounded receipt.
+            write_launcher_control(&pipe, revocation, end, b"B")?;
+            let mut acknowledgement = [0u8; 1];
+            io::read_checked_cancellable(
+                pipe.as_handle(),
+                &mut acknowledgement,
+                end,
+                Some(revocation.event()),
+                &mut |_| {},
+                &attest,
+            )?;
+            if acknowledgement != *b"O" {
+                return Err(IdentityDenied);
+            }
+            validate()?;
+            // O is the exact ownership-transfer witness. Do not adopt
+            // before it; otherwise issuer-side cleanup would double-close.
+            Some(unsafe { OwnedHandle::from_raw_handle(handle) })
+        }
+        _ => return Err(IdentityDenied),
+    };
+    attest()?;
+    Ok((pipe, process, ordinary))
 }
 
 fn startup_live(
@@ -456,7 +526,7 @@ fn run_host(
         .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
         .map_err(|_| IdentityDenied)?;
     *stage = HostStage::LauncherChannel;
-    let (endpoint, launcher) = connect_launcher(revocation)?;
+    let (endpoint, launcher, ordinary) = connect_launcher(revocation)?;
     *stage = HostStage::PayloadCustody;
     let mut last_report = Instant::now();
     let mut last_count = 0;
@@ -491,35 +561,54 @@ fn run_host(
     if [root, node, entry].iter().any(|path| path.contains('"')) {
         return Err(IdentityDenied);
     }
-    let command = format!("\"{node}\" \"{entry}\"");
+    let command = if ordinary.is_some() {
+        format!("\"{node}\" \"{entry}\" --issued-main")
+    } else {
+        format!("\"{node}\" \"{entry}\"")
+    };
     let system = std::env::var("SystemRoot").map_err(|_| IdentityDenied)?;
     *stage = HostStage::JobCustody;
     let job = SdkJob::new_local()?;
     *stage = HostStage::IssuedChild;
-    let mut child = IssuedClient::launch_interaction_host(
-        &payload.node,
-        OsStr::new(&command),
-        &[
-            ("SystemRoot", &system),
-            ("USERPROFILE", root),
-            ("HOME", root),
-            ("APPDATA", root),
-            ("LOCALAPPDATA", root),
-            ("TEMP", root),
-            ("TMP", root),
-            ("DESKTOP_COMMANDER_CONFIG_DIR", root),
-            ("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1"),
-        ],
-        endpoint.as_handle(),
-        diagnostics.as_handle(),
-        &job,
-    )?;
+    let environment = [
+        ("SystemRoot", system.as_str()),
+        ("USERPROFILE", root),
+        ("HOME", root),
+        ("APPDATA", root),
+        ("LOCALAPPDATA", root),
+        ("TEMP", root),
+        ("TMP", root),
+        ("DESKTOP_COMMANDER_CONFIG_DIR", root),
+        ("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1"),
+    ];
+    let mut child = match ordinary.as_ref() {
+        Some(ordinary) => IssuedClient::launch_interaction_host_main(
+            &payload.node,
+            OsStr::new(&command),
+            &environment,
+            endpoint.as_handle(),
+            ordinary.as_handle(),
+            diagnostics.as_handle(),
+            &job,
+        )?,
+        None => IssuedClient::launch_interaction_host(
+            &payload.node,
+            OsStr::new(&command),
+            &environment,
+            endpoint.as_handle(),
+            diagnostics.as_handle(),
+            &job,
+        )?,
+    };
     *stage = HostStage::Resume;
     // The child is still suspended. Recheck the actual channel as well as
     // the retained launcher before allowing any Node code to execute.
     startup_live(revocation, &endpoint, &launcher)?;
     drop(endpoint);
     child.resume()?;
+    // The inherited child owns a different private OS handle copy. Never
+    // retain a second SCM-service-held ordinary endpoint after resume.
+    drop(ordinary);
     *stage = HostStage::Terminal;
     let handles = [
         revocation.event().as_raw_handle(),

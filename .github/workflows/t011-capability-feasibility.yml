@@ -281,6 +281,28 @@ jobs:
             throw 'E_INHERITED_MAIN_CHANNELS_VERDICT_MISSING'
           }
 
+      - name: Prove fixed installed main bundle, ordinary SDK and native kernel retirement
+        id: windows_installed_main_bundle
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/build-interaction-host.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test test/test-installed-main-ingress.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:JDC_T011_NODE = (Get-Command node.exe -ErrorAction Stop).Source
+          $env:JDC_T011_OPENSSL_BIN = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path -LiteralPath $env:JDC_T011_OPENSSL_BIN -PathType Leaf)) { throw 'Pinned OpenSSL absent' }
+          $result = @(cargo +1.91.1 test --locked --manifest-path native/authority-service/Cargo.toml --lib windows_interaction_host_relay::tests::local_installed_main_bundle_reaches_official_sdk_and_native_owner -- --ignored --exact --nocapture 2>&1)
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($result -contains 'T011_WINDOWS_INSTALLED_MAIN_BUNDLE_PASS_NONRELEASE') -or
+              -not ($result -match '^test result: ok[.] 1 passed; 0 failed; 0 ignored;')) {
+            throw 'E_INSTALLED_MAIN_BUNDLE_NATIVE_SDK_VERDICT_MISSING'
+          }
+
       - name: Verify repeated native issuance on one protected main ingress
         id: windows_persistent_main_channels
         if: matrix.target == 'win32-x64'

@@ -487,18 +487,25 @@ fn idle_control_stop_is_clean_but_prior_failure_is_not() {
 #[test]
 #[ignore = "requires locked Node runtime build and explicit OpenSSL"]
 fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retirement() {
-    exercise_inherited_main_channels(false);
+    exercise_inherited_main_channels(false, false);
     println!("T011_WINDOWS_INHERITED_MAIN_CHANNELS_PASS_NONRELEASE");
 }
 
 #[test]
 #[ignore = "requires locked Node runtime build and explicit OpenSSL"]
 fn local_persistent_main_channels_reissue_after_kernel_retirement() {
-    exercise_inherited_main_channels(true);
+    exercise_inherited_main_channels(true, false);
     println!("T011_WINDOWS_PERSISTENT_MAIN_CHANNELS_PASS_NONRELEASE");
 }
 
-fn exercise_inherited_main_channels(persistent: bool) {
+#[test]
+#[ignore = "requires locked Node runtime build and explicit OpenSSL"]
+fn local_installed_main_bundle_reaches_official_sdk_and_native_owner() {
+    exercise_inherited_main_channels(false, true);
+    println!("T011_WINDOWS_INSTALLED_MAIN_BUNDLE_PASS_NONRELEASE");
+}
+
+fn exercise_inherited_main_channels(persistent: bool, installed: bool) {
     use crate::{windows_issued_client::IssuedClient, windows_sdk_job::SdkJob};
     use std::{
         io::{BufRead, BufReader},
@@ -557,6 +564,26 @@ fn exercise_inherited_main_channels(persistent: bool) {
         .unwrap()
         .port()
         .to_string();
+    // Exercise the *actual installed esbuild entrypoint* in addition to the
+    // direct source fixture. The disposable local copy has no SCM privileges
+    // or real operator consent; kernel duplex/mTLS/official SDK are real.
+    let bundle = if installed {
+        assert!(!persistent);
+        let staged = temp.path().join("interaction-host");
+        let staged_dist = staged.join("dist");
+        let staged_pki = staged.join("pki");
+        std::fs::create_dir_all(&staged_dist).unwrap();
+        std::fs::create_dir_all(&staged_pki).unwrap();
+        for name in ["ca.pem", "server.pem", "server.key", "host.pem"] {
+            std::fs::copy(temp.path().join(name), staged_pki.join(name)).unwrap();
+        }
+        std::fs::write(staged_pki.join("port.txt"), &port).unwrap();
+        let file = staged_dist.join("interaction-host.bundle.mjs");
+        std::fs::copy(root.join("dist/interaction-host.bundle.mjs"), &file).unwrap();
+        Some(file)
+    } else {
+        None
+    };
     let suffix = format!(
         "{}-{}",
         std::process::id(),
@@ -626,11 +653,19 @@ fn exercise_inherited_main_channels(persistent: bool) {
     } else {
         "--host"
     };
-    let command = format!(
-        "\"{}\" \"{}\" {mode} {port}",
-        node.display(),
-        script.display()
-    );
+    let command = if let Some(bundle) = &bundle {
+        format!(
+            "\"{}\" \"{}\" --issued-main",
+            node.display(),
+            bundle.display()
+        )
+    } else {
+        format!(
+            "\"{}\" \"{}\" {mode} {port}",
+            node.display(),
+            script.display()
+        )
+    };
     let system = std::env::var("SystemRoot").unwrap();
     let job = SdkJob::new_local().unwrap();
     // Duplicating the same kernel pipe must not masquerade as a second channel.

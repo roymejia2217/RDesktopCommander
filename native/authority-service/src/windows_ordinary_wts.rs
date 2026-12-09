@@ -20,7 +20,7 @@ use std::{
     os::windows::{
         ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsRawHandle, BorrowedHandle},
+        io::{AsHandle, AsRawHandle, BorrowedHandle},
     },
     path::{Component, Path, PathBuf},
     ptr,
@@ -114,7 +114,7 @@ impl FixedOrdinaryPayload {
         // A normal Program Files read ACE is not enough: the shipping native
         // registrar must first seal the complete executable/script tree with
         // a protected admin-owned DACL. No path is reopened after checking.
-        let _ = crate::windows_acl_snapshot::trusted_file_aces(&file)?;
+        crate::windows_ordinary_acl::ReadonlyOrdinaryAcl::verify_handle(file.as_handle())?;
         Ok(file)
     }
 
@@ -283,7 +283,7 @@ impl OrdinaryWtsIssuer {
         Self::known_raw(token.as_raw_handle(), folder)
     }
 
-    fn system_program_files() -> Result<PathBuf, IdentityDenied> {
+    pub(crate) fn system_program_files() -> Result<PathBuf, IdentityDenied> {
         use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
         Self::known_raw(ptr::null_mut(), &FOLDERID_ProgramFiles)
     }
@@ -563,6 +563,24 @@ impl OrdinaryWtsIssuer {
     pub fn ordinary_endpoint(&self) -> Result<BorrowedHandle<'_>, IdentityDenied> {
         self.verify_liveness()?;
         Ok(self.pipe.as_ref().ok_or(IdentityDenied)?.handle())
+    }
+
+    /// Service-only transfer of the authenticated ordinary pipe into the
+    /// separately authenticated SCM virtual-account host process. The
+    /// receiver must acknowledge through the protected launcher pipe before
+    /// the issuer relinquishes this exact remote handle-table slot.
+    pub(crate) fn offer_to_verified_host(
+        &self,
+        host: BorrowedHandle<'_>,
+    ) -> Result<crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint, IdentityDenied> {
+        self.verify_liveness()?;
+        let pipe = self.ordinary_endpoint()?;
+        let offer =
+            crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint::transfer_verified_host(
+                pipe, host,
+            )?;
+        self.verify_liveness()?;
+        Ok(offer)
     }
 
     /// Raw official-MCP JSON-RPC bytes only. This operation NEVER delegates
