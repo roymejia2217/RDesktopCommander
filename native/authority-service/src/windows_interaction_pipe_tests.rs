@@ -231,7 +231,6 @@ fn pending_reply_cancels_when_service_revokes_session() {
     child.join().unwrap();
 }
 
-
 #[test]
 #[ignore = "requires pinned Node runtime and built local ordinary host; real Windows named-pipe kernel proof"]
 fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
@@ -251,7 +250,8 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
             let _ = self.0.wait();
         }
     }
-    let node = std::path::PathBuf::from(std::env::var_os("JDC_T011_NODE").expect("absolute pinned Node"));
+    let node =
+        std::path::PathBuf::from(std::env::var_os("JDC_T011_NODE").expect("absolute pinned Node"));
     let entry = std::path::PathBuf::from(
         std::env::var_os("JDC_T011_ORDINARY_HOST").expect("compiled local ordinary-host.js"),
     );
@@ -343,8 +343,8 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
         }
     }
     println!("T011_WINDOWS_ISSUED_ORDINARY_PIPE_PASS_NONRELEASE");
-}\
-\
+}
+
 #[test]
 fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instance() {
     let stamp = std::time::SystemTime::now()
