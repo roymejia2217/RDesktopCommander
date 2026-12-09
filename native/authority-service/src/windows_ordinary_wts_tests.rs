@@ -46,3 +46,22 @@ fn non_launcher_cannot_issue_an_ordinary_wts_process() {
     // SCM origin even if the caller can inspect an interactive session.
     assert!(OrdinaryWtsIssuer::require_protected_launcher().is_err());
 }
+
+
+#[test]
+fn last_writer_must_match_exact_target_logon_not_only_sid() {
+    let user = vec![1,5,0,0,0,0,0,5,21,0,0,0,1,0,0,0,2,0,0,0,3,0,0,0,4,0,0,0];
+    let expected = (user.clone(), 3u32, (41u32,19i32));
+    let mut peer = crate::windows_pipe_peer::ClientLogon {
+        user:user.clone(),session:3,authentication:(41,19)
+    };
+    assert!(OrdinaryWtsIssuer::matches_issued_logon(&expected,&peer));
+    peer.authentication.0+=1;
+    assert!(!OrdinaryWtsIssuer::matches_issued_logon(&expected,&peer));
+    peer.authentication=(41,19);
+    peer.session=4;
+    assert!(!OrdinaryWtsIssuer::matches_issued_logon(&expected,&peer));
+    peer.session=3;
+    peer.user[16]+=1;
+    assert!(!OrdinaryWtsIssuer::matches_issued_logon(&expected,&peer));
+}
