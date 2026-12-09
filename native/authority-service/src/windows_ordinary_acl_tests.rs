@@ -64,7 +64,7 @@ fn genuine_program_files_acl_is_observed_without_modifying_it() {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,FILE_SHARE_READ
     };
-    let parent=crate::windows_ordinary_wts::OrdinaryWtsIssuer::test_system_program_files().unwrap();
+    let parent=crate::windows_ordinary_wts::OrdinaryWtsIssuer::system_program_files().unwrap();
     let installed=OpenOptions::new().read(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT)
         .share_mode(FILE_SHARE_READ)
