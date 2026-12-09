@@ -565,6 +565,23 @@ impl OrdinaryWtsIssuer {
         Ok(self.pipe.as_ref().ok_or(IdentityDenied)?.handle())
     }
 
+    /// Service-only transfer of the authenticated ordinary pipe into the
+    /// separately authenticated SCM virtual-account host process. The
+    /// receiver must acknowledge through the protected launcher pipe before
+    /// the issuer relinquishes this exact remote handle-table slot.
+    pub(crate) fn offer_to_verified_host(
+        &self,
+        host: BorrowedHandle<'_>,
+    ) -> Result<crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint, IdentityDenied> {
+        self.verify_liveness()?;
+        let pipe=self.ordinary_endpoint()?;
+        let offer=crate::windows_ordinary_handoff::RemoteOrdinaryEndpoint::transfer_verified_host(
+            pipe,host
+        )?;
+        self.verify_liveness()?;
+        Ok(offer)
+    }
+
     /// Raw official-MCP JSON-RPC bytes only. This operation NEVER delegates
     /// native actions or trusts a claimed peer PID; attest every last writer.
     pub fn read_exact(&self, bytes: &mut [u8], remaining: Duration) -> Result<(), IdentityDenied> {
