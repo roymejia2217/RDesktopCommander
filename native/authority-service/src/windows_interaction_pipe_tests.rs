@@ -319,6 +319,28 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
         };
         let pipe = InteractionPipe::create_raw(&name, &attrs)
             .expect("native owner must create the first instance with limited DACL");
+        // Even with the generic-write bit required by libuv, the issuer's
+        // exact single-instance limit must refuse a second server owner.
+        let wide_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX},
+            System::Pipes::{
+                CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE, PIPE_WAIT,
+            },
+        };
+        let competing = unsafe {
+            CreateNamedPipeW(
+                wide_name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1, 8192, 8192, 0, ptr::null(),
+            )
+        };
+        assert_eq!(competing, INVALID_HANDLE_VALUE,
+            "a generic-write client must never create a second instance");
+
         let child = Command::new(&node)
             .arg(&entry)
             .arg(&id)
@@ -358,7 +380,14 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
                 eprintln!("ORDINARY_PIPE_LAST_WRITER_USER_REFUSED");
                 return Err(IdentityDenied);
             }
-            if actual.session == 0 || actual.session == u32::MAX {
+            use windows_sys::Win32::System::{
+                RemoteDesktop::ProcessIdToSessionId,
+                Threading::GetProcessId,
+            };
+            let issued_pid = unsafe { GetProcessId(child.0.as_raw_handle()) };
+            let mut issued_session = u32::MAX;
+            if issued_pid == 0 || unsafe { ProcessIdToSessionId(issued_pid, &mut issued_session) } == 0 ||
+                issued_session == u32::MAX || actual.session != issued_session {
                 eprintln!("ORDINARY_PIPE_LAST_WRITER_SESSION_REFUSED");
                 return Err(IdentityDenied);
             }
