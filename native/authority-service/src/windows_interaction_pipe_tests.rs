@@ -280,7 +280,11 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
         // Native first-instance creation and the restricted client ACE
         // are exercised with the current OS user as local test owner.
         let own_sid = sid_string(&sid).unwrap();
-        let sddl = format!("D:P(A;;0x00100083;;;{own_sid})");
+        // Node/libuv opens a duplex named-pipe client with Win32 generic file
+        // rights; the original 0x00100083 service-only client mask denies
+        // this connection. This ACL is ordinary-MCP-only, never the native
+        // Computer Use grant pipe. First-instance/max-instance=1 remain mandatory.
+        let sddl = format!("D:P(A;;0x0012019f;;;{own_sid})");
         let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut raw = ptr::null_mut();
         use windows_sys::Win32::{
