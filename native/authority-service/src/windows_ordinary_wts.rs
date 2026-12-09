@@ -20,7 +20,7 @@ use std::{
     os::windows::{
         ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsRawHandle, BorrowedHandle},
+        io::{AsHandle, AsRawHandle, BorrowedHandle},
     },
     path::{Component, Path, PathBuf},
     ptr,
@@ -138,6 +138,7 @@ pub struct OrdinaryWtsIssuer {
     lease: SessionLease,
     _payload: FixedOrdinaryPayload,
     channel: [u8; 16],
+    watch: Option<std::thread::JoinHandle<()>>,
 }
 impl OrdinaryWtsIssuer {
     pub fn require_protected_launcher() -> Result<(), IdentityDenied> {
@@ -176,7 +177,7 @@ impl OrdinaryWtsIssuer {
         )?;
         token.verify_worker(child.process_handle(), &lease).map_err(|_| IdentityDenied)?;
         job.verify_member(child.process_handle())?;
-        let mut owner = Self { job, pipe: Some(pipe), child, token, lease, _payload:payload, channel };
+        let mut owner = Self { job, pipe: Some(pipe), child, token, lease, _payload:payload, channel, watch:None };
         owner.child.resume()?;
         owner.verify_liveness()?;
         let ready = io::deadline(Duration::from_secs(30))?;
@@ -201,6 +202,7 @@ impl OrdinaryWtsIssuer {
         owner.verify_liveness()?;
         owned_pipe.write(b"RDOA", ready)?;
         owner.verify_liveness()?;
+        owner.start_retirement_watch()?;
         Ok(owner)
     }
 
@@ -289,6 +291,47 @@ impl OrdinaryWtsIssuer {
         self.verify_liveness()
     }
 
+    /// This independent kernel watcher retires the ordinary process tree
+    /// even if no more MCP requests arrive after revocation or expiry.
+    /// The retained duplicated job handle never transfers to the child;
+    /// dropping this owner also explicitly revokes and terminates it.
+    fn start_retirement_watch(&mut self) -> Result<(), IdentityDenied> {
+        use windows_sys::Win32::System::{
+            JobObjects::TerminateJobObject,
+            Threading::WaitForMultipleObjects,
+        };
+        if self.watch.is_some() { return Err(IdentityDenied); }
+        let job = self.job.as_handle().try_clone_to_owned().map_err(|_|IdentityDenied)?;
+        let child = self.child.process_handle().try_clone_to_owned().map_err(|_|IdentityDenied)?;
+        let revoked = self.lease.revocation();
+        let seconds = self.lease.remaining_seconds()?;
+        let thread = std::thread::Builder::new()
+            .name("rdc-ordinary-wts-owner".into())
+            .spawn(move || {
+                let handles = [revoked.event().as_raw_handle(), child.as_raw_handle()];
+                // No polling or refresh loop: exact OS revocation/exit event
+                // or the original absolute WTS lease expiration only.
+                unsafe {
+                    WaitForMultipleObjects(2, handles.as_ptr(), 0, seconds.saturating_mul(1000));
+                }
+                revoked.revoke();
+                unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            })
+            .map_err(|_| IdentityDenied)?;
+        self.watch=Some(thread);
+        Ok(())
+    }
+
+    /// Only the trusted native owner receives this borrowed connected server
+    /// endpoint. It can be duplicated into a same-session protected Node main
+    /// ingress at CreateProcessW time; its Session-1 peer is separately created
+    /// by CreateProcessAsUserW, so no cross-session inheritance is attempted.
+    /// The service retains its original server handle for kernel disconnect.
+    pub(crate) fn ordinary_endpoint(&self) -> Result<BorrowedHandle<'_>, IdentityDenied> {
+        self.verify_liveness()?;
+        Ok(self.pipe.as_ref().ok_or(IdentityDenied)?.handle())
+    }
+
     /// Raw official-MCP JSON-RPC bytes only. This operation NEVER delegates
     /// native actions or trusts a claimed peer PID; attest every last writer.
     pub fn read_exact(&self, bytes: &mut [u8], remaining: Duration) -> Result<(), IdentityDenied> {
@@ -316,10 +359,12 @@ impl OrdinaryWtsIssuer {
         let disconnected = self.pipe.take().ok_or(IdentityDenied)?.retire_connected_instance();
         let terminated = self.job.terminate();
         let waited = self.child.wait_for_exit(Duration::from_secs(5));
-        disconnected.and(terminated).and(waited)?;
-        // This type is still the job owner; the process handle stays pinned
-        // through verification of zero active processes.
-        self.job.verify_finished()
+        let joined = match self.watch.take() {
+            Some(watch) => watch.join().map_err(|_| IdentityDenied),
+            None => Err(IdentityDenied),
+        };
+        let completed = self.job.verify_finished();
+        disconnected.and(terminated).and(waited).and(joined).and(completed)
     }
 
     /// OS-issued CNG identifier is routing only, not authentication.
@@ -331,6 +376,17 @@ impl OrdinaryWtsIssuer {
         } != 0 || nonce.iter().all(|value|*value==0) { return Err(IdentityDenied); }
         let id = nonce.iter().map(|value|format!("{value:02x}")).collect();
         Ok((id,nonce))
+    }
+}
+
+
+impl Drop for OrdinaryWtsIssuer {
+    fn drop(&mut self) {
+        // No caller can abandon an owned interactive user process and leave
+        // its descendants running by forgetting to invoke stop().
+        self.lease.revoke();
+        if let Some(pipe) = self.pipe.take() { let _ = pipe.retire_connected_instance(); }
+        let _ = self.job.terminate();
     }
 }
 
