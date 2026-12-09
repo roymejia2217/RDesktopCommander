@@ -3,6 +3,7 @@
 // launching this process. This is never an ordinary CLI or MCP command.
 import { open } from 'node:fs/promises';
 import { startInheritedInteractionHost } from './security/inherited-interaction-host.js';
+import { startInheritedMainIngress } from './security/inherited-main-ingress.js';
 import { validateInteractionTlsEnrollment } from './security/managed-mcp-http.js';
 
 type EnrollmentFolder = 'pki' | 'pki.pending';
@@ -45,10 +46,19 @@ async function main(): Promise<void> {
         await readEnrollment('pki');
         return;
     }
-    if (process.platform !== 'win32' || process.argv.length !== 2) throw Error('E_INTERACTION_STARTUP');
+    const issuedMain = process.argv.length === 3 && process.argv[2] === '--issued-main';
+    if (process.platform !== 'win32' || !(process.argv.length === 2 || issuedMain)) {
+        throw Error('E_INTERACTION_STARTUP');
+    }
+    // This option selects only a *fixed* installed binary route. It does
+    // not authorize a session: SCM launch custody, protected host PKI,
+    // two preconnected private OS handles and an actual operator-issued G
+    // are all independently required before native tools can execute.
     const { port, pki } = await readEnrollment('pki');
     const grant = new AbortController();
-    const owner = await startInheritedInteractionHost(pki, port, grant.signal);
+    const owner = issuedMain
+        ? await startInheritedMainIngress(pki, port, grant.signal)
+        : await startInheritedInteractionHost(pki, port, grant.signal);
     try { await owner.closed; }
     finally { grant.abort(); await owner.close(); }
 }
