@@ -113,6 +113,51 @@ not an OS identity, real window effect, independent human consent, signed
 installer, or live ChatGPT acceptance. The default stdio entrypoint remains
 fail closed; the new endpoint is not installed or activated by these tests.
 
+## Inherited Windows main-channel custody (nonrelease)
+
+The protected main ingress now has a concrete two-channel launch contract.
+A Windows creation-time handle list can supply a preconnected native duplex
+channel on fd 0, a distinct ordinary MCP duplex channel on fd 1, and
+diagnostics on fd 2. The native owner must create and authenticate the two
+separate endpoints, pin the child and its job before resume, and close its
+copies. Reject duplicate handle aliases, non-pipe data handles, and missing
+job custody. Handle inequality alone does not prove principal or endpoint
+provenance.
+
+On a freshly issued native channel, R announces that the main ingress is
+ready. Only the independent native owner's G release, after operator
+authorization, can admit the lease; A is the exact admission receipt before
+the relay reads semantic frames. Each attachment is one-shot. A later
+attachment requires a fresh independently issued channel and verified
+retirement of the prior lease. The fixed inherited entrypoint currently
+receives one native channel; a persistent protected SCM owner must supply
+subsequent channels without restarting the ordinary process. No public
+RPC, caller metadata, path, credential or environment variable creates
+or installs a lease.
+
+Windows libuv duplicates standard descriptors for stream ownership and
+intentionally retains the original CRT descriptors (including on
+filesystem close). Consequently JavaScript socket destruction is not
+kernel pipe retirement. The native server-side owner consumes its instance,
+signals revocation, invokes DisconnectNamedPipe, verifies the actual
+disconnected kernel state and destroys the server handle. The existing
+interaction host relay uses the same verified retirement before its service
+and child-job cleanup verdict. A call racing EOF may report unknown;
+an action must never be retried on that channel.
+
+The real Windows same-token proof creates both pipe instances, launches
+the ordinary runtime separately, creates the protected child suspended
+with job and explicit handle-list custody, uses actual mTLS MCP SDK calls,
+checks pre-release denial and native semantic framing, verifies owner-side
+kernel disconnect, confirms ordinary process continuity and checks job
+retirement. A separate native test holds duplicate client handles through
+retirement and confirms neither can write again. This is not a distinct
+SCM principal, legitimate limited WTS token, real consent, desktop effect,
+installer or live ChatGPT authorization proof. The existing installed
+computer-only host retains its fixed entrypoint until the persistent main
+owner, isolated ordinary process and official tunnel credential custody
+are implemented and accepted.
+
 ## Release proof
 
 The exact installed, signed Windows candidate must pass clean install,
