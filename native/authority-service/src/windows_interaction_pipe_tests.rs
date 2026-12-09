@@ -275,7 +275,45 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
         );
         let id = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let name = format!(r"\\.\pipe\RDesktopCommander.OrdinaryMcp.v1.{id}");
-        let pipe = InteractionPipe::create_named(&name, &sid)
+        // This is a same-token *nonrelease* fixture: an ordinary user
+        // cannot claim the SYSTEM-owned SDDL of the real SCM service.
+        // Native first-instance creation and the restricted client ACE
+        // are exercised with the current OS user as local test owner.
+        let own_sid = sid_string(&sid).unwrap();
+        let sddl = format!("D:P(A;;0x00100083;;;{own_sid})");
+        let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let mut raw = ptr::null_mut();
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{
+                Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                SECURITY_ATTRIBUTES,
+            },
+        };
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide.as_ptr(),
+                    1,
+                    &mut raw,
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+        struct OwnerDescriptor(*mut std::ffi::c_void);
+        impl Drop for OwnerDescriptor {
+            fn drop(&mut self) {
+                unsafe { LocalFree(self.0) };
+            }
+        }
+        let owner = OwnerDescriptor(raw);
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: owner.0,
+            bInheritHandle: 0,
+        };
+        let pipe = InteractionPipe::create_raw(&name, &attrs)
             .expect("native owner must create the first instance with limited DACL");
         let child = Command::new(&node)
             .arg(&entry)
