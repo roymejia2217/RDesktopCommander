@@ -354,8 +354,16 @@ fn real_ordinary_mcp_hello_requires_owner_attestation_before_sdk_start() {
                 eprintln!("ORDINARY_PIPE_LAST_WRITER_TOKEN_REFUSED");
                 IdentityDenied
             })?;
-            if actual.user != sid || actual.session == 0 || actual.authentication == (0, 0) {
-                eprintln!("ORDINARY_PIPE_LAST_WRITER_STAMP_REFUSED");
+            if actual.user != sid {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_USER_REFUSED");
+                return Err(IdentityDenied);
+            }
+            if actual.session == 0 || actual.session == u32::MAX {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_SESSION_REFUSED");
+                return Err(IdentityDenied);
+            }
+            if actual.authentication == (0, 0) {
+                eprintln!("ORDINARY_PIPE_LAST_WRITER_LOGON_REFUSED");
                 return Err(IdentityDenied);
             }
             Ok(())
