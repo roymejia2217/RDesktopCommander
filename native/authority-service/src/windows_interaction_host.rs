@@ -514,35 +514,45 @@ fn run_host(
     if [root, node, entry].iter().any(|path| path.contains('"')) {
         return Err(IdentityDenied);
     }
-    let command = format!("\"{node}\" \"{entry}\"");
+    let command = if ordinary.is_some() {
+        format!("\"{node}\" \"{entry}\" --issued-main")
+    } else {
+        format!("\"{node}\" \"{entry}\"")
+    };
     let system = std::env::var("SystemRoot").map_err(|_| IdentityDenied)?;
     *stage = HostStage::JobCustody;
     let job = SdkJob::new_local()?;
     *stage = HostStage::IssuedChild;
-    let mut child = IssuedClient::launch_interaction_host(
-        &payload.node,
-        OsStr::new(&command),
-        &[
-            ("SystemRoot", &system),
-            ("USERPROFILE", root),
-            ("HOME", root),
-            ("APPDATA", root),
-            ("LOCALAPPDATA", root),
-            ("TEMP", root),
-            ("TMP", root),
-            ("DESKTOP_COMMANDER_CONFIG_DIR", root),
-            ("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1"),
-        ],
-        endpoint.as_handle(),
-        diagnostics.as_handle(),
-        &job,
-    )?;
+    let environment = [
+        ("SystemRoot", &system),
+        ("USERPROFILE", root),
+        ("HOME", root),
+        ("APPDATA", root),
+        ("LOCALAPPDATA", root),
+        ("TEMP", root),
+        ("TMP", root),
+        ("DESKTOP_COMMANDER_CONFIG_DIR", root),
+        ("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1"),
+    ];
+    let mut child = match ordinary.as_ref() {
+        Some(ordinary) => IssuedClient::launch_interaction_host_main(
+            &payload.node,OsStr::new(&command),&environment,
+            endpoint.as_handle(),ordinary.as_handle(),diagnostics.as_handle(),&job,
+        )?,
+        None => IssuedClient::launch_interaction_host(
+            &payload.node,OsStr::new(&command),&environment,
+            endpoint.as_handle(),diagnostics.as_handle(),&job,
+        )?,
+    };
     *stage = HostStage::Resume;
     // The child is still suspended. Recheck the actual channel as well as
     // the retained launcher before allowing any Node code to execute.
     startup_live(revocation, &endpoint, &launcher)?;
     drop(endpoint);
     child.resume()?;
+    // The inherited child owns a different private OS handle copy. Never
+    // retain a second SCM-service-held ordinary endpoint after resume.
+    drop(ordinary);
     *stage = HostStage::Terminal;
     let handles = [
         revocation.event().as_raw_handle(),
