@@ -91,7 +91,9 @@ impl FixedOrdinaryPayload {
 
     pub fn open_installed() -> Result<Self, IdentityDenied> {
         OrdinaryWtsIssuer::require_protected_launcher()?;
-        let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or(IdentityDenied)?);
+        // Resolve the OS-owned Program Files known folder, not a mutable
+        // service environment variable or caller-selected path.
+        let program_files = OrdinaryWtsIssuer::system_program_files()?;
         let image = std::env::current_exe().map_err(|_| IdentityDenied)?;
         let root = image.parent().ok_or(IdentityDenied)?;
         if image.file_name() != Some(OsStr::new("RDesktopCommander.InteractionLauncher.exe")) ||
@@ -209,6 +211,15 @@ impl OrdinaryWtsIssuer {
     /// Standard OS known-folder resolution under the verified *target user*
     /// token, never the LocalSystem service profile or caller environment.
     fn known(token: BorrowedHandle<'_>, folder: &windows_sys::core::GUID) -> Result<PathBuf, IdentityDenied> {
+        Self::known_raw(token.as_raw_handle(), folder)
+    }
+
+    fn system_program_files() -> Result<PathBuf, IdentityDenied> {
+        use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
+        Self::known_raw(ptr::null_mut(), &FOLDERID_ProgramFiles)
+    }
+
+    fn known_raw(token: *mut std::ffi::c_void, folder: &windows_sys::core::GUID) -> Result<PathBuf, IdentityDenied> {
         use windows_sys::Win32::{
             System::Com::CoTaskMemFree,
             UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT},
@@ -221,7 +232,7 @@ impl OrdinaryWtsIssuer {
         }
         let mut raw = ptr::null_mut();
         if unsafe {
-            SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT as u32, token.as_raw_handle(), &mut raw)
+            SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT as u32, token, &mut raw)
         } < 0 || raw.is_null() { return Err(IdentityDenied); }
         let path = OwnedPath(raw);
         let mut units = 0usize;
