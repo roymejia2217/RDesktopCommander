@@ -35,7 +35,8 @@ async function main(): Promise<void> {
             socket.once('close', resolve);
         });
         try {
-            await server.connect(transport, { signal: startup, timeout: maxStartup });
+            await server.connect(transport);
+            startup.throwIfAborted();
             await terminal;
         } finally {
             await server.close().catch(() => {});
