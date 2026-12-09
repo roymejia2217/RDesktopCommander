@@ -479,3 +479,19 @@ fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instanc
             .is_err());
     }
 }
+
+
+#[test]
+fn installed_ordinary_pipe_uses_distinct_prefix_and_real_node_duplex_mask() {
+    let user = crate::windows_pipe_peer::observe_process_sid().unwrap();
+    let id = "a".repeat(32);
+    let name = InteractionPipe::ordinary_channel_name(&id).unwrap();
+    assert_eq!(name,format!(r"\\.\pipe\RDesktopCommander.OrdinaryMcp.v1.{id}"));
+    let text = InteractionPipe::ordinary_peer_sddl(&user).unwrap();
+    assert!(text.starts_with("O:SYD:P(A;;GA;;;SY)"));
+    assert!(text.contains("(A;;0x0012019f;;;S-1-5-"),"libuv generic access must be explicit");
+    assert!(!text.contains("0x00100083"),"native action pipe uses different rights");
+    for invalid in ["0".repeat(32),"A".repeat(32),"a".repeat(31),"../".into()] {
+        assert!(InteractionPipe::ordinary_channel_name(&invalid).is_err());
+    }
+}
