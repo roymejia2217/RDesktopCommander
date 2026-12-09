@@ -68,7 +68,7 @@ async function runFixture(command, exercise) {
 test('ordinary user runtime attaches only to one issuer-created local endpoint and provides real MCP tools',
     {timeout:45000,skip:process.platform!=='win32'}, async()=>{
     assert.ok(existsSync(resolve(source,'dist/ordinary-host.js')),'must ship an ordinary host entrypoint');
-    await runFixture(null, async({child,connected,adoptSocket})=>{
+    await runFixture(null, async({child,connected,adoptSocket,id})=>{
         const [socket]=await Promise.race([
             connected,
             once(child,'exit').then(([code])=>{throw Error('E_ORDINARY_HOST_STARTUP_'+code);}),
