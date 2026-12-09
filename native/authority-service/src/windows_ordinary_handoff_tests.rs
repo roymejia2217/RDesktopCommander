@@ -52,12 +52,13 @@ fn native_server_pipe_is_transferred_to_a_live_process_without_exporting_the_ori
     let mut ticket=RemoteOrdinaryEndpoint::transfer(server.handle(),target.as_handle())
         .expect("real kernel cross-process duplication");
     assert_ne!(ticket.remote_value(),0);
-    assert_ne!(ticket.remote_value(),server.handle().as_raw_handle() as usize,
-        "remote HANDLE table value must not be a purported authority");
+    // HANDLE integers are process-table-local: numeric inequality is not a
+    // provenance check. Compare the actual kernel object after duplication.
+    let remote = ticket.remote_value();
     let mut echoed=ptr::null_mut();
     assert_ne!(unsafe {
         DuplicateHandle(
-            target.as_raw_handle(),ticket.remote_value() as *mut _,
+            target.as_raw_handle(),remote as *mut _,
             GetCurrentProcess(),&mut echoed,0,0,DUPLICATE_SAME_ACCESS)
     },0);
     let echoed=unsafe { OwnedHandle::from_raw_handle(echoed) };
