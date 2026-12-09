@@ -1506,8 +1506,8 @@ impl IssuedClient {
     ) -> Result<Self, IdentityDenied> {
         use windows_sys::Win32::{
             Foundation::{
-                CompareObjectHandles, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_INSUFFICIENT_BUFFER,
-                HANDLE,
+                CompareObjectHandles, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS,
+                ERROR_INSUFFICIENT_BUFFER, HANDLE,
             },
             Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE, SYNCHRONIZE},
             System::Threading::{
@@ -1696,7 +1696,9 @@ impl IssuedClient {
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = input.as_raw_handle();
-        startup.StartupInfo.hStdOutput = ordinary.as_ref().map_or(output.as_raw_handle(), AsRawHandle::as_raw_handle);
+        startup.StartupInfo.hStdOutput = ordinary
+            .as_ref()
+            .map_or(output.as_raw_handle(), AsRawHandle::as_raw_handle);
         startup.StartupInfo.hStdError = output.as_raw_handle();
         startup.lpAttributeList = list;
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };

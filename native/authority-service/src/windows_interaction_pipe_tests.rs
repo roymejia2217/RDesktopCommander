@@ -231,7 +231,6 @@ fn pending_reply_cancels_when_service_revokes_session() {
     child.join().unwrap();
 }
 
-
 #[test]
 fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instance() {
     let stamp = std::time::SystemTime::now()
@@ -239,7 +238,10 @@ fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instanc
         .unwrap()
         .as_nanos();
     for (connected, retain_client) in [(false, false), (true, false), (true, true)] {
-        let name = format!(r"\\.\pipe\RDC-410-retire-{}-{stamp}-{connected}-{retain_client}", std::process::id());
+        let name = format!(
+            r"\\.\pipe\RDC-410-retire-{}-{stamp}-{connected}-{retain_client}",
+            std::process::id()
+        );
         let revocation = SessionRevocation::new(1).unwrap();
         let mut pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
         pipe.bind_revocation(revocation.clone());
@@ -250,7 +252,11 @@ fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instanc
                 .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
                 .open(&name)
                 .unwrap();
-            bounded_io::connect(pipe.handle(), bounded_io::deadline(Duration::from_secs(3)).unwrap()).unwrap();
+            bounded_io::connect(
+                pipe.handle(),
+                bounded_io::deadline(Duration::from_secs(3)).unwrap(),
+            )
+            .unwrap();
             if retain_client {
                 Some((client.try_clone().unwrap(), client))
             } else {
@@ -266,6 +272,10 @@ fn owner_retirement_invalidates_all_client_handle_copies_and_unconnected_instanc
             assert!(first.write_all(b"no reuse").is_err());
             assert!(second.write_all(b"no reuse").is_err());
         }
-        assert!(OpenOptions::new().read(true).write(true).open(&name).is_err());
+        assert!(OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .is_err());
     }
 }

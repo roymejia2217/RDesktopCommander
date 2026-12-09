@@ -481,7 +481,6 @@ fn idle_control_stop_is_clean_but_prior_failure_is_not() {
     }
 }
 
-
 // Real creation-time Windows handle-list and job custody, a separately
 // launched ordinary MCP process, and real HTTPS MCP. Same-token fixture:
 // neither the local connector PID nor the synthetic reply is OS admission.
@@ -499,7 +498,8 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     use windows_sys::Win32::{
         Foundation::WAIT_OBJECT_0,
         Storage::FileSystem::{
-            FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE,
+            FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA,
+            SYNCHRONIZE,
         },
     };
 
@@ -524,10 +524,9 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     let node = PathBuf::from(std::env::var_os("JDC_T011_NODE").expect("explicit Node path"));
     let openssl = std::env::var("JDC_T011_OPENSSL_BIN").expect("explicit OpenSSL path");
     assert!(node.is_absolute());
-    let root = std::fs::canonicalize(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-    )
-    .unwrap();
+    let root =
+        std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .unwrap();
     let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
     let script = root.join("test/fixtures/inherited-main-ingress.mjs");
     let temp = tempfile::tempdir().unwrap();
@@ -610,7 +609,11 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
         .write(true)
         .open(temp.path().join("host.log"))
         .unwrap();
-    let command = format!("\"{}\" \"{}\" --host {port}", node.display(), script.display());
+    let command = format!(
+        "\"{}\" \"{}\" --host {port}",
+        node.display(),
+        script.display()
+    );
     let system = std::env::var("SystemRoot").unwrap();
     let job = SdkJob::new_local().unwrap();
     // Duplicating the same kernel pipe must not masquerade as a second channel.
@@ -654,13 +657,20 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     let end = || io::deadline(Duration::from_secs(20)).unwrap();
     io::connect_cancellable(pipe.handle(), end(), Some(revocation.event())).unwrap();
     let current = unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, std::process::id())
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            std::process::id(),
+        )
     };
     assert!(!current.is_null());
     let parent = unsafe { OwnedHandle::from_raw_handle(current) };
     let sid = crate::windows_pipe_peer::observe_process_sid().unwrap();
     let attest = || {
-        crate::windows_pipe_peer::verify_live_issued_peer_after_read(pipe.handle(), parent.as_handle())?;
+        crate::windows_pipe_peer::verify_live_issued_peer_after_read(
+            pipe.handle(),
+            parent.as_handle(),
+        )?;
         if crate::windows_pipe_peer::observe_client_sid_after_read(pipe.handle())? != sid {
             return Err(IdentityDenied);
         }
@@ -696,7 +706,12 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
             }
         }
     });
-    let next = || receive.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    let next = || {
+        receive
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap()
+            .unwrap()
+    };
     assert_eq!(next(), "PRECONSENT_DENIED");
     pipe.write(b"G", end()).unwrap();
     pipe.read(&mut marker, end(), &mut || attest()).unwrap();
@@ -711,7 +726,8 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
         || Ok(()),
         |request| {
             submitted += 1;
-            let value: serde_json::Value = serde_json::from_slice(request).map_err(|_| IdentityDenied)?;
+            let value: serde_json::Value =
+                serde_json::from_slice(request).map_err(|_| IdentityDenied)?;
             assert_eq!(value["method"], "act");
             Ok(br#"{"status":"applied"}"#.to_vec())
         },
@@ -723,7 +739,12 @@ fn local_inherited_main_channels_preserve_ordinary_runtime_after_native_retireme
     // revocation. Disconnect and consume the native server instance.
     pipe.retire_connected_instance().unwrap();
     assert!(revocation.is_revoked());
-    sdk.0.stdin.as_mut().unwrap().write_all(b"REVOKED\n").unwrap();
+    sdk.0
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"REVOKED\n")
+        .unwrap();
     assert_eq!(next(), "ORDINARY_SURVIVED");
     drop(sdk.0.stdin.take());
     assert!(sdk.finish().success());
