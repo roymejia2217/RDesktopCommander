@@ -1,0 +1,48 @@
+use super::*;
+use std::path::Path;
+
+#[test]
+fn production_issuer_requires_fixed_installed_image_paths() {
+    let pf = Path::new(r"C:\Program Files");
+    let root = pf.join("RDesktopCommander");
+    let node = root.join("runtime").join("node.exe");
+    let entry = root.join("dist").join("ordinary-host.js");
+    assert!(FixedOrdinaryPayload::validate_paths(pf, &node, &entry).is_ok());
+    for (image, source) in [
+        (root.join("runtime").join("cmd.exe"),entry.clone()),
+        (node.clone(),root.join("dist").join("index.js")),
+        (root.join("..\evil\runtime\node.exe"),entry.clone()),
+        (Path::new(r"C:\Users\Public\node.exe").to_path_buf(),entry.clone()),
+        (node.clone(),Path::new(r"C:\Users\Public\ordinary-host.js").to_path_buf()),
+    ] {
+        assert!(FixedOrdinaryPayload::validate_paths(pf,&image,&source).is_err(),
+            "a foreign image, source or path component must be refused");
+    }
+}
+
+#[test]
+fn production_wts_issuer_requires_nonzero_cng_channels() {
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..100 {
+        let (id, binary) = OrdinaryWtsIssuer::fresh_channel_id().unwrap();
+        assert_eq!(id.len(),32);
+        assert_ne!(id, "0".repeat(32));
+        assert!(ids.insert(id.clone()));
+        assert_eq!(hex_decode(&id),binary);
+    }
+}
+
+fn hex_decode(value:&str)->[u8;16]{
+    let mut out=[0;16];
+    for (index,byte) in out.iter_mut().enumerate(){
+        *byte=u8::from_str_radix(&value[index*2..index*2+2],16).unwrap();
+    }
+    out
+}
+
+#[test]
+fn non_launcher_cannot_issue_an_ordinary_wts_process() {
+    // Local dev and GitHub hosted fixtures must never fabricate a SYSTEM
+    // SCM origin even if the caller can inspect an interactive session.
+    assert!(OrdinaryWtsIssuer::require_protected_launcher().is_err());
+}
