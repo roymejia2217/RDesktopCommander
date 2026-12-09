@@ -698,7 +698,7 @@ impl CrossSessionInteractionWorker {
             environment.last() != Some(&0) || environment[environment.len()-2] != 0 {
             return Err(IdentityDenied);
         }
-        let arguments = format!("\\\"{}\\\" {id}", entry.to_str().ok_or(IdentityDenied)?);
+        let arguments = format!("\"{}\" {id}", entry.to_str().ok_or(IdentityDenied)?);
         Self::create_suspended_with_job(token, image, &arguments, job.as_handle(), true, false, environment)
     }
 
