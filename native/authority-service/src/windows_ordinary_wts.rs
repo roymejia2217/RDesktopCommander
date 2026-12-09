@@ -54,8 +54,11 @@ impl FixedOrdinaryPayload {
         {
             return Err(IdentityDenied);
         }
-        let root = Path::new(program_files).join("RDesktopCommander");
-        if node != root.join("runtime").join("node.exe") ||
+        let root = node.parent().and_then(Path::parent).ok_or(IdentityDenied)?;
+        if root.parent() != Some(Path::new(program_files)) ||
+            !matches!(root.file_name().and_then(OsStr::to_str),
+                Some("RDesktopCommander" | "RDesktopCommander Managed Candidate")) ||
+            node != root.join("runtime").join("node.exe") ||
             entry != root.join("dist").join("ordinary-host.js") ||
             node.components().any(|c|matches!(c,Component::ParentDir | Component::CurDir)) ||
             entry.components().any(|c|matches!(c,Component::ParentDir | Component::CurDir)) ||
@@ -97,7 +100,9 @@ impl FixedOrdinaryPayload {
         let image = std::env::current_exe().map_err(|_| IdentityDenied)?;
         let root = image.parent().ok_or(IdentityDenied)?;
         if image.file_name() != Some(OsStr::new("RDesktopCommander.InteractionLauncher.exe")) ||
-            root != program_files.join("RDesktopCommander") {
+            root.parent() != Some(program_files.as_path()) ||
+            !matches!(root.file_name().and_then(OsStr::to_str),
+                Some("RDesktopCommander" | "RDesktopCommander Managed Candidate")) {
             return Err(IdentityDenied);
         }
         let node = root.join("runtime/node.exe");
