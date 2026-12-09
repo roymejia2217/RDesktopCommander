@@ -14,6 +14,21 @@ import { createIssuedLegacyMcpTransport } from '../dist/security/issued-legacy-m
 const source = resolve(import.meta.dirname, '..');
 const controlName = id => '\\\\.\\pipe\\RDesktopCommander.OrdinaryMcp.v1.' + id;
 
+
+async function readIssuedHello(socket) {
+    const deadline = AbortSignal.timeout(5000);
+    while (socket.readableLength < 20) {
+        await once(socket, 'readable', { signal: deadline });
+    }
+    const hello = socket.read(20);
+    assert.equal(hello.subarray(0, 4).toString('ascii'), 'RDO1',
+        'ordinary host must attest to the native owner before any SDK RPC');
+    assert.equal(hello.length, 20);
+    assert.equal(socket.readableLength, 0,
+        'SDK bytes must not precede native owner acknowledgement');
+    return hello.subarray(4).toString('hex');
+}
+
 async function runFixture(command, exercise) {
     const id = randomBytes(16).toString('hex');
     const directory = await mkdtemp(join(tmpdir(), 'rdc-ordinary-issued-'));
@@ -59,6 +74,9 @@ test('ordinary user runtime attaches only to one issuer-created local endpoint a
             once(child,'exit').then(([code])=>{throw Error('E_ORDINARY_HOST_STARTUP_'+code);}),
         ]);
         adoptSocket(socket);
+        const sent = await readIssuedHello(socket);
+        assert.equal(sent, id, 'only the issued process may claim the owner channel');
+        socket.write(Buffer.from('RDOA','ascii'));
         const client=new Client({name:'rdc-ordinary-host-proof',version:'1'});
         try{
             await client.connect(createIssuedLegacyMcpTransport(socket,socket));
@@ -89,6 +107,23 @@ test('ordinary runtime never accepts noncanonical or extra launch selectors',
         await runFixture(args,async({child})=>{
             const code = child.exitCode !== null ? child.exitCode : (await once(child,'exit'))[0];
             assert.equal(code,1);
+        });
+    }
+});
+
+test('ordinary host cannot start MCP without the exact native owner acknowledgement',
+    {timeout:12000,skip:process.platform!=='win32'},async()=>{
+    for(const reply of ['NOPE','RDOX']) {
+        await runFixture(null,async({child,connected,adoptSocket,id})=>{
+            const [socket]=await Promise.race([
+                connected,
+                once(child,'exit').then(([code])=>{throw Error('E_ORDINARY_HOST_STARTUP_'+code);}),
+            ]);
+            adoptSocket(socket);
+            assert.equal(await readIssuedHello(socket),id);
+            socket.write(Buffer.from(reply,'ascii'));
+            const exit = child.exitCode !== null ? child.exitCode : (await once(child,'exit'))[0];
+            assert.equal(exit,1,'forged owner ACK must refuse MCP startup');
         });
     }
 });
