@@ -214,3 +214,54 @@ real semantic SDK effect through ChatGPT web's `main` channel, revocation,
 STOP, uninstall, zero-owned-residue, upgrade and rollback in a disposable
 isolated Windows VM. Green SDK mocks, compilation, local positive fixture and
 public CI are separate evidence and do not replace that acceptance.
+
+
+## Privately issued SCM main-host composition (9 Dec 2026; nonrelease)
+
+The installed interaction launcher and virtual-account interaction host are distinct
+native Windows services; neither ordinary MCP nor a ChatGPT request may choose
+a token, executable, handle, user account, PKI key or consent state.
+
+1. A **real** operator proposal and authenticated, active, unlocked, nonzero
+   Windows session produce one SessionLease. A cloned lease shares its original
+   absolute expiry and revocation fence, without creating a new approval.
+2. OrdinaryWtsIssuer::start requires the installed LocalSystem SCM launcher
+   identity. It pins fixed runtime/node.exe and dist/ordinary-host.js using
+   Win32 owner/DACL checks, permitting standard read-only Program Files user
+   ACEs but rejecting foreign writer ACEs, links or aliases. It creates Node
+   under the verified limited WTS primary token, CNG-selected first-instance
+   named pipe and independently bounded ordinary job at CreateProcessAsUserW
+   time. User folders and PATH come from OS Userenv/Known Folders, never
+   protected service environment variables or NODE_OPTIONS.
+3. The launcher reads RDO1 + CNG channel from the actual ordinary process,
+   checking retained process handle, WTS primary token, logon LUID, SID,
+   session, connected named-pipe last writer and job membership before RDOA.
+   No ordinary MCP frame precedes this exact authenticated receipt.
+4. The launcher starts the fixed restricted SCM host, validates its service
+   process/token, duplicates **only the owned ordinary pipe** into its
+   process with reduced rights and sends private AM + HANDLE. The host
+   validates the actual named-pipe kernel object and its launcher server
+   PID before sending B; the issuer relinquishes the remote handle only
+   after this receipt and returns O to permit adoption. A numeric HANDLE,
+   pipe name or ordinary MCP response is not authorization. The existing
+   computer-only proof receives AC, without any foreign process handle.
+5. The restricted host passes two preconnected *different* Win32 handles
+   to fixed Node at creation (fd0 SCM semantic and fd1 ordinary WTS MCP),
+   with diagnostics separate. The installed interaction-host.bundle.mjs
+   contains the main-ingress adapter and official MCP SDK but no ordinary
+   shell execution handlers. R means mTLS + official upstream are ready.
+   **Only after real operator ready.confirm** does the launcher write G;
+   Node returns A before any native semantic action. Disconnect, STOP and
+   expiry retire both process jobs.
+
+**Evidence scope:** pinned Rust Clippy, real Windows CNG / after-read process
+and pipe checks, cross-process DuplicateHandle identity and cleanup, real
+OS Program Files inherited ACL acceptance, official SDK over two real
+Windows kernel channels and mTLS, and the *actual built installed bundle*
+under a same-token fixture (exact marker
+T011_WINDOWS_INSTALLED_MAIN_BUNDLE_PASS_NONRELEASE). Hosted Native Security
+must build/run this bundle as a mandatory step. Same-token transport is
+**not** distinct-SCM deployment or genuine operator consent. Interactive
+isolated Windows acceptance, full installation/rollback/uninstall, signing
+and the ChatGPT App's published computer_interact tool catalog remain
+separate release gates; none is declared PASS by this section.
