@@ -44,8 +44,10 @@ test('native lease waits for owner release and revocation preserves the same ord
         assert.deepEqual((await ready)[0],Buffer.from('R'));
         const denied=await call(client,'computer_interact',act);
         assert.equal(denied.structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+        const ack=once(nativeOut,'data');
         nativeIn.write(Buffer.from('G'));
         assert.equal(await lease.admission,'admitted');
+        assert.deepEqual((await ack)[0],Buffer.from('A'));
         const request=once(nativeOut,'data');
         const action=call(client,'computer_interact',act);
         const frame=(await request)[0];
@@ -88,5 +90,45 @@ test('independent owner cancellation retires a pending native channel without gr
         await lease.closed;
         assert.equal(nativeIn.destroyed,true);
         assert.equal(nativeOut.destroyed,true);
+    });
+});
+
+
+test('independent fresh native channel can be admitted only after prior retirement',{timeout:5000},async()=>{
+    await withIngress(async({ingress,client,owner,nativeIn,nativeOut})=>{
+        const ready=once(nativeOut,'data');
+        const first=attachIssuedNativeLease(ingress,nativeIn,nativeOut,owner.signal);
+        await ready;
+        const ack=once(nativeOut,'data');
+        nativeIn.write(Buffer.from('G'));
+        await ack;
+        assert.equal(await first.admission,'admitted');
+        const in2=new PassThrough(),out2=new PassThrough();
+        const ready2=once(out2,'data');
+        const second=attachIssuedNativeLease(ingress,in2,out2,owner.signal);
+        await ready2;
+        in2.write(Buffer.from('G'));
+        assert.equal(await second.admission,'denied');
+        await second.closed;
+        // Failed admission must not retire an already active owner.
+        const frame=once(nativeOut,'data');
+        const action=call(client,'computer_interact',act);
+        assert.equal(JSON.parse((await frame)[0].subarray(4)).method,'act');
+        const bytes=Buffer.from('{"status":"applied"}');
+        const header=Buffer.alloc(4);header.writeUInt32BE(bytes.length);
+        nativeIn.write(Buffer.concat([header,bytes]));
+        assert.equal((await action).structuredContent.status,'applied');
+        await first.close();
+        await ingress.revoke();
+        const in3=new PassThrough(),out3=new PassThrough();
+        const ready3=once(out3,'data');
+        const third=attachIssuedNativeLease(ingress,in3,out3,owner.signal);
+        try{
+            await ready3;
+            const ack3=once(out3,'data');
+            in3.write(Buffer.from('G'));
+            assert.equal(await third.admission,'admitted');
+            assert.deepEqual((await ack3)[0],Buffer.from('A'));
+        }finally{await third.close();}
     });
 });
