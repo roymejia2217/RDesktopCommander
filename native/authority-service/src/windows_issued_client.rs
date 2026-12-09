@@ -63,7 +63,7 @@ fn interaction_launch_desktop(headless: bool) -> Result<Vec<u16>, IdentityDenied
     }
 }
 
-fn environment_block(pairs: &[(&str, &str)]) -> Result<Vec<u16>, IdentityDenied> {
+pub(crate) fn environment_block(pairs: &[(&str, &str)]) -> Result<Vec<u16>, IdentityDenied> {
     if pairs.is_empty() || pairs.len() > 32 {
         return Err(IdentityDenied);
     }
