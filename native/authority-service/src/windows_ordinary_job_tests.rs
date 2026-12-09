@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, WAIT_OBJECT_0},
     System::{
         IO::GetQueuedCompletionStatus,
         SystemServices::JOB_OBJECT_MSG_NEW_PROCESS,
