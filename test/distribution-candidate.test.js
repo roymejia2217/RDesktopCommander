@@ -409,3 +409,20 @@ test('WASM-enabled package refuses missing or incomplete kernel and binds it in 
     await assert.rejects(verifyCandidate(enabled), /payload differs/i);
   });
 });
+
+test('Windows native issuer candidate requires fixed ordinary host before packaging', async () => {
+  await withFixture(async options => {
+    const windows = { ...options, target: 'win32-x64' };
+    await assert.rejects(buildCandidate(windows), /Missing required runtime file/,
+      'a Windows artifact without its fixed native-issued ordinary Node entrypoint must be refused');
+    await writeFile(join(options.source, 'dist', 'ordinary-host.js'),
+      'export const __ordinaryIssuedMcpEntry = true;\n');
+    const accepted = await buildCandidate(windows);
+    assert.ok(accepted.files.some(file => file.path === 'dist/ordinary-host.js'));
+    assert.deepEqual(await verifyCandidate(windows), accepted);
+    await rm(join(windows.destination, 'dist', 'ordinary-host.js'));
+    await assert.rejects(verifyCandidate(windows),
+      /Missing required runtime file|payload differs|ENOENT/,
+      'removal after packaging must fail the independent installer verifier');
+  });
+});
