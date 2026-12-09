@@ -4,15 +4,27 @@
 //! The ordinary process may create bounded descendants, but only under the
 //! OS-selected verified limited WTS primary token, never the SYSTEM issuer.
 //! No public MCP request can select executable, environment or credentials.
-use crate::IdentityDenied;
+use crate::{
+    windows_bounded_pipe_io as io,
+    windows_interaction_pipe::InteractionPipe,
+    windows_interaction_session::SessionLease,
+    windows_issued_client::{environment_block, IssuedClient},
+    windows_ordinary_job::OrdinaryProcessJob,
+    windows_pipe_peer,
+    windows_token::InteractiveWorkerToken,
+    IdentityDenied,
+};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     os::windows::{
+        ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        io::{AsHandle, AsRawHandle, BorrowedHandle},
     },
     path::{Component, Path, PathBuf},
+    ptr,
+    time::Duration,
 };
 
 use windows_sys::Win32::{
@@ -24,6 +36,7 @@ use windows_sys::Win32::{
 };
 
 const MAX_MCP_PROCESSES: u32 = 32;
+const MAX_MCP_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Pins the exact installed ordinary executable and script. The protected
 /// launcher supplies no arbitrary path or mutable external module imports.
@@ -106,15 +119,200 @@ impl FixedOrdinaryPayload {
     }
 }
 
-/// Issuer must run *only* in the independently provisioned LocalSystem SCM
-/// launcher. The service's live token and service SID are checked by Windows,
-/// not an environment setting, CLI argument, or named-pipe name.
+/// Unlike the native semantic-worker job, this job may host ordinary
+/// descendants. The protected launcher alone owns the job, child and pipe.
+/// Field drop order: job closes before the child process/pipe, so a crashed
+/// service always kills the complete ordinary process tree.
 pub struct OrdinaryWtsIssuer {
-    _private: (),
+    job: OrdinaryProcessJob,
+    pipe: Option<InteractionPipe>,
+    child: IssuedClient,
+    token: InteractiveWorkerToken,
+    lease: SessionLease,
+    _payload: FixedOrdinaryPayload,
+    channel: [u8; 16],
 }
 impl OrdinaryWtsIssuer {
     pub fn require_protected_launcher() -> Result<(), IdentityDenied> {
         crate::windows_token::require_interaction_launcher_identity().map_err(|_| IdentityDenied)
+    }
+
+
+    pub(crate) fn matches_issued_logon(
+        expected: &(Vec<u8>, u32, (u32, i32)),
+        writer: &windows_pipe_peer::ClientLogon,
+    ) -> bool {
+        let (user, session, authentication) = expected;
+        *session != 0 && *session != u32::MAX && *authentication != (0, 0) &&
+            writer.user == *user && writer.session == *session &&
+            writer.authentication == *authentication
+    }
+
+    /// Fixed service-only launch; neither an MCP argument nor a CLI can issue
+    /// a user session, executable, environment, owner pipe or token. The WTS
+    /// primary token and installed image custody are both obtained here.
+    pub fn start(lease: SessionLease) -> Result<Self, IdentityDenied> {
+        Self::require_protected_launcher()?;
+        lease.check()?;
+        let token = InteractiveWorkerToken::acquire(&lease).map_err(|_| IdentityDenied)?;
+        let payload = FixedOrdinaryPayload::open_installed()?;
+        let (id, channel) = Self::fresh_channel_id()?;
+        let mut pipe = InteractionPipe::create_ordinary(&id, token.user_sid())?;
+        pipe.bind_revocation(lease.revocation());
+        let job = OrdinaryProcessJob::new_bounded(MAX_MCP_PROCESSES)?;
+        let env = Self::ordinary_environment(token.borrow_handle(), &payload)?;
+        // The process is created suspended and placed in the independently
+        // owned job by PROC_THREAD_ATTRIBUTE_JOB_LIST at CreateProcessAsUser.
+        // No token/primary-thread handle crosses into the Node main channel.
+        let child = IssuedClient::create_suspended_ordinary_with_token(
+            token.borrow_handle(), &payload.node, &payload.entry, &id, &job, env,
+        )?;
+        token.verify_worker(child.process_handle(), &lease).map_err(|_| IdentityDenied)?;
+        job.verify_member(child.process_handle())?;
+        let mut owner = Self { job, pipe: Some(pipe), child, token, lease, _payload:payload, channel };
+        owner.child.resume()?;
+        owner.verify_liveness()?;
+        let ready = io::deadline(Duration::from_secs(30))?;
+        let owned_pipe = owner.pipe.as_ref().ok_or(IdentityDenied)?;
+        io::connect_cancellable(owned_pipe.handle(), ready, Some(owner.lease.revocation().event()))?;
+        let mut hello = [0; 20];
+        owned_pipe.read(&mut hello, ready, &mut || owner.verify_last_writer())?;
+        if hello[..4] != *b"RDO1" || hello[4..] != owner.channel {
+            owner.lease.revoke();
+            return Err(IdentityDenied);
+        }
+        let mut extra = 0u32;
+        if unsafe {
+            windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                owned_pipe.handle().as_raw_handle(),
+                ptr::null_mut(), 0, ptr::null_mut(), &mut extra, ptr::null_mut(),
+            )
+        } == 0 || extra != 0 {
+            owner.lease.revoke();
+            return Err(IdentityDenied);
+        }
+        owner.verify_liveness()?;
+        owned_pipe.write(b"RDOA", ready)?;
+        owner.verify_liveness()?;
+        Ok(owner)
+    }
+
+    /// Standard OS known-folder resolution under the verified *target user*
+    /// token, never the LocalSystem service profile or caller environment.
+    fn known(token: BorrowedHandle<'_>, folder: &windows_sys::core::GUID) -> Result<PathBuf, IdentityDenied> {
+        use windows_sys::Win32::{
+            System::Com::CoTaskMemFree,
+            UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+        };
+        struct OwnedPath(*mut u16);
+        impl Drop for OwnedPath {
+            fn drop(&mut self) {
+                if !self.0.is_null() { unsafe { CoTaskMemFree(self.0.cast()) }; }
+            }
+        }
+        let mut raw = ptr::null_mut();
+        if unsafe {
+            SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT as u32, token.as_raw_handle(), &mut raw)
+        } < 0 || raw.is_null() { return Err(IdentityDenied); }
+        let path = OwnedPath(raw);
+        let mut units = 0usize;
+        while units < 32767 && unsafe { *path.0.add(units) } != 0 { units += 1; }
+        if units == 0 || units == 32767 { return Err(IdentityDenied); }
+        let result = PathBuf::from(OsString::from_wide(unsafe {
+            std::slice::from_raw_parts(path.0, units)
+        }));
+        if !result.is_absolute() || result.components().any(|c|
+            matches!(c,Component::ParentDir|Component::CurDir)) { return Err(IdentityDenied); }
+        Ok(result)
+    }
+
+    fn ordinary_environment(token: BorrowedHandle<'_>, payload: &FixedOrdinaryPayload) -> Result<Vec<u16>, IdentityDenied> {
+        use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, FOLDERID_RoamingAppData, FOLDERID_LocalAppData};
+        let user = Self::known(token, &FOLDERID_Profile)?;
+        let roaming = Self::known(token, &FOLDERID_RoamingAppData)?;
+        let local = Self::known(token, &FOLDERID_LocalAppData)?;
+        let temp = local.join("Temp");
+        let config = local.join("RDesktopCommander").join("config");
+        let sys = PathBuf::from(std::env::var_os("SystemRoot").ok_or(IdentityDenied)?);
+        if !sys.is_absolute() || sys.components().any(|x| matches!(x,Component::ParentDir|Component::CurDir)) {
+            return Err(IdentityDenied);
+        }
+        let command = sys.join("System32").join("cmd.exe");
+        let paths = [
+            sys.join("System32"),
+            sys.clone(),
+            sys.join("System32").join("Wbem"),
+            payload.node.parent().ok_or(IdentityDenied)?.to_path_buf(),
+            local.join("Microsoft").join("WindowsApps"),
+        ];
+        let search = paths.iter().map(|p|p.to_str().ok_or(IdentityDenied)).collect::<Result<Vec<_>,_>>()?.join(";");
+        let pairs = [
+            ("SystemRoot", sys.to_str().ok_or(IdentityDenied)?),
+            ("USERPROFILE", user.to_str().ok_or(IdentityDenied)?),
+            ("HOME", user.to_str().ok_or(IdentityDenied)?),
+            ("APPDATA", roaming.to_str().ok_or(IdentityDenied)?),
+            ("LOCALAPPDATA", local.to_str().ok_or(IdentityDenied)?),
+            ("TEMP", temp.to_str().ok_or(IdentityDenied)?),
+            ("TMP", temp.to_str().ok_or(IdentityDenied)?),
+            ("DESKTOP_COMMANDER_CONFIG_DIR", config.to_str().ok_or(IdentityDenied)?),
+            ("DESKTOP_COMMANDER_DISABLE_TELEMETRY", "1"),
+            ("PUPPETEER_SKIP_DOWNLOAD", "1"),
+            ("ComSpec", command.to_str().ok_or(IdentityDenied)?),
+            ("Path", search.as_str()),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+        ];
+        environment_block(&pairs)
+    }
+
+    fn verify_liveness(&self) -> Result<(), IdentityDenied> {
+        Self::require_protected_launcher()?;
+        self.lease.check_worker(self.child.process_handle())?;
+        self.token.verify_worker(self.child.process_handle(),&self.lease).map_err(|_| IdentityDenied)?;
+        self.job.verify_member(self.child.process_handle())?;
+        Ok(())
+    }
+
+    fn verify_last_writer(&self) -> Result<(), IdentityDenied> {
+        self.verify_liveness()?;
+        let pipe = self.pipe.as_ref().ok_or(IdentityDenied)?;
+        windows_pipe_peer::verify_live_issued_peer_after_read(pipe.handle(),self.child.process_handle())?;
+        let actual = windows_pipe_peer::observe_client_logon_after_read(pipe.handle())?;
+        if !self.token.matches_ordinary_pipe_logon(&actual) { return Err(IdentityDenied); }
+        windows_pipe_peer::verify_live_issued_peer_after_read(pipe.handle(),self.child.process_handle())?;
+        self.verify_liveness()
+    }
+
+    /// Raw official-MCP JSON-RPC bytes only. This operation NEVER delegates
+    /// native actions or trusts a claimed peer PID; attest every last writer.
+    pub fn read_exact(&self, bytes: &mut [u8], remaining: Duration) -> Result<(), IdentityDenied> {
+        if bytes.is_empty() || bytes.len() > MAX_MCP_MESSAGE_BYTES { return Err(IdentityDenied); }
+        let end = io::deadline(remaining.min(Duration::from_secs(30)))?;
+        self.verify_liveness()?;
+        self.pipe.as_ref().ok_or(IdentityDenied)?
+            .read(bytes,end,&mut||self.verify_last_writer())?;
+        self.verify_liveness()
+    }
+
+    pub fn write_all(&self, bytes: &[u8], remaining: Duration) -> Result<(), IdentityDenied> {
+        if bytes.is_empty() || bytes.len()>MAX_MCP_MESSAGE_BYTES { return Err(IdentityDenied); }
+        let end = io::deadline(remaining.min(Duration::from_secs(30)))?;
+        self.verify_liveness()?;
+        self.pipe.as_ref().ok_or(IdentityDenied)?.write(bytes,end)?;
+        self.verify_liveness()
+    }
+
+    /// The owner is consumed. Kernel disconnect is an essential separate
+    /// witness even when Node/libuv still has duplicate CRT pipe handles.
+    /// Job retirement kills all ordinary descendants, not just Node.
+    pub fn stop(mut self) -> Result<(), IdentityDenied> {
+        self.lease.revoke();
+        let disconnected = self.pipe.take().ok_or(IdentityDenied)?.retire_connected_instance();
+        let terminated = self.job.terminate();
+        let waited = self.child.wait_for_exit(Duration::from_secs(5));
+        disconnected.and(terminated).and(waited)?;
+        // This type is still the job owner; the process handle stays pinned
+        // through verification of zero active processes.
+        self.job.verify_finished()
     }
 
     /// OS-issued CNG identifier is routing only, not authentication.
