@@ -140,3 +140,49 @@ test('loss of ordinary upstream revokes native lease and prevents reuse',async()
     assert.throws(()=>ingress.createServer(),/E_MAIN_INGRESS_CLOSED/);
   }finally{await ingress?.close();await server.close()}
 });
+
+
+test('issued ordinary transport consumes preconnected streams and closes on peer loss',async()=>{
+  const {PassThrough}=await import('node:stream');
+  const {createIssuedLegacyMcpTransport}=await import('../dist/security/issued-legacy-mcp-transport.js');
+  const a=new PassThrough(),b=new PassThrough();
+  const server=upstream([definition('tunnel_probe')],()=>{});
+  const peer=createIssuedLegacyMcpTransport(b,a);
+  const ingressTransport=createIssuedLegacyMcpTransport(a,b);
+  let ingress;
+  try{
+    await server.connect(peer);
+    ingress=await createProtectedMainIngress(ingressTransport,new AbortController().signal);
+    await withClient(ingress.createServer,async client=>{
+      assert.equal((await tool(client,'tunnel_probe',{})).content[0].text,'ordinary');
+    });
+    await peer.close();
+    await ingress.closed;
+    assert.equal(a.destroyed,true);
+    assert.equal(b.destroyed,true);
+    assert.throws(()=>ingress.createServer(),/E_MAIN_INGRESS_CLOSED/);
+  }finally{await ingress?.close();await peer.close();await ingressTransport.close()}
+});
+
+test('issued ordinary transport refuses malformed frames without retry',async()=>{
+  const {PassThrough}=await import('node:stream');
+  const {createIssuedLegacyMcpTransport}=await import('../dist/security/issued-legacy-mcp-transport.js');
+  const incoming=new PassThrough(),outgoing=new PassThrough();
+  const transport=createIssuedLegacyMcpTransport(incoming,outgoing);
+  let errors=0,closes=0,messages=0;
+  const closed=new Promise(resolve=>{transport.onclose=()=>{closes++;resolve()}});
+  transport.onerror=()=>{errors++};
+  transport.onmessage=()=>{messages++};
+  await transport.start();
+  incoming.write(Buffer.from('not json\n'));
+  await closed;
+  assert.equal(errors,1);
+  assert.equal(messages,0);
+  assert.equal(closes,1);
+  assert.equal(incoming.destroyed,true);
+  assert.equal(outgoing.destroyed,true);
+  await assert.rejects(transport.start());
+  await assert.rejects(transport.send({jsonrpc:'2.0',method:'ping',id:1}));
+  await transport.close();
+  assert.equal(closes,1);
+});
