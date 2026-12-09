@@ -445,3 +445,15 @@ test('Windows CLI accepts equivalent absolute source paths with forward slashes'
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Windows installer refuses an artifact lacking the native-issued ordinary MCP host', () => {
+  const incomplete = valid('win32-x64');
+  assert.throws(() => validateInstallerInput(incomplete), /Missing installer runtime path/,
+    'the fixed Windows runtime cannot start the WTS MCP child without dist/ordinary-host.js');
+  const complete = valid('win32-x64');
+  complete.manifest.files.push({ path: 'dist/ordinary-host.js' });
+  complete.manifest.fileCount = complete.manifest.files.length;
+  assert.doesNotThrow(() => validateInstallerInput(complete));
+  assert.doesNotThrow(() => validateInstallerInput(valid('linux-x64')),
+    'the Windows-only installed child must not alter the Linux artifact contract');
+});
