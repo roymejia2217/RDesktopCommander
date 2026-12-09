@@ -58,7 +58,13 @@ if(mode==='--prepare'){
             assert.deepEqual((await scoped()).structuredContent,{status:'applied'});
             console.log('ACTION_REPLIED');
             assert.equal((await commands.next()).value,'REVOKED');
-            assert.equal((await scoped()).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+            // The native owner has already disconnected the actual kernel
+            // instance. A call racing JS EOF observation can report unknown,
+            // but must not report applied. Never repeat a mutation to check.
+            const terminal=await scoped();
+            assert.ok(['E_COMPUTER_AUTHORITY_UNAVAILABLE','E_COMPUTER_OUTCOME_UNKNOWN'].includes(terminal.structuredContent.error.code));
+            const check=await client.callTool({name:'computer_inspect_scoped',arguments:{action:'snapshot',includeScreenshot:false}});
+            assert.equal(check.structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
             const next=await probe('b'.repeat(32));
             assert.equal(next.structuredContent.challenge,'b'.repeat(32));
             assert.equal(next.structuredContent.runtimeInstanceId,original.structuredContent.runtimeInstanceId);
