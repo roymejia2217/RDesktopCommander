@@ -2,11 +2,15 @@ import { build } from 'esbuild';
 import { isBuiltin } from 'node:module';
 import { writeFile } from 'node:fs/promises';
 
-// Fixed, computer-only service payload. The bundler's graph is checked
-// before writing output; no application modules outside this boundary.
+// Fixed, restricted main-channel host. Bundle only the issued native MCP
+// relay and SDK transport: never the full ordinary runtime or any shell,
+// filesystem mutation or generic legacy command handler. The bundler graph
+// is audited against a closed application-module inventory before output.
 const allowed = new Set([
   'src/interaction-host.ts', 'src/security/inherited-interaction-host.ts',
   'src/security/scoped-computer-host.ts', 'src/security/managed-mcp-http.ts',
+  'src/security/inherited-main-ingress.ts', 'src/security/protected-main-ingress.ts',
+  'src/security/issued-legacy-mcp-transport.ts', 'src/security/main-channel-computer-gateway.ts',
   'src/handlers/scoped-computer.ts', 'src/tools/computer-snapshot-schema.ts',
   'src/tools/mcp-json-schema.ts', 'src/version.ts',
 ]);
