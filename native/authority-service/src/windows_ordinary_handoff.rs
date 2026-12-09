@@ -35,6 +35,25 @@ pub(crate) struct RemoteOrdinaryEndpoint {
     remote: Option<HANDLE>,
 }
 impl RemoteOrdinaryEndpoint {
+    /// Only the independently attested SCM virtual-account host may receive
+    /// the ordinary OS-owned channel. The low-level transfer primitive is
+    /// intentionally NOT authority; this boundary verifies the actual
+    /// retained process token before and after the Windows duplication.
+    pub(crate) fn transfer_verified_host(
+        pipe: BorrowedHandle<'_>,
+        process: BorrowedHandle<'_>,
+    ) -> Result<Self, IdentityDenied> {
+        crate::windows_token::verify_interaction_host_process_identity(process)
+            .map_err(|_| IdentityDenied)?;
+        let ticket = Self::transfer(pipe,process)?;
+        crate::windows_token::verify_interaction_host_process_identity(process)
+            .map_err(|_| IdentityDenied)?;
+        if unsafe { WaitForSingleObject(process.as_raw_handle(),0) } != WAIT_TIMEOUT {
+            return Err(IdentityDenied);
+        }
+        Ok(ticket)
+    }
+
     pub(crate) fn transfer(
         pipe: BorrowedHandle<'_>,
         process: BorrowedHandle<'_>,
