@@ -454,6 +454,16 @@ impl CrossSessionInteractionWorker {
     }
 
     pub(crate) fn exact_image_acl(aces: &[Vec<u8>], worker: &[u8]) -> bool {
+        Self::exact_worker_acl(aces, worker, false)
+    }
+
+    /// The installed root has administrator/SYSTEM *inheritance templates*
+    /// for maintenance children. Executables and worker grants never do.
+    pub(crate) fn exact_root_acl(aces: &[Vec<u8>], worker: &[u8]) -> bool {
+        Self::exact_worker_acl(aces, worker, true)
+    }
+
+    fn exact_worker_acl(aces: &[Vec<u8>], worker: &[u8], root: bool) -> bool {
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
         };
@@ -466,24 +476,26 @@ impl CrossSessionInteractionWorker {
         {
             return false;
         }
+        // No broad or unexpected grants. Only the installed directory
+        // may propagate exactly OI|CI on SYSTEM/Administrators.
+        let admin_flags = if root { 0x03 } else { 0 };
         let mut expected = vec![
-            (SYSTEM, FILE_ALL_ACCESS),
-            (ADMINS, FILE_ALL_ACCESS),
-            (worker, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+            (SYSTEM, FILE_ALL_ACCESS, admin_flags),
+            (ADMINS, FILE_ALL_ACCESS, admin_flags),
+            (worker, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, 0),
         ];
         for ace in aces {
             if ace.len() < 16
                 || ace[0] != 0
-                || ace[1] != 0
+                || ace[1] & !0x03 != 0
                 || usize::from(u16::from_le_bytes([ace[2], ace[3]])) != ace.len()
             {
                 return false;
             }
             let rights = u32::from_le_bytes([ace[4], ace[5], ace[6], ace[7]]);
-            let Some(index) = expected
-                .iter()
-                .position(|(sid, mask)| *sid == &ace[8..] && *mask == rights)
-            else {
+            let Some(index) = expected.iter().position(|(sid, mask, flags)| {
+                *sid == &ace[8..] && *mask == rights && *flags == ace[1]
+            }) else {
                 return false;
             };
             expected.swap_remove(index);

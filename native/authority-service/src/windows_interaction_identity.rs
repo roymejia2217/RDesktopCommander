@@ -409,6 +409,31 @@ mod tests {
     }
 
     #[test]
+    fn installed_root_worker_acl_allows_only_admin_inheritance_and_loader_accepts_it() {
+        use crate::windows_issued_client::CrossSessionInteractionWorker as Worker;
+        let roles =
+            IdentityPair::from_text("S-1-5-21-10-20-30-1001", "S-1-5-21-10-20-30-1002").unwrap();
+        let root = role_acl(&roles, 0).unwrap().aces().unwrap();
+        let image = role_acl(&roles, 1).unwrap().aces().unwrap();
+        assert!(!Worker::exact_image_acl(&root, &roles.worker));
+        assert!(Worker::exact_root_acl(&root, &roles.worker));
+        assert!(Worker::exact_image_acl(&image, &roles.worker));
+        assert!(!Worker::exact_root_acl(&image, &roles.worker));
+        let mut inherited_worker = root.clone();
+        let worker_ace = inherited_worker
+            .iter_mut()
+            .find(|ace| ace[8..] == roles.worker)
+            .unwrap();
+        worker_ace[1] = 3; // An inheritable desktop/user grant is forbidden.
+        assert!(!Worker::exact_root_acl(&inherited_worker, &roles.worker));
+        let mut unauthorized_admin_flags = root.clone();
+        unauthorized_admin_flags[0][1] |= 0x10; // No foreign inheritance flags.
+        assert!(!Worker::exact_root_acl(
+            &unauthorized_admin_flags,
+            &roles.worker
+        ));
+    }
+    #[test]
     fn installed_role_root_preserves_admin_inheritance_for_unmodified_maintenance_files() {
         // The installer, native commissioner and runtime are not themselves
         // assigned worker/operator role ACLs. They must keep inherited SYSTEM
@@ -522,6 +547,27 @@ mod tests {
         assert!(enrollment::absent(&root.path().join("interaction-policy.pending")).is_ok());
         fs::remove_file(extra).unwrap();
         prepare_fixed_installed_at(root.path(), &pair).unwrap();
+        // Real NTFS regression: the DACL returned by Windows on the actual
+        // Program Files directory must be accepted as a root, never an EXE.
+        let pinned_root = open_host_acl_object(root.path(), true).unwrap();
+        let actual_root_aces =
+            crate::windows_acl_snapshot::trusted_file_aces(&pinned_root).unwrap();
+        let worker_acl =
+            crate::windows_issued_client::CrossSessionInteractionWorker::exact_root_acl(
+                &actual_root_aces,
+                &pair.worker,
+            );
+        assert!(
+            worker_acl,
+            "legitimate native root maintenance inheritance rejected"
+        );
+        assert!(
+            !crate::windows_issued_client::CrossSessionInteractionWorker::exact_image_acl(
+                &actual_root_aces,
+                &pair.worker,
+            )
+        );
+        drop(pinned_root);
         for name in maintenance {
             assert_eq!(
                 fs::read(root.path().join(name)).unwrap(),

@@ -823,15 +823,18 @@ impl OperatorPolicy {
         let operator = parse_account_sid(&policy.operator_sid)?;
         let worker = parse_account_sid(&policy.worker_sid)?;
         require_operator(&operator, &worker, &operator)?;
-        // All executable and directory ACLs are checked on retained handles.
-        // Neither the operator nor the worker may mutate this protected layout.
-        for file in [&root_pin, &image_pin] {
-            if !crate::windows_issued_client::CrossSessionInteractionWorker::exact_image_acl(
-                &crate::windows_acl_snapshot::trusted_file_aces(file)?,
-                &worker,
-            ) {
-                return Err(IdentityDenied);
-            }
+        // The directory intentionally has inheritable SYSTEM/Administrators
+        // maintenance rights. The launcher executable has no inheritance:
+        // never apply the directory exception to an executable or worker ACE.
+        use crate::windows_issued_client::CrossSessionInteractionWorker as Worker;
+        if !Worker::exact_root_acl(
+            &crate::windows_acl_snapshot::trusted_file_aces(&root_pin)?,
+            &worker,
+        ) || !Worker::exact_image_acl(
+            &crate::windows_acl_snapshot::trusted_file_aces(&image_pin)?,
+            &worker,
+        ) {
+            return Err(IdentityDenied);
         }
         Ok(Self {
             operator,
