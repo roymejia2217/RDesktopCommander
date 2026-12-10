@@ -83,6 +83,22 @@ public sealed class SettingsJourneyTests
             () => _window.FindFirstDescendant(cf => cf.ByName(text)),
             timeout: TimeSpan.FromSeconds(10),
             interval: TimeSpan.FromMilliseconds(150));
+        if (!found.Success)
+        {
+            try
+            {
+                var items = _window.FindAllDescendants();
+                Console.Error.WriteLine($"E_UIA3_TREE_DIAGNOSTIC_COUNT={items.Length}; ROOT={_window.Name}");
+                foreach (var item in items.Take(48))
+                {
+                    Console.Error.WriteLine($"E_UIA3_NODE type={item.ControlType} name={item.Name}");
+                }
+            }
+            catch (Exception diagnostic)
+            {
+                Console.Error.WriteLine($"E_UIA3_TREE_DIAGNOSTIC_UNAVAILABLE={diagnostic.GetType().Name}");
+            }
+        }
         Assert.IsTrue(found.Success, $"E_UI_ACCEPTANCE_ELEMENT_MISSING: {text}");
         Assert.IsNotNull(found.Result);
         return found.Result;
