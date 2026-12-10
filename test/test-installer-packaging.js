@@ -484,7 +484,8 @@ test('isolated Windows settings UIA3 compiles from a writable verified copy and 
   const workflow = await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8');
   for (const name of [
     'RDesktopCommander.Settings.Acceptance.Tests.csproj',
-    'SettingsJourneyTests.cs', 'SettingsShortcutJourneyTests.cs', 'packages.lock.json'
+    'SettingsJourneyTests.cs', 'SettingsShortcutJourneyTests.cs',
+    'NativeUiNavigation.cs', 'packages.lock.json'
   ]) {
     assert.ok(runner.includes(name), 'Missing guarded user-profile staging input: ' + name);
     assert.ok(lifecycle.includes(name), 'Missing hashed writable test source: ' + name);
