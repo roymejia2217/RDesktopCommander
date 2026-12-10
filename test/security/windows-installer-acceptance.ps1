@@ -460,7 +460,7 @@ $setup = $InstallerPath
 $target = Join-Path $env:LOCALAPPDATA 'JDC-isolated-installer-acceptance'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{C812A487-AF99-4640-9F77-31DD4A9A7F12}_is1'
 $launcher = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RDesktopCommander (MCP console).lnk'
-$operatorShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RDesktopCommander - Tunnel Operator.lnk'
+$operatorShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RDesktopCommander - Settings.lnk'
 # Installation must not add autoruns, environment entries or firewall exceptions.
 # Observe complete native registry/firewall state, but never print their values.
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_BASELINE'

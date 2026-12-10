@@ -270,7 +270,7 @@ try {
     [Environment+SpecialFolder]::ProgramFiles)) 'RDesktopCommander Managed Candidate'
   $protectedKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B3A49286-DB7B-4BD1-B84D-9DC922260810}_is1'
   $protectedShortcut = Join-Path ([Environment]::GetFolderPath(
-    [Environment+SpecialFolder]::CommonPrograms)) 'RDesktopCommander Managed Candidate - Tunnel Operator.lnk'
+    [Environment+SpecialFolder]::CommonPrograms)) 'RDesktopCommander Managed Candidate - Settings.lnk'
   foreach ($path in @($protectedRoot, $protectedKey, $protectedShortcut)) {
     if (Test-Path -LiteralPath $path) { throw 'E_PROTECTED_INSTALL_PREEXISTING_RESOURCE' }
   }

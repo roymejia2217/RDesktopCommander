@@ -133,7 +133,7 @@ test('Windows installer uses only the reviewed UI overlay and an explicit GUI sh
   assert.match(iss, /Source: "\{#OperatorUiDir\}\\jdc-tunnel-operator-ui\.exe"/);
   assert.match(iss, /Source: "\{#OperatorUiDir\}\\operator-ui-manifest\.json"/);
   assert.match(iss, /Source: "\{#OperatorUiDir\}\\licenses\\\*"/);
-  assert.match(iss, /Name: "\{userprograms\}\\RDesktopCommander - Tunnel Operator"/);
+  assert.match(iss, /Name: "\{userprograms\}\\RDesktopCommander - Settings"/);
   assert.match(iss, /PrivilegesRequired=lowest/);
   assert.doesNotMatch(iss, /\[(Run|Registry|Services)\]/);
 });
