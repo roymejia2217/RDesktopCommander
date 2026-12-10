@@ -609,6 +609,36 @@ node scripts/operator-ui-bundle.mjs verify-installed $target $env:JDC_CANDIDATE_
 if ($LASTEXITCODE -ne 0) { throw 'Installed GUI or font notices differ from source candidate' }
 $uiCheck = Start-Process -FilePath $gui -ArgumentList '--check-installation' -WorkingDirectory $target -Wait -PassThru
 if ($uiCheck.ExitCode -ne 0) { throw "Native operator read-only contract rejected: $($uiCheck.ExitCode)" }
+$script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_EGUI_UIA3'
+$eguiAcceptanceFailure = $null
+try {
+  if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+    throw 'E_EGUI_INSTALLER_INTERACTIVE_DESKTOP_REQUIRED'
+  }
+  $project = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj'
+  if (!(Test-Path -LiteralPath $project -PathType Leaf)) { throw 'E_EGUI_INSTALLED_TEST_PROJECT_MISSING' }
+  $env:RDC_EGUI_ACCEPTANCE_MODE = 'standard'
+  $env:RDC_EGUI_ACCEPTANCE_EXE = $gui
+  dotnet restore $project --locked-mode
+  if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_TEST_RESTORE_FAILED' }
+  dotnet test $project -c Release --no-restore --filter 'TestCategory=InstalledShortcut' --logger 'trx;LogFileName=egui-installed-uia3.trx'
+  if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_SHORTCUT_TEST_FAILED' }
+  $reportDirectory = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults'
+  $reports = @(Get-ChildItem -LiteralPath $reportDirectory -Filter 'egui-installed-uia3.trx' -File)
+  if ($reports.Count -ne 1) { throw 'E_EGUI_INSTALLED_TEST_REPORT_MISSING' }
+  [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
+  $namespace = [Xml.XmlNamespaceManager]::new($report.NameTable)
+  $namespace.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+  $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $namespace)
+  if ($null -eq $counters -or $counters.total -ne '1' -or
+      $counters.executed -ne '1' -or $counters.passed -ne '1' -or
+      $counters.failed -ne '0' -or $counters.notExecuted -ne '0') {
+    throw 'E_EGUI_INSTALLED_TEST_REPORT_INCOMPLETE'
+  }
+} catch {
+  $eguiAcceptanceFailure = $_.Exception.Message
+  Write-Warning 'E_EGUI_INSTALLED_ACCEPTANCE_FAILED; continuing to the owned uninstaller'
+}
 $uninstall = Get-ChildItem -LiteralPath $target -Filter 'unins*.exe' -File | Select-Object -First 1
 if (!$uninstall) { throw 'Expected Inno uninstall executable missing' }
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_UNINSTALL'
@@ -654,4 +684,7 @@ if (Test-Path -LiteralPath $gui) { throw 'GUI remains after uninstall' }
 if (Test-Path -LiteralPath $uiManifest) { throw 'GUI manifest remains after uninstall' }
 if (Test-Path -LiteralPath (Join-Path $target 'licenses/operator-ui')) { throw 'Native UI license notices remain after uninstall' }
 
+if ($eguiAcceptanceFailure) {
+  throw ('E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL: ' + $eguiAcceptanceFailure)
+}
 Write-Output 'WINDOWS_ISOLATED_PRINCIPAL_INSTALL_UNINSTALL=PASS'
