@@ -111,8 +111,19 @@ test('portable acceptance depends on completed matrix producers and exact immuta
   assert.equal(uploads[0].with.name, 'UNPUBLISHED-jdc-portable-${{ matrix.target }}');
   assert.ok(!producer.steps.some(s => String(s.uses ?? '').startsWith('actions/download-artifact@')),
     'producer cannot immediately download a just-finalized upload');
-  assert.equal(consumer.steps.filter(s => String(s.uses ?? '').startsWith('actions/upload-artifact@')).length, 1,
-    'only the checked installer candidate may be uploaded by the acceptance job');
+  const acceptanceUploads = consumer.steps.filter(s =>
+    String(s.uses ?? '').startsWith('actions/upload-artifact@'));
+  assert.equal(acceptanceUploads.length, 2,
+    'acceptance may upload only the checked installer and its isolated Windows UIA3 test evidence');
+  const uiEvidence = acceptanceUploads.find(s => s.with?.name === 'egui-installed-uia3-win32-x64');
+  assert.ok(uiEvidence, 'the UIA3 report must be separately identified as nonrelease evidence');
+  assert.equal(uiEvidence.if, "always() && matrix.target == 'win32-x64'");
+  assert.equal(uiEvidence.with.path,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx');
+  assert.equal(uiEvidence.with.overwrite, undefined, 'UIA3 evidence is immutable');
+  const releaseUploads = acceptanceUploads.filter(s => s !== uiEvidence);
+  assert.equal(releaseUploads.length, 1,
+    'only the checked installer candidate may be uploaded as a release artifact');
   const download = consumer.steps.find(s => s.id === 'portable_download');
   assert.ok(download && download.uses ===
     'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093');
