@@ -38,7 +38,16 @@ public sealed class SettingsJourneyTests
         _automation = new UIA3Automation();
         _window = _application.GetMainWindow(_automation, TimeSpan.FromSeconds(20));
         Assert.IsNotNull(_window, "E_UI_ACCEPTANCE_MAIN_WINDOW_MISSING");
-        Assert.AreEqual("RDesktopCommander - Settings", _window.Title);
+        using var nativeTitle = Process.GetProcessById(_application!.ProcessId);
+        var caption = Retry.WhileNull(() =>
+        {
+            nativeTitle.Refresh();
+            return string.IsNullOrWhiteSpace(nativeTitle.MainWindowTitle)
+                ? null
+                : nativeTitle.MainWindowTitle;
+        }, timeout: TimeSpan.FromSeconds(10), interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(caption.Success && caption.Result is not null, "E_UI_ACCEPTANCE_WIN32_TITLE_MISSING");
+        Assert.AreEqual("RDesktopCommander - Settings", caption.Result);
     }
 
     [TestCleanup]
@@ -49,7 +58,11 @@ public sealed class SettingsJourneyTests
             if (_application is not null && !_application.HasExited)
             {
                 using var native = Process.GetProcessById(_application.ProcessId);
-                _window?.Close();
+                if (!native.CloseMainWindow())
+                {
+                    native.Kill(entireProcessTree: true);
+                    Assert.Fail("E_UI_ACCEPTANCE_WIN32_CLOSE_UNAVAILABLE");
+                }
                 if (!native.WaitForExit(5000))
                 {
                     native.Kill(entireProcessTree: true);
