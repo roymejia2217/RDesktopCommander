@@ -14,6 +14,7 @@
     <NuGetAuditLevel>moderate</NuGetAuditLevel>
   </PropertyGroup>
   <ItemGroup>
+    <Using Include="System.IO" />
     <PackageReference Include="FlaUI.UIA3" Version="[5.0.0]" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="[18.10.1]" />
     <PackageReference Include="MSTest.TestAdapter" Version="[4.5.1]" />
