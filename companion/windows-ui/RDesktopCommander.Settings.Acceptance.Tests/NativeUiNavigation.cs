@@ -51,11 +51,22 @@ internal sealed class NativeUiNavigation
             ((InvokePattern)invoke).Invoke();
             return;
         }
+        if (control.TryGetCurrentPattern(TogglePattern.Pattern, out var toggle))
+        {
+            ((TogglePattern)toggle).Toggle();
+            return;
+        }
         if (control.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var selection))
         {
             ((SelectionItemPattern)selection).Select();
             return;
         }
+        // Only named, first-party UIA metadata. No screen capture or
+        // coordinate-based input on an unsupported accessible role.
+        var supported = string.Join(",",
+            control.GetSupportedPatterns().Select(pattern => pattern.ProgrammaticName));
+        Console.Error.WriteLine(
+            $"E_UI_ACCEPTANCE_UNSUPPORTED_NATIVE_ROLE={control.Current.ControlType.ProgrammaticName} PATTERNS={supported}");
         Assert.Fail($"E_UI_ACCEPTANCE_NO_SEMANTIC_ACTION: {name}");
     }
 }
