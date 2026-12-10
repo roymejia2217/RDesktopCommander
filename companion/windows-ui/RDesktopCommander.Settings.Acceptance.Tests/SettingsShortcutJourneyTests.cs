@@ -50,7 +50,7 @@ public sealed class SettingsShortcutJourneyTests
             "E_UI_ACCEPTANCE_SHORTCUT_TARGET_MISMATCH");
 
         _automation = new UIA3Automation();
-        using var application = Application.Attach(_process.Id);
+        var application = Application.Attach(_process.Id);
         Assert.IsNotNull(application.GetMainWindow(_automation, TimeSpan.FromSeconds(20)),
             "E_UI_ACCEPTANCE_SHORTCUT_WINDOW_MISSING");
         _controls = new NativeUiNavigation(_process.Id);
