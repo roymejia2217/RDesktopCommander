@@ -48,20 +48,28 @@ function normalTask(xml: string) {
         AllowHardTerminate: 'true', AllowStartOnDemand: 'true', RunOnlyIfIdle: 'false',
         RunOnlyIfNetworkAvailable: 'false', WakeToRun: 'false', Hidden: 'false',
         Priority: '7', DisallowStartOnRemoteAppSession: 'false',
-        UseUnifiedSchedulingEngine: 'false', Volatile: 'false',
+        Volatile: 'false',
     } as const;
-    const settings = fields(root.Settings, [...Object.keys(defaults), 'Enabled',
+    const settings = fields(root.Settings, [...Object.keys(defaults), 'UseUnifiedSchedulingEngine', 'Enabled',
         'MultipleInstancesPolicy', 'ExecutionTimeLimit', 'DisallowStartIfOnBatteries',
         'StopIfGoingOnBatteries', 'StartWhenAvailable', 'IdleSettings']);
     for (const [key, value] of Object.entries(defaults)) {
         if (settings[key] !== undefined && settings[key] !== value) throw Error(FOREIGN);
     }
+    // Windows 10 imports the same scheduler policy with its unified engine
+    // explicitly true, even when the generated task XML omits that field.
+    if (settings.UseUnifiedSchedulingEngine !== undefined &&
+        settings.UseUnifiedSchedulingEngine !== 'true' &&
+        settings.UseUnifiedSchedulingEngine !== 'false') throw Error(FOREIGN);
     if (settings.IdleSettings !== undefined) {
         const idleDefaults = { Duration: 'PT10M', WaitTimeout: 'PT1H',
             StopOnIdleEnd: 'true', RestartOnIdle: 'false' };
         const idle = fields(settings.IdleSettings, Object.keys(idleDefaults));
+        // The native scheduler omits idle duration fields when their defaults
+        // apply; it must still retain the two exact safety booleans.
+        if (idle.StopOnIdleEnd !== 'true' || idle.RestartOnIdle !== 'false') throw Error(FOREIGN);
         for (const [key, value] of Object.entries(idleDefaults)) {
-            if (idle[key] !== value) throw Error(FOREIGN);
+            if (idle[key] !== undefined && idle[key] !== value) throw Error(FOREIGN);
         }
     }
     const enabled = settings.Enabled ?? 'true';

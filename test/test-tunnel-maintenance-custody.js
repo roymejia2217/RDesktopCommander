@@ -118,6 +118,23 @@ test('uncertain observation or surviving instances prevents deletion and preserv
   await assert.rejects(uncertain.retireApply());
 });
 
+test('real Windows 10 Task Scheduler export of recovery task preserves exact custody',()=>{
+  const native=xml('rollback')
+    .replace('<RunLevel>LeastPrivilege</RunLevel>','')
+    .replaceAll('<Enabled>true</Enabled>','')
+    .replace('<AllowHardTerminate>true</AllowHardTerminate>','')
+    .replace('</RegistrationInfo>','<URI>\\RDesktopCommander Tunnel Runtime Rollback</URI></RegistrationInfo>')
+    .replace('</Settings>','<IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings>');
+  assert.equal(verifyMaintenanceTaskXml(plan,'rollback',native),true);
+  for(const forged of [
+    native.replace('<UseUnifiedSchedulingEngine>true','<UseUnifiedSchedulingEngine>invalid'),
+    native.replace('<StopOnIdleEnd>true','<StopOnIdleEnd>false'),
+    native.replace(plan.rollbackAt,'2099-12-09T21:00:00'),
+    native.replace('<LogonType>S4U</LogonType>','<LogonType>Password</LogonType>'),
+  ]) if(forged!==native) assert.throws(()=>verifyMaintenanceTaskXml(plan,'rollback',forged),
+    /E_TUNNEL_MAINTENANCE_TASK_FOREIGN/);
+});
+
 // Native Task Scheduler exports omit default least-privilege, enabled and
 // hard-termination fields and add its default idle-policy and task URI.
 test('native canonical S4U XML export is accepted without relaxing nondefault policy',()=>{
