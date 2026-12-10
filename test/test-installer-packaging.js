@@ -466,3 +466,26 @@ test('Windows installed runtime verifies ordinary WTS host presence and complete
   assert.match(acceptance, /Ordinary WTS host remains after uninstall/,
     'the same installed file must be removed by native Windows uninstaller');
 });
+
+test('isolated Windows settings UIA3 compiles from a writable verified copy and preserves TRX evidence', async () => {
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const lifecycle = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  const workflow = await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8');
+  for (const name of [
+    'RDesktopCommander.Settings.Acceptance.Tests.csproj',
+    'SettingsJourneyTests.cs', 'SettingsShortcutJourneyTests.cs', 'packages.lock.json'
+  ]) {
+    assert.ok(runner.includes(name), 'Missing guarded user-profile staging input: ' + name);
+    assert.ok(lifecycle.includes(name), 'Missing hashed writable test source: ' + name);
+  }
+  assert.match(runner, /EguiEvidenceDirectory/);
+  assert.match(runner, /EventWaitHandleAcl|Set-Acl/);
+  assert.match(runner, /egui-installed-uia3[.]trx/);
+  assert.match(lifecycle, /Join-Path \$env:TEMP/);
+  assert.match(lifecycle, /Get-FileHash -LiteralPath/);
+  assert.match(lifecycle, /--results-directory \$EguiEvidenceDirectory/);
+  assert.match(lifecycle, /TestCategory=InstalledShortcut/);
+  assert.match(lifecycle, /E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL/);
+  assert.match(workflow, /Preserve installed egui UIA3 acceptance report/);
+  assert.match(workflow, /if-no-files-found: warn/);
+});
