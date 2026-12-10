@@ -152,8 +152,14 @@ administrator check failed. The eleven safe, nonsecret phase statuses are:
 24 SCM/resource preflight, 25 machine-private root/instance, 26 native SAM
 operator provision, 27 independent identity admission, 28 installed
 identity policy/role ACLs, 29 local TLS issuance, 30 enrollment verification,
-31 stopped SCM registration. An unlaunchable native binary is recorded
-separately as `E_PROTECTED_INTERACTION_NATIVE_EXECUTION_FAILED`.
+31 stopped SCM registration. The original **29** category now also has
+strictly numeric child classifications for the actual installed TLS path:
+32 commissioning mutex, 33 protected installation/service preflight,
+34 installed identity policy, 35 exact receipt-owned SAM operator,
+36 issuance and LSA credential publication, and 37 host enrollment staging
+and cryptographic validation. None contain OS error text or key material.
+An unlaunchable native binary is recorded separately as
+`E_PROTECTED_INTERACTION_NATIVE_EXECUTION_FAILED`.
 No account, SID, key, certificate, directory or private OS error is logged.
 Inno's outer failure exit remains **42**; phase codes are diagnostic, not
 new installation success conditions. These markers must be reproduced with

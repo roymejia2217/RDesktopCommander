@@ -444,31 +444,79 @@ fn retire_local_tls_at(
     Ok(true)
 }
 
+/// Named stages are only numeric, fixed diagnostics for an operator-selected
+/// elevated installation. They never contain raw OS/LSA/TLS errors or keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalTlsProvisionStage {
+    Lock,
+    Installation,
+    Policy,
+    OwnedOperator,
+    IssueAndStore,
+    Publish,
+}
+impl LocalTlsProvisionStage {
+    pub(super) fn exit_code(self) -> u8 {
+        match self {
+            Self::Lock => 32,
+            Self::Installation => 33,
+            Self::Policy => 34,
+            Self::OwnedOperator => 35,
+            Self::IssueAndStore => 36,
+            Self::Publish => 37,
+        }
+    }
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Lock => "E_INTERACTION_INSTALLER_LOCAL_TLS_LOCK",
+            Self::Installation => "E_INTERACTION_INSTALLER_LOCAL_TLS_INSTALLATION",
+            Self::Policy => "E_INTERACTION_INSTALLER_LOCAL_TLS_POLICY",
+            Self::OwnedOperator => "E_INTERACTION_INSTALLER_LOCAL_TLS_OPERATOR",
+            Self::IssueAndStore => "E_INTERACTION_INSTALLER_LOCAL_TLS_ISSUE",
+            Self::Publish => "E_INTERACTION_INSTALLER_LOCAL_TLS_PUBLISH",
+        }
+    }
+}
 /// Local-first issuance. The issuer is a native part of the installed app;
 /// no external OpenSSL, ad-hoc account, tunnel, or imported private CA.
 pub fn issue_installed_local_tls(instance: &str) -> Result<(), IdentityDenied> {
-    let guard = CommissionLock::acquire()?;
-    let root = fixed_root()?;
-    let plan = RegistrationPlan::fixed(&root, instance)?;
-    let manager = manager()?;
-    ensure_absent(&manager, &plan)?;
-    enrollment::absent(&root.join(RECEIPT))?;
-    let policy =
-        OperatorPolicy::load_at_image(&root.join("RDesktopCommander.InteractionLauncher.exe"))?;
-    identity::validate_existing_policy(policy.operator_sid(), policy.worker_sid())?;
-    let private = private_root::MachinePrivateRoot::prepare()?;
-    let account_sid = operator_account::verify_owned_operator_instance(private.path(), instance)?;
-    if account_sid != policy.operator_sid() {
-        return Err(IdentityDenied);
-    }
-    issue_local_tls_at(&root, private.path(), instance, &guard)?;
-    // Use the already reviewed, native protected import and Node certificate
-    // verifier; only upon atomic host publish are the TLS endpoints prepared.
-    enrollment::stage_and_publish(
-        &root.join("interaction-host"),
-        &root.join("interaction-commission/enrollment-inbox"),
-        enrollment::validate_staged,
-    )
+    issue_installed_local_tls_detailed(instance).map_err(|_| IdentityDenied)
+}
+pub(super) fn issue_installed_local_tls_detailed(
+    instance: &str,
+) -> Result<(), LocalTlsProvisionStage> {
+    let mut phase = LocalTlsProvisionStage::Lock;
+    let result = (|| -> Result<(), IdentityDenied> {
+        let guard = CommissionLock::acquire()?;
+        phase = LocalTlsProvisionStage::Installation;
+        let root = fixed_root()?;
+        let plan = RegistrationPlan::fixed(&root, instance)?;
+        let manager = manager()?;
+        ensure_absent(&manager, &plan)?;
+        enrollment::absent(&root.join(RECEIPT))?;
+        phase = LocalTlsProvisionStage::Policy;
+        let policy =
+            OperatorPolicy::load_at_image(&root.join("RDesktopCommander.InteractionLauncher.exe"))?;
+        identity::validate_existing_policy(policy.operator_sid(), policy.worker_sid())?;
+        phase = LocalTlsProvisionStage::OwnedOperator;
+        let private = private_root::MachinePrivateRoot::prepare()?;
+        let account_sid =
+            operator_account::verify_owned_operator_instance(private.path(), instance)?;
+        if account_sid != policy.operator_sid() {
+            return Err(IdentityDenied);
+        }
+        phase = LocalTlsProvisionStage::IssueAndStore;
+        issue_local_tls_at(&root, private.path(), instance, &guard)?;
+        phase = LocalTlsProvisionStage::Publish;
+        // Use the already reviewed, native protected import and Node certificate
+        // verifier; only upon atomic host publish are the TLS endpoints prepared.
+        enrollment::stage_and_publish(
+            &root.join("interaction-host"),
+            &root.join("interaction-commission/enrollment-inbox"),
+            enrollment::validate_staged,
+        )
+    })();
+    result.map_err(|_| phase)
 }
 
 /// Exact local-issuer retirement is only possible after SCM is absent. It
@@ -497,6 +545,25 @@ pub fn retire_installed_local_tls() -> Result<bool, IdentityDenied> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_local_tls_failure_phase_codes_are_distinct_and_nonsecret() {
+        let expected = [
+            (LocalTlsProvisionStage::Lock, 32),
+            (LocalTlsProvisionStage::Installation, 33),
+            (LocalTlsProvisionStage::Policy, 34),
+            (LocalTlsProvisionStage::OwnedOperator, 35),
+            (LocalTlsProvisionStage::IssueAndStore, 36),
+            (LocalTlsProvisionStage::Publish, 37),
+        ];
+        let mut unique = std::collections::BTreeSet::new();
+        for (stage, code) in expected {
+            assert_eq!(stage.exit_code(), code);
+            assert!(unique.insert(code));
+        }
+        assert_eq!(unique.len(), 6);
+        assert!(!unique.contains(&4));
+        assert!(!unique.contains(&29));
+    }
     #[test]
     #[ignore = "disposable administrator-owned real NTFS issuer staging on Windows"]
     fn real_local_issuer_enters_only_the_exact_protected_five_file_inbox_and_retires() {

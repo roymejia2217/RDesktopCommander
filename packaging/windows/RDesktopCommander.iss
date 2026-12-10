@@ -281,8 +281,9 @@ begin
     exit;
   end;
   { Only a fixed numeric exit status crosses the installer/native boundary.
-    Status 4 means non-admin; statuses 21..31 identify protected activation
-    phases, without account names, Windows paths or private TLS material. }
+    Status 4 means non-admin; 21..31 identify protected activation stages;
+    32..37 narrow only the native local TLS issuance stages.
+    No account names, Windows paths or private TLS material are exposed. }
   if ResultCode <> 0 then
     Log('E_PROTECTED_INTERACTION_NATIVE_PROVISION_EXIT_' + IntToStr(ResultCode));
   Result := (ResultCode = 0);

@@ -132,6 +132,7 @@ pub enum InstalledActivationStage {
     IdentityAdmission,
     IdentityPolicy,
     LocalTls,
+    LocalTlsProvisioning(local_pki::LocalTlsProvisionStage),
     Enrollment,
     ServiceRegistration,
 }
@@ -147,6 +148,7 @@ impl InstalledActivationStage {
             Self::IdentityAdmission => "E_INTERACTION_INSTALLER_IDENTITY_ADMISSION",
             Self::IdentityPolicy => "E_INTERACTION_INSTALLER_IDENTITY_POLICY",
             Self::LocalTls => "E_INTERACTION_INSTALLER_LOCAL_TLS",
+            Self::LocalTlsProvisioning(phase) => phase.code(),
             Self::Enrollment => "E_INTERACTION_INSTALLER_ENROLLMENT",
             Self::ServiceRegistration => "E_INTERACTION_INSTALLER_SERVICE_REGISTRATION",
         }
@@ -165,6 +167,7 @@ impl InstalledActivationStage {
             Self::IdentityAdmission => 27,
             Self::IdentityPolicy => 28,
             Self::LocalTls => 29,
+            Self::LocalTlsProvisioning(phase) => phase.exit_code(),
             Self::Enrollment => 30,
             Self::ServiceRegistration => 31,
         }
@@ -242,7 +245,10 @@ pub fn activate_installed_local_detailed() -> Result<(), InstalledActivationStag
             return Err(IdentityDenied);
         }
         if enrollment::absent(&private.path().join("interaction-local-pki.receipt")).is_ok() {
-            local_pki::issue_installed_local_tls(&instance)?;
+            local_pki::issue_installed_local_tls_detailed(&instance).map_err(|phase| {
+                stage = InstalledActivationStage::LocalTlsProvisioning(phase);
+                IdentityDenied
+            })?;
         }
         stage = InstalledActivationStage::Enrollment;
         verify_prepared_enrollment().map_err(|_| IdentityDenied)?;
@@ -352,6 +358,25 @@ mod tests {
         }
         assert_eq!(unique.len(), 11);
         assert!(!unique.contains(&4)); // actual Windows administrator-denied exit
+    }
+    #[test]
+    fn installer_preserves_exact_local_tls_phase_verdict() {
+        for subphase in [
+            local_pki::LocalTlsProvisionStage::Lock,
+            local_pki::LocalTlsProvisionStage::Installation,
+            local_pki::LocalTlsProvisionStage::Policy,
+            local_pki::LocalTlsProvisionStage::OwnedOperator,
+            local_pki::LocalTlsProvisionStage::IssueAndStore,
+            local_pki::LocalTlsProvisionStage::Publish,
+        ] {
+            let stage = InstalledActivationStage::LocalTlsProvisioning(subphase);
+            assert_eq!(stage.exit_code(), subphase.exit_code());
+            assert_eq!(stage.code(), subphase.code());
+            assert_ne!(
+                stage.exit_code(),
+                InstalledActivationStage::LocalTls.exit_code()
+            );
+        }
     }
     #[test]
     #[ignore = "requires an active local Windows console with a real local SAM account"]
