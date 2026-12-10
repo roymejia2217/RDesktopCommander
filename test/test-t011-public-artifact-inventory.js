@@ -40,7 +40,7 @@ test('native acceptance cannot omit the clean-install TLS issuance and retiremen
   assert.match(build.run, /\$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'/);
 });
 
-test('only six reviewed public uploads and one private source-only lab transfer are allowed', () => {
+test('only eight reviewed public uploads and one private source-only lab transfer are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
     Object.entries(data.jobs).flatMap(([job, config]) =>
@@ -49,13 +49,86 @@ test('only six reviewed public uploads and one private source-only lab transfer 
         .map(() => file + '/' + job)));
   assert.deepEqual(all.sort(), [
     'distribution-candidate.yml/portable-acceptance',
+    'distribution-candidate.yml/portable-acceptance',
     'distribution-candidate.yml/portable-candidate',
     'linux-operator-ui-bundle.yml/native-gui',
+    'native-operator-ui.yml/operator-ui',
     't011-capability-feasibility.yml/native-probe',
     't011-composed-interaction-lab.yml/source',
     'windows-interaction-payload.yml/payload',
     'windows-operator-ui-bundle.yml/native-gui',
   ]);
+});
+const sourceUiEvidence = docs => docs['native-operator-ui.yml'].jobs['operator-ui']
+  .steps.find(step => step.id === 'egui_source_uia3_evidence');
+test('source UIAutomation evidence has exactly one one-day reviewed TRX path', () => {
+  const item = sourceUiEvidence(originals);
+  assert.ok(item, 'source egui UIA3 evidence step must exist');
+  assert.equal(item.uses, 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02');
+  assert.equal(item.if, "always() && matrix.target == 'win32-x64'");
+  assert.equal(item.with.name, 'egui-source-uia3-win32-x64');
+  assert.equal(item.with.path,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-settings-uia3.trx');
+  assert.equal(item.with['retention-days'], 1);
+  assert.equal(item.with['compression-level'], 0);
+  assert.equal(validatePublicArtifactInventory(originals), true);
+});
+mustReject('source egui evidence cannot export the Windows runtime or native tools', docs => {
+  sourceUiEvidence(docs).with.path = 'native/authority-service/target/**';
+});
+mustReject('source egui evidence cannot retain user and test logs for a week', docs => {
+  sourceUiEvidence(docs).with['retention-days'] = 7;
+});
+mustReject('source egui evidence cannot upload an unapproved report name', docs => {
+  sourceUiEvidence(docs).with.name = 'runtime-logs';
+});
+mustReject('source egui evidence cannot accept unreviewed upload actions', docs => {
+  sourceUiEvidence(docs).uses = 'actions/upload-artifact@v4';
+});
+mustReject('source egui evidence cannot run on Linux or skip failure gates', docs => {
+  sourceUiEvidence(docs).if = 'always()';
+});
+mustReject('source egui evidence cannot change the stable step identity', docs => {
+  sourceUiEvidence(docs).id = 'arbitrary_output';
+});
+const uiEvidence = docs => acceptance(docs).steps.find(
+  step => step.id === 'egui_installed_uia3_evidence');
+
+test('installed UIAutomation evidence retains one exact nonrelease source and a one-day lifetime', () => {
+  const item = uiEvidence(originals);
+  assert.ok(item, 'missing reviewed standard-user Windows UIA3 report');
+  assert.equal(item.uses, 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02');
+  assert.equal(item.with?.name, 'egui-installed-uia3-win32-x64');
+  assert.equal(item.with?.path,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx');
+  assert.equal(item.with?.['retention-days'], 1);
+  assert.equal(item.with?.['compression-level'], 0);
+  assert.equal(item.with?.['if-no-files-found'], 'warn');
+  assert.equal(validatePublicArtifactInventory(originals), true);
+});
+mustReject('installed UIA3 evidence cannot upload an entire working tree', docs => {
+  uiEvidence(docs).with.path = 'C:/Windows/**';
+});
+mustReject('installed UIA3 evidence cannot upload a source or payload tree', docs => {
+  uiEvidence(docs).with.path = 'native/authority-service/target/**';
+});
+mustReject('installed UIA3 evidence cannot change its fixed report name', docs => {
+  uiEvidence(docs).with.name = 'privileged-trace';
+});
+mustReject('installed UIA3 evidence cannot be retained for a week', docs => {
+  uiEvidence(docs).with['retention-days'] = 7;
+});
+mustReject('installed UIA3 evidence cannot change its pinned GitHub action', docs => {
+  uiEvidence(docs).uses = 'actions/upload-artifact@v4';
+});
+mustReject('installed UIA3 evidence cannot run on unreviewed Linux jobs', docs => {
+  uiEvidence(docs).if = 'always()';
+});
+mustReject('installed UIA3 evidence cannot silently change job or step identity', docs => {
+  uiEvidence(docs).id = 'different_report';
+});
+mustReject('installed UIA3 evidence cannot overwrite a previously uploaded report', docs => {
+  uiEvidence(docs).with.overwrite = true;
 });
 const lab = docs => docs['t011-composed-interaction-lab.yml'];
 const labUpload = docs => findUpload(lab(docs).jobs.source);

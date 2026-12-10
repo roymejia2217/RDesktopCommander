@@ -103,6 +103,9 @@ struct OperatorApp {
 
 impl OperatorApp {
     fn new(ctx: &egui::Context) -> Self {
+        // Build accessibility semantics before the first Windows UIA request.
+        #[cfg(windows)]
+        ctx.enable_accesskit();
         ctx.set_visuals(egui::Visuals::dark());
         let layout = std::env::current_exe()
             .ok()
@@ -751,6 +754,23 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_initial_frame_provides_accesskit_tree() {
+        let ctx = egui::Context::default();
+        let _app = OperatorApp::new(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.button("Tunnel");
+        });
+        let emitted_tree = output.platform_output.accesskit_update.is_some();
+        // Headless egui has no renderer to acknowledge font-texture changes.
+        output.textures_delta.clear();
+        assert!(
+            emitted_tree,
+            "Windows Settings must generate an AccessKit tree on its first frame"
+        );
+    }
 
     fn sample() -> Overview {
         jdc_tunnel_operator_ui::parse_overview(

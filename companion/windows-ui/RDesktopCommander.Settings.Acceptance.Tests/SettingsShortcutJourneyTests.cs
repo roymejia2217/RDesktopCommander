@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using FlaUI.Core;
-using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Tools;
 using FlaUI.UIA3;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -8,18 +7,17 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace RDesktopCommander.Settings.Acceptance.Tests;
 
 /// <summary>
-/// Launch the real Inno-created Start Menu shortcut in a reviewed disposable
-/// Windows user session. The dialog is cancelled; no elevated operation occurs.
-/// Separate native acceptance checks the actual installer and owned cleanup.
+/// Launches the actual Inno-created Start Menu shortcut in a disposable
+/// Windows session. Cancellation is checked without requesting elevation.
 /// </summary>
 [STATestClass]
 [DoNotParallelize]
 public sealed class SettingsShortcutJourneyTests
 {
     private Process? _process;
-    private Application? _application;
+    private bool _nativeWindowVerified;
     private UIA3Automation? _automation;
-    private Window? _window;
+    private NativeUiNavigation? _controls;
     private string _mode = string.Empty;
 
     [TestInitialize]
@@ -30,41 +28,49 @@ public sealed class SettingsShortcutJourneyTests
         _mode = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_MODE") ?? "";
         Assert.IsTrue(_mode is "managed" or "standard",
             "E_UI_ACCEPTANCE_INSTALLED_MODE_REQUIRED");
-
         var expectedExecutable = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_EXE");
         Assert.IsFalse(string.IsNullOrWhiteSpace(expectedExecutable),
             "E_UI_ACCEPTANCE_INSTALLED_EXE_REQUIRED");
         Assert.IsTrue(File.Exists(expectedExecutable), "E_UI_ACCEPTANCE_INSTALLED_EXE_MISSING");
 
-        var startMenu = Environment.GetFolderPath(_mode == "managed"
+        var menu = Environment.GetFolderPath(_mode == "managed"
             ? Environment.SpecialFolder.CommonPrograms
             : Environment.SpecialFolder.Programs);
-        var name = _mode == "managed"
+        var shortcut = Path.Combine(menu, _mode == "managed"
             ? "RDesktopCommander Managed Candidate - Settings.lnk"
-            : "RDesktopCommander - Settings.lnk";
-        var shortcut = Path.Combine(startMenu, name);
-        Assert.IsTrue(File.Exists(shortcut),
-            "E_UI_ACCEPTANCE_START_MENU_SHORTCUT_MISSING");
+            : "RDesktopCommander - Settings.lnk");
+        Assert.IsTrue(File.Exists(shortcut), "E_UI_ACCEPTANCE_START_MENU_SHORTCUT_MISSING");
 
-        // Use the Windows Shell to resolve the installed .lnk, not a
-        // duplicate application copy or a synthetic UI.
-        _process = Process.Start(new ProcessStartInfo(shortcut)
-        {
-            UseShellExecute = true,
-        });
+        // Let the Windows Shell resolve the real installed shortcut.
+        _process = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
         Assert.IsNotNull(_process, "E_UI_ACCEPTANCE_SHORTCUT_LAUNCH_FAILED");
-        Assert.IsTrue(
-            string.Equals(
-                Path.GetFullPath(expectedExecutable),
-                Path.GetFullPath(_process.MainModule?.FileName ?? ""),
-                StringComparison.OrdinalIgnoreCase),
-            "E_UI_ACCEPTANCE_SHORTCUT_TARGET_MISMATCH");
-
-        _application = Application.Attach(_process.Id);
         _automation = new UIA3Automation();
-        _window = _application.GetMainWindow(_automation, TimeSpan.FromSeconds(20));
-        Assert.IsNotNull(_window, "E_UI_ACCEPTANCE_SHORTCUT_WINDOW_MISSING");
-        Assert.AreEqual("RDesktopCommander - Settings", _window.Title);
+        var application = Application.Attach(_process.Id);
+        Assert.IsNotNull(application.GetMainWindow(_automation, TimeSpan.FromSeconds(20)),
+            "E_UI_ACCEPTANCE_SHORTCUT_WINDOW_MISSING");
+        _nativeWindowVerified = true;
+
+        // The Shell may return the launched process before Windows has
+        // populated its main module. Verify its executable after the real
+        // UIA window exists, never canonicalize an empty path.
+        _process.Refresh();
+        var actualExecutable = _process.MainModule?.FileName;
+        Assert.IsFalse(string.IsNullOrWhiteSpace(actualExecutable),
+            "E_UI_ACCEPTANCE_SHORTCUT_IMAGE_NOT_OBSERVED");
+        Assert.IsTrue(
+            string.Equals(Path.GetFullPath(expectedExecutable),
+                Path.GetFullPath(actualExecutable), StringComparison.OrdinalIgnoreCase),
+            "E_UI_ACCEPTANCE_SHORTCUT_TARGET_MISMATCH");
+        _controls = new NativeUiNavigation(_process.Id);
+        var title = Retry.WhileNull(() =>
+        {
+            _process.Refresh();
+            return string.IsNullOrWhiteSpace(_process.MainWindowTitle)
+                ? null
+                : _process.MainWindowTitle;
+        }, timeout: TimeSpan.FromSeconds(10), interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(title.Success, "E_UI_ACCEPTANCE_WIN32_TITLE_MISSING");
+        Assert.AreEqual("RDesktopCommander - Settings", title.Result);
     }
 
     [TestCleanup]
@@ -74,11 +80,26 @@ public sealed class SettingsShortcutJourneyTests
         {
             if (_process is not null && !_process.HasExited)
             {
-                _window?.Close();
-                if (!_process.WaitForExit(5000))
+                if (!_nativeWindowVerified)
                 {
+                    // TestInitialize already failed. The app never reached
+                    // an accepted native window; reap only the owned child.
                     _process.Kill(entireProcessTree: true);
-                    Assert.Fail("E_UI_ACCEPTANCE_INSTALLED_WINDOW_DID_NOT_CLOSE");
+                    Assert.IsTrue(_process.WaitForExit(10000),
+                        "E_UI_ACCEPTANCE_FAILED_INIT_CHILD_REMAINS");
+                }
+                else
+                {
+                    if (!_process.CloseMainWindow())
+                    {
+                        _process.Kill(entireProcessTree: true);
+                        Assert.Fail("E_UI_ACCEPTANCE_WIN32_CLOSE_UNAVAILABLE");
+                    }
+                    if (!_process.WaitForExit(10000))
+                    {
+                        _process.Kill(entireProcessTree: true);
+                        Assert.Fail("E_UI_ACCEPTANCE_INSTALLED_WINDOW_DID_NOT_CLOSE");
+                    }
                 }
             }
         }
@@ -89,82 +110,62 @@ public sealed class SettingsShortcutJourneyTests
         }
     }
 
-    private AutomationElement Named(string name)
-    {
-        Assert.IsNotNull(_window);
-        var found = Retry.WhileNull(
-            () => _window.FindFirstDescendant(cf => cf.ByName(name)),
-            timeout: TimeSpan.FromSeconds(10),
-            interval: TimeSpan.FromMilliseconds(150));
-        Assert.IsTrue(found.Success, $"E_UI_ACCEPTANCE_INSTALLED_ELEMENT_MISSING: {name}");
-        Assert.IsNotNull(found.Result);
-        return found.Result;
-    }
-
     [TestMethod]
     [TestCategory("InstalledShortcut")]
     public void StartMenuOpensSettingsAndCancellationDoesNotStartRemoval()
     {
-        Named("Tunnel");
-        Named("Computer Use").Click();
+        Assert.IsNotNull(_controls);
+        _controls.Required("Tunnel");
+        _controls.Activate("Computer Use");
         if (_mode == "managed")
         {
-            Named("Local setup:");
-            // The protected installer defaults to no enrollment. A separately
-            // approved opt-in may leave an owner-verified, prepared service pair.
-            // Test the actual eligible action for each state, never simulate UAC.
+            _controls.Required("Local setup:");
             var state = Retry.WhileNull(
                 () => new[] { "Not configured", "Prepared", "Service running" }
-                    .Select(label => _window!.FindFirstDescendant(cf => cf.ByName(label)))
-                    .FirstOrDefault(element => element is not null),
+                    .FirstOrDefault(label => _controls.Find(label) is not null),
                 timeout: TimeSpan.FromSeconds(10),
                 interval: TimeSpan.FromMilliseconds(150));
             Assert.IsTrue(state.Success && state.Result is not null,
                 "E_UI_ACCEPTANCE_MANAGED_STATE_NOT_VERIFIED");
-            var text = state.Result!.Name;
-            if (text == "Not configured")
+            if (state.Result == "Not configured")
             {
-                Named("Prepare Computer Use").Click();
-                Named("Confirm local change");
-                Named("Cancel").Click();
-                Named("Not configured");
+                _controls.Activate("Prepare Computer Use");
+                _controls.Required("Confirm local change");
+                _controls.Activate("Cancel");
+                _controls.Required("Not configured");
             }
-            else if (text == "Prepared")
+            else if (state.Result == "Prepared")
             {
-                Named("Find windows");
-                Named("Remove Computer Use").Click();
-                Named("Confirm local change");
-                Named("Cancel").Click();
-                Named("Prepared");
+                _controls.Required("Find windows");
+                _controls.Activate("Remove Computer Use");
+                _controls.Required("Confirm local change");
+                _controls.Activate("Cancel");
+                _controls.Required("Prepared");
             }
             else
             {
-                // A running service is not a verified desktop grant.
-                // Do not request revocation in a simple navigation test.
-                Named("Stop session");
-                Named("A local service is running. Desktop access is not verified.");
+                _controls.Required("Stop session");
+                _controls.Required("A local service is running. Desktop access is not verified.");
             }
-            if (text != "Service running")
+            if (state.Result != "Service running")
             {
-                Assert.IsNull(_window!.FindFirstDescendant(cf => cf.ByName("Confirm local change")),
+                Assert.IsNull(_controls.Find("Confirm local change"),
                     "E_UI_ACCEPTANCE_CANCEL_MUST_CLOSE_MODAL");
             }
         }
         else
         {
-            Named("Computer Use needs the managed Windows installation.");
-            Assert.IsNull(_window!.FindFirstDescendant(cf => cf.ByName("Prepare Computer Use")),
-                "E_UI_ACCEPTANCE_STANDARD_INSTALL_MUST_NOT_ELEVATE");
-            Assert.IsNull(_window.FindFirstDescendant(cf => cf.ByName("Start approved session")),
-                "E_UI_ACCEPTANCE_STANDARD_INSTALL_MUST_NOT_START_SESSION");
-            Assert.IsNull(_window.FindFirstDescendant(cf => cf.ByName("Stop session")),
-                "E_UI_ACCEPTANCE_STANDARD_INSTALL_MUST_NOT_STOP_SESSION");
-            Assert.IsNull(_window.FindFirstDescendant(cf => cf.ByName("Remove Computer Use")),
-                "E_UI_ACCEPTANCE_STANDARD_INSTALL_MUST_NOT_REMOVE_SERVICE");
+            _controls.Required("Computer Use needs the managed Windows installation.");
+            foreach (var action in new[] {
+                "Prepare Computer Use", "Start approved session",
+                "Stop session", "Remove Computer Use"
+            })
+            {
+                Assert.IsNull(_controls.Find(action),
+                    $"E_UI_ACCEPTANCE_STANDARD_INSTALL_MUST_NOT_OFFER: {action}");
+            }
         }
-
-        Named("Diagnostics").Click();
-        Named("Tunnel").Click();
-        // TestCleanup invokes the actual WindowPattern.Close and waits for exit.
+        _controls.Activate("Diagnostics");
+        _controls.Activate("Tunnel");
     }
 }

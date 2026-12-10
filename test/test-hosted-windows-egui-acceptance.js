@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import YAML from 'yaml';
+test('Windows native UI CI executes source FlaUI acceptance with exact TRX proof', async () => {
+  const text = await readFile(new URL('../.github/workflows/native-operator-ui.yml', import.meta.url), 'utf8');
+  const job = YAML.parse(text).jobs['operator-ui'];
+  const steps = job.steps;
+  const setup = steps.find(step => step.name === 'Install pinned .NET SDK for Windows UI Automation');
+  assert.ok(setup);
+  assert.equal(setup.if, "matrix.target == 'win32-x64'");
+  assert.match(setup.uses, /^actions[/]setup-dotnet@[0-9a-f]{40}$/);
+  const actual = steps.find(step => step.name === 'Execute real egui settings navigation with Microsoft UI Automation');
+  assert.ok(actual);
+  assert.equal(actual.if, "matrix.target == 'win32-x64'");
+  assert.equal(actual.shell, 'pwsh');
+  assert.equal(actual.env.RDC_EGUI_ACCEPTANCE_MODE, 'source');
+  assert.match(actual.run, /RDC_EGUI_ACCEPTANCE_EXE/);
+  assert.match(actual.run, /E_EGUI_INTERACTIVE_DESKTOP_REQUIRED/);
+  assert.match(actual.run, /dotnet restore .*--locked-mode/);
+  assert.match(actual.run, /dotnet test .*TestCategory=SourceNavigation/);
+  assert.match(actual.run, /egui-settings-uia3[.]trx/);
+  assert.match(actual.run, /counters[.]total -ne '1'/);
+  assert.match(actual.run, /counters[.]passed -ne '1'/);
+  assert.match(actual.run, /counters[.]failed -ne '0'/);
+  assert.ok(steps.indexOf(actual) > steps.findIndex(step => step.name === 'Build native read-only frontend without publishing'));
+});

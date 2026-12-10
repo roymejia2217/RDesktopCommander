@@ -404,6 +404,12 @@ jobs:
           & $compiler /Qp /DJDC_PROTECTED_INSTALL 'packaging/windows/RDesktopCommander.iss'
           if ($LASTEXITCODE -ne 0) { throw 'Protected Inno Setup compilation failed' }
 
+      - name: Install pinned .NET SDK for installed egui UIA3 acceptance
+        if: matrix.target == 'win32-x64'
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Verify Windows installer install and uninstall
         id: windows_installer_acceptance
         if: matrix.target == 'win32-x64'
@@ -417,6 +423,17 @@ jobs:
             -InstallerPath $setup -SourceCommit $env:JDC_CANDIDATE_SOURCE_SHA -Version $version `
             -ProtectedInstallerPath $protectedSetup -InteractionWorkerSha256 $env:JDC_INTERACTION_WORKER_SHA256 -InteractionPayloadManifestSha256 $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256
           if ($LASTEXITCODE -ne 0) { throw 'E_INSTALLER_ISOLATED_ACCEPTANCE_FAILED' }
+
+      - name: Preserve installed egui UIA3 acceptance report
+        id: egui_installed_uia3_evidence
+        if: always() && matrix.target == 'win32-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: egui-installed-uia3-win32-x64
+          path: companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
 
       - name: Build nFPM Debian installer candidate
         if: matrix.target == 'linux-x64'

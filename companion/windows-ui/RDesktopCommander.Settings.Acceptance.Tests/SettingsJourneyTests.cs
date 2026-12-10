@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using FlaUI.Core;
-using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Tools;
 using FlaUI.UIA3;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -8,10 +7,8 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace RDesktopCommander.Settings.Acceptance.Tests;
 
 /// <summary>
-/// Real Windows UI Automation 3 acceptance of the eframe/egui executable.
-/// Launches the actual product, never a mock UI or browser imitation.
-/// No service setup, elevation, or synthetic Windows consent.
-/// Run exclusively in an independently reviewed interactive Windows lab.
+/// Drives the actual egui Settings window through Microsoft UI Automation.
+/// FlaUI launches the process; it does not substitute an untrusted UI tree.
 /// </summary>
 [STATestClass]
 [DoNotParallelize]
@@ -19,26 +16,37 @@ public sealed class SettingsJourneyTests
 {
     private Application? _application;
     private UIA3Automation? _automation;
-    private Window? _window;
+    private NativeUiNavigation? _controls;
 
     [TestInitialize]
     public void OpenProduct()
     {
         Assert.IsTrue(Environment.UserInteractive && Process.GetCurrentProcess().SessionId > 0,
-            "E_UI_ACCEPTANCE_INTERACTIVE_DESKTOP_REQUIRED: UIA tests must not run in Session 0.");
+            "E_UI_ACCEPTANCE_INTERACTIVE_DESKTOP_REQUIRED");
         var executable = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_EXE");
         Assert.IsFalse(string.IsNullOrWhiteSpace(executable),
-            "E_UI_ACCEPTANCE_EXE_REQUIRED: provide the reviewed product executable.");
+            "E_UI_ACCEPTANCE_EXE_REQUIRED");
         Assert.IsTrue(File.Exists(executable), "E_UI_ACCEPTANCE_PRODUCT_MISSING");
-
         Assert.AreEqual("source",
             Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_MODE"),
             "E_UI_ACCEPTANCE_SOURCE_MODE_REQUIRED");
+
         _application = Application.Launch(executable);
         _automation = new UIA3Automation();
-        _window = _application.GetMainWindow(_automation, TimeSpan.FromSeconds(20));
-        Assert.IsNotNull(_window, "E_UI_ACCEPTANCE_MAIN_WINDOW_MISSING");
-        Assert.AreEqual("RDesktopCommander - Settings", _window.Title);
+        var nativeWindow = _application.GetMainWindow(_automation, TimeSpan.FromSeconds(20));
+        Assert.IsNotNull(nativeWindow, "E_UI_ACCEPTANCE_MAIN_WINDOW_MISSING");
+        _controls = new NativeUiNavigation(_application.ProcessId);
+
+        using var process = Process.GetProcessById(_application.ProcessId);
+        var title = Retry.WhileNull(() =>
+        {
+            process.Refresh();
+            return string.IsNullOrWhiteSpace(process.MainWindowTitle)
+                ? null
+                : process.MainWindowTitle;
+        }, timeout: TimeSpan.FromSeconds(10), interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(title.Success, "E_UI_ACCEPTANCE_WIN32_TITLE_MISSING");
+        Assert.AreEqual("RDesktopCommander - Settings", title.Result);
     }
 
     [TestCleanup]
@@ -48,11 +56,15 @@ public sealed class SettingsJourneyTests
         {
             if (_application is not null && !_application.HasExited)
             {
-                using var native = Process.GetProcessById(_application.ProcessId);
-                _window?.Close();
-                if (!native.WaitForExit(5000))
+                using var process = Process.GetProcessById(_application.ProcessId);
+                if (!process.CloseMainWindow())
                 {
-                    native.Kill(entireProcessTree: true);
+                    process.Kill(entireProcessTree: true);
+                    Assert.Fail("E_UI_ACCEPTANCE_WIN32_CLOSE_UNAVAILABLE");
+                }
+                if (!process.WaitForExit(5000))
+                {
+                    process.Kill(entireProcessTree: true);
                     Assert.Fail("E_UI_ACCEPTANCE_CLOSE_DID_NOT_EXIT");
                 }
             }
@@ -63,44 +75,47 @@ public sealed class SettingsJourneyTests
         }
     }
 
-    private AutomationElement Named(string text)
+    private void RequireFailClosedSourceTunnelScreen()
     {
-        Assert.IsNotNull(_window);
-        var found = Retry.WhileNull(
-            () => _window.FindFirstDescendant(cf => cf.ByName(text)),
+        Assert.IsNotNull(_controls);
+        // The source checkout may have no installed layout or it may resolve
+        // its own source layout without an installed operator runtime. Both
+        // must be reported as unavailable, never as approved desktop access.
+        var observed = Retry.WhileNull(
+            () => new[] { "Installation layout not found.", "Status unavailable" }
+                .FirstOrDefault(name => _controls.Find(name) is not null),
             timeout: TimeSpan.FromSeconds(10),
             interval: TimeSpan.FromMilliseconds(150));
-        Assert.IsTrue(found.Success, $"E_UI_ACCEPTANCE_ELEMENT_MISSING: {text}");
-        Assert.IsNotNull(found.Result);
-        return found.Result;
+        Assert.IsTrue(observed.Success && observed.Result is not null,
+            "E_UI_ACCEPTANCE_SOURCE_TUNNEL_STATE_NOT_VERIFIED");
     }
-
     [TestMethod]
     [TestCategory("SourceNavigation")]
     public void NativeSettingsNavigatesTunnelComputerUseDiagnosticsAndCloses()
     {
-        // Real AccessKit / UIA3 element lookup; no pixel-coordinate scripts.
-        Named("Tunnel");
-        Named("Computer Use");
-        Named("Diagnostics");
-        Named("Refresh");
+        Assert.IsNotNull(_controls);
+        _controls.Required("Tunnel");
+        _controls.Required("Computer Use");
+        _controls.Required("Diagnostics");
+        _controls.Required("Refresh");
 
-        Named("Computer Use").Click();
-        Named("Computer Use needs the managed Windows installation.");
-        Assert.IsNull(_window!.FindFirstDescendant(cf => cf.ByName("Prepare Computer Use")),
-            "A source UI must never offer privileged setup.");
-        Assert.IsNull(_window!.FindFirstDescendant(cf => cf.ByName("Remove Computer Use")),
-            "A source UI must never offer privileged retirement.");
-        Assert.IsNull(_window.FindFirstDescendant(cf => cf.ByName("Start approved session")),
-            "A source UI cannot start a protected desktop session.");
-        Assert.IsNull(_window.FindFirstDescendant(cf => cf.ByName("Stop session")),
-            "A source UI cannot revoke a session it cannot own.");
-        Named("Tunnel").Click();
-        Named("Installation layout not found.");
-        Named("Diagnostics").Click();
-        Named("Installation layout not found."); Named("Computer Use").Click();
-        Named("Tunnel").Click();
+        _controls.Activate("Computer Use");
+        _controls.Required("Computer Use needs the managed Windows installation.");
+        Assert.IsNull(_controls.Find("Prepare Computer Use"),
+            "An unmanaged Settings process must not offer privileged setup.");
+        Assert.IsNull(_controls.Find("Remove Computer Use"),
+            "An unmanaged Settings process must not offer privileged retirement.");
+        Assert.IsNull(_controls.Find("Start approved session"),
+            "An unmanaged Settings process cannot admit a protected session.");
+        Assert.IsNull(_controls.Find("Stop session"),
+            "An unmanaged Settings process cannot revoke protected sessions.");
 
-        // TestCleanup closes the actual process and verifies termination.
+        _controls.Activate("Tunnel");
+        RequireFailClosedSourceTunnelScreen();
+        _controls.Activate("Diagnostics");
+        RequireFailClosedSourceTunnelScreen();
+        _controls.Activate("Computer Use");
+        _controls.Activate("Tunnel");
+        // TestCleanup uses the native Win32 window close and verifies process exit.
     }
 }

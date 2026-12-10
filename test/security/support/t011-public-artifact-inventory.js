@@ -433,19 +433,64 @@ export function validatePublicArtifactInventory(workflows) {
   const linuxUiUploads = uploads.filter(entry =>
     entry.workflowName === 'linux-operator-ui-bundle.yml' &&
     entry.jobName === 'native-gui');
+  const sourceUiUploads = uploads.filter(entry =>
+    entry.workflowName === 'native-operator-ui.yml' &&
+    entry.jobName === 'operator-ui');
   const interactionUploads = uploads.filter(entry =>
     entry.workflowName === 'windows-interaction-payload.yml' && entry.jobName === 'payload');
   const privateLabUploads = uploads.filter(entry =>
     entry.workflowName === 't011-composed-interaction-lab.yml' && entry.jobName === 'source');
-  if (uploads.length !== 7 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
+  if (uploads.length !== 9 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
       portableProducerUploads.length !== 1 ||
-      portableAcceptanceUploads.length !== 1 ||
-      operatorUploads.length !== 1 || linuxUiUploads.length !== 1) {
+      portableAcceptanceUploads.length !== 2 ||
+      operatorUploads.length !== 1 || linuxUiUploads.length !== 1 ||
+      sourceUiUploads.length !== 1) {
     reject('unreviewed upload action or wrong workflow/job');
   }
   validatePrivateLabSourceArtifactPolicy(workflows['t011-composed-interaction-lab.yml'], privateLabUploads[0]);
+  const sourceUiWorkflow = workflows['native-operator-ui.yml'];
+  const sourceUiJob = sourceUiWorkflow?.jobs?.['operator-ui'];
+  const sourceUiTest = sourceUiJob?.steps?.find(step => step.id === 'egui_source_navigation');
+  const sourceUiReport = sourceUiUploads[0].step;
+  const sourceUiFields = [
+    'compression-level', 'if-no-files-found', 'name', 'path', 'retention-days',
+  ];
+  if (!sourceUiJob || sourceUiWorkflow.permissions?.contents !== 'read' ||
+      Object.keys(sourceUiWorkflow.permissions ?? {}).length !== 1 ||
+      JSON.stringify(Object.keys(sourceUiWorkflow.on ?? {}).sort()) !==
+        JSON.stringify(['pull_request', 'push']) ||
+      JSON.stringify(sourceUiWorkflow.on.pull_request?.branches) !==
+        JSON.stringify(['main']) ||
+      JSON.stringify(sourceUiWorkflow.on.push?.branches) !==
+        JSON.stringify(['main']) ||
+      sourceUiJob.permissions !== undefined || sourceUiJob['continue-on-error'] !== undefined ||
+      sourceUiJob.steps.some(step => step['continue-on-error'] !== undefined) ||
+      !sourceUiTest || sourceUiTest.if !== "matrix.target == 'win32-x64'" ||
+      sourceUiTest.env?.RDC_EGUI_ACCEPTANCE_MODE !== 'source' ||
+      !sourceUiTest.run?.includes('TestCategory=SourceNavigation') ||
+      sourceUiReport.id !== 'egui_source_uia3_evidence' ||
+      sourceUiReport.uses !== PINNED_UPLOAD ||
+      sourceUiReport.if !== "always() && matrix.target == 'win32-x64'" ||
+      sourceUiReport.env !== undefined || sourceUiReport.run !== undefined ||
+      JSON.stringify(Object.keys(sourceUiReport.with ?? {}).sort()) !==
+        JSON.stringify(sourceUiFields) ||
+      sourceUiReport.with.name !== 'egui-source-uia3-win32-x64' ||
+      sourceUiReport.with.path !==
+        'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-settings-uia3.trx' ||
+      sourceUiReport.with['if-no-files-found'] !== 'warn' ||
+      sourceUiReport.with['retention-days'] !== 1 ||
+      sourceUiReport.with['compression-level'] !== 0 ||
+      sourceUiJob.steps.indexOf(sourceUiReport) <= sourceUiJob.steps.indexOf(sourceUiTest)) {
+    reject('source egui UIA3 artifact must be an immutable one-day nonrelease report after real MSTest');
+  }
   const candidate = portableProducerUploads[0];
-  const installer = portableAcceptanceUploads[0];
+  const installer = portableAcceptanceUploads.find(entry =>
+    entry.step.id === 'installer_artifact_upload');
+  const installedUiReport = portableAcceptanceUploads.find(entry =>
+    entry.step.id === 'egui_installed_uia3_evidence');
+  if (!installer || !installedUiReport) {
+    reject('reviewed installer and single Windows UIA3 evidence must retain stable step IDs');
+  }
   if (candidate.step.with?.name !== 'UNPUBLISHED-jdc-portable-' + matrixTarget ||
       installer.step.with?.name !== 'UNPUBLISHED-jdc-installer-' + matrixTarget ||
       candidate.step.uses !== PINNED_UPLOAD || installer.step.uses !== PINNED_UPLOAD ||
@@ -455,6 +500,26 @@ export function validatePublicArtifactInventory(workflows) {
   }
   const producer = portable.jobs?.['portable-candidate'];
   const consumer = portable.jobs?.['portable-acceptance'];
+  const uiStep = installedUiReport.step;
+  const uiWith = uiStep.with;
+  const exactUiFields = [
+    'compression-level', 'if-no-files-found', 'name', 'path', 'retention-days',
+  ];
+  const installTest = consumer?.steps?.find(step => step.id === 'windows_installer_acceptance');
+  if (!consumer || !installTest || uiStep.uses !== PINNED_UPLOAD ||
+      uiStep.if !== "always() && matrix.target == 'win32-x64'" ||
+      uiStep.env !== undefined || uiStep.run !== undefined ||
+      uiStep['continue-on-error'] !== undefined ||
+      JSON.stringify(Object.keys(uiWith ?? {}).sort()) !== JSON.stringify(exactUiFields) ||
+      uiWith.name !== 'egui-installed-uia3-win32-x64' ||
+      uiWith.path !==
+        'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx' ||
+      uiWith['if-no-files-found'] !== 'warn' ||
+      uiWith['retention-days'] !== 1 || uiWith['compression-level'] !== 0 ||
+      consumer.steps.indexOf(uiStep) <= consumer.steps.indexOf(installTest) ||
+      consumer.steps.indexOf(uiStep) >= consumer.steps.indexOf(installer.step)) {
+    reject('Windows UIA3 report must be exact one-day nonrelease evidence after real installer acceptance');
+  }
   // Never allow a privileged event to feed this read-only, non-release path.
   // On PRs, GitHub supplies a test merge commit; on main pushes, the push SHA.
   const events = portable.on;
