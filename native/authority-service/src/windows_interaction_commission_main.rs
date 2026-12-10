@@ -54,8 +54,8 @@ fn main() -> std::process::ExitCode {
     }
     let installer_provision = args.len() == 1 && args[0] == "--installer-provision";
     if installer_provision {
-        // Explicit Inno wizard opt-in plus real elevated administrator token
-        // and a matching physical console session are required; no stdin,
+        // A visible installer checkbox or egui confirmation precedes this call.
+        // Native elevated administrator and physical console identity are mandatory; no stdin,
         // remote session parameters, user-controlled SIDs or environment paths.
         if !require_installer_administrator() {
             eprintln!("E_INTERACTION_INSTALLER_ADMIN_REQUIRED");

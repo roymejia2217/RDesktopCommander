@@ -93,10 +93,10 @@ Name: "computeruse"; Description: "Preparar Computer Use en este equipo (necesit
 
 [Icons]
 #ifdef JDC_PROTECTED_INSTALL
-Name: "{commonprograms}\RDesktopCommander Managed Candidate - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
+Name: "{commonprograms}\RDesktopCommander Managed Candidate - Settings"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
 #else
 Name: "{userprograms}\RDesktopCommander (MCP console)"; Filename: "{app}\jdc.cmd"; WorkingDir: "{app}"
-Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\RDesktopCommander - Settings"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
 #endif
 
 #ifdef JDC_PROTECTED_INSTALL

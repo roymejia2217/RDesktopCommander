@@ -415,6 +415,33 @@ or cleanup. The SCM identity fixture is nonrelease and is not an authorization
 substitute. A real eligible Windows acceptance session and positive/negative
 end-to-end evidence are required before the runtime can be promoted.
 
+## Integrated egui settings entrypoint (nonrelease)
+
+The installed jdc-tunnel-operator-ui.exe is the sole settings window for
+both the ordinary tunnel and local Computer Use preparation. Tunnel diagnostics
+stay read-only. On Windows, the Computer Use page verifies that it runs from
+the fixed managed Program Files root, queries the fixed SCM service pair and
+never interprets a running service as an approved desktop session.
+
+The user can explicitly choose Prepare or Remove from a modal confirmation.
+The settings process then requests normal Windows UAC elevation for the fixed
+installed RDesktopCommander.InteractionCommission.exe and one literal
+--installer-provision or --installer-retire argument. The graphical process
+has no protected credential, service mutation handle or native lease. The
+installed coordinator repeats privilege and receipt-owned custody checks.
+An unknown result remains blocked from automatic retry.
+
+A normal installation can prepare Computer Use through the optional Inno
+checkbox. Users can prepare it later from the same egui settings window,
+without typing administrator commands. Uninstall invokes exact owned
+retirement automatically; neither the GUI nor uninstall adopts foreign
+services or removes independently owned files.
+
+This is local lifecycle configuration only. There is no implicit WTS session
+grant or main-channel semantic interaction. Native operator issuance, human
+WTS consent and a real ChatGPT action still require separate installed
+acceptance in an authorized isolated Windows environment. No signature or
+stable release is claimed by the settings controls.
 ## Acceptance
 
 The real SCM test creates disposable uniquely named service records, verifies
