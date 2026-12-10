@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod computer_use;
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -1053,7 +1054,11 @@ mod tests {
 
     #[test]
     fn operator_interface_copy_uses_plain_punctuation() {
-        for source in [include_str!("main.rs"), include_str!("../README.md")] {
+        for source in [
+            include_str!("main.rs"),
+            include_str!("computer_use.rs"),
+            include_str!("../README.md"),
+        ] {
             for unsupported in ['\u{2013}', '\u{2014}', '\u{00b7}'] {
                 assert!(
                     !source.contains(unsupported),
