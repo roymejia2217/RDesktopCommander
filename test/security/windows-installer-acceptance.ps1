@@ -636,7 +636,8 @@ try {
   try {
     $sourceRoot = Join-Path (Get-Location).Path 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests'
     foreach ($file in @('RDesktopCommander.Settings.Acceptance.Tests.csproj',
-        'SettingsJourneyTests.cs','SettingsShortcutJourneyTests.cs','packages.lock.json')) {
+        'SettingsJourneyTests.cs','SettingsShortcutJourneyTests.cs',
+        'NativeUiNavigation.cs','packages.lock.json')) {
       $source = Join-Path $sourceRoot $file
       $destination = Join-Path $testRoot $file
       $info = Get-Item -LiteralPath $source -Force -ErrorAction Stop
