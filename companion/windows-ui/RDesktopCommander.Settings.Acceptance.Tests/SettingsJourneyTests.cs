@@ -75,6 +75,21 @@ public sealed class SettingsJourneyTests
         }
     }
 
+    private void RequireFailClosedSourceTunnelScreen()
+    {
+        Assert.IsNotNull(_controls);
+        // The source checkout may have no installed layout or it may resolve
+        // its own source layout without an installed operator runtime. Both
+        // must be reported as unavailable, never as approved desktop access.
+        var observed = Retry.WhileNull(
+            () => new[] { "Installation layout not found.", "Status unavailable" }
+                .FirstOrDefault(name => _controls.Find(name) is not null),
+            timeout: TimeSpan.FromSeconds(10),
+            interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(observed.Success && observed.Result is not null,
+            "E_UI_ACCEPTANCE_SOURCE_TUNNEL_STATE_NOT_VERIFIED");
+    }
+
     [TestMethod]
     [TestCategory("SourceNavigation")]
     public void NativeSettingsNavigatesTunnelComputerUseDiagnosticsAndCloses()
@@ -97,9 +112,9 @@ public sealed class SettingsJourneyTests
             "An unmanaged Settings process cannot revoke protected sessions.");
 
         _controls.Activate("Tunnel");
-        _controls.Required("Installation layout not found.");
+        RequireFailClosedSourceTunnelScreen();
         _controls.Activate("Diagnostics");
-        _controls.Required("Installation layout not found.");
+        RequireFailClosedSourceTunnelScreen();
         _controls.Activate("Computer Use");
         _controls.Activate("Tunnel");
         // TestCleanup uses the native Win32 window close and verifies process exit.
