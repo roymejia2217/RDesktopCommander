@@ -38,9 +38,49 @@ internal sealed class NativeUiNavigation
             () => Find(name),
             timeout: TimeSpan.FromSeconds(10),
             interval: TimeSpan.FromMilliseconds(150));
+        if (!found.Success || found.Result is null)
+        {
+            ReportKnownScreenState();
+        }
         Assert.IsTrue(found.Success && found.Result is not null,
             $"E_UI_ACCEPTANCE_NATIVE_ELEMENT_MISSING: {name}");
         return found.Result!;
+    }
+
+    private void ReportKnownScreenState()
+    {
+        try
+        {
+            using var process = Process.GetProcessById(_processId);
+            process.Refresh();
+            if (process.MainWindowHandle == IntPtr.Zero)
+            {
+                Console.Error.WriteLine("E_UIA_EXPECTED_VIEW_WINDOW_UNAVAILABLE");
+                return;
+            }
+            var root = AutomationElement.FromHandle(process.MainWindowHandle);
+            var nodes = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            // Only static, reviewed labels leave the test runner. Never emit
+            // the actual UI tree, credentials or mutable user-entered text.
+            var expectedNames = new[] {
+                "Tunnel", "Computer Use", "Diagnostics", "Refresh",
+                "Installation layout not found.", "Checking tunnel...",
+                "Computer Use needs the managed Windows installation.",
+                "Status unavailable", "No eligible windows found in this session."
+            };
+            var present = expectedNames
+                .Select((label, index) => new { label, index })
+                .Where(item => nodes.Cast<AutomationElement>()
+                    .Any(node => node.Current.Name == item.label))
+                .Select(item => item.index)
+                .ToArray();
+            Console.Error.WriteLine(
+                $"E_UIA_EXPECTED_VIEW_NODES={nodes.Count} FLAGS={string.Join(",", present)}");
+        }
+        catch (Exception diagnostic)
+        {
+            Console.Error.WriteLine($"E_UIA_EXPECTED_VIEW_DIAG_UNAVAILABLE={diagnostic.GetType().Name}");
+        }
     }
 
     public void Activate(string name)
