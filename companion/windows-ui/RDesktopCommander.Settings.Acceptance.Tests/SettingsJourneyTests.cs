@@ -98,6 +98,42 @@ public sealed class SettingsJourneyTests
             {
                 Console.Error.WriteLine($"E_UIA3_TREE_DIAGNOSTIC_UNAVAILABLE={diagnostic.GetType().Name}");
             }
+            try
+            {
+                // Independent, first-party Windows UI Automation client. This
+                // distinguishes a missing AccessKit provider from a FlaUI
+                // enumeration issue without synthesizing any UI interaction.
+                using var process = Process.GetProcessById(_application!.ProcessId);
+                process.Refresh();
+                var handle = process.MainWindowHandle;
+                if (handle == IntPtr.Zero)
+                {
+                    Console.Error.WriteLine("E_NATIVE_UIA_MAIN_WINDOW_MISSING");
+                }
+                else
+                {
+                    var nativeRoot = System.Windows.Automation.AutomationElement.FromHandle(handle);
+                    var nodes = nativeRoot.FindAll(
+                        System.Windows.Automation.TreeScope.Descendants,
+                        System.Windows.Automation.Condition.TrueCondition);
+                    var tunnel = false;
+                    var computerUse = false;
+                    var diagnostics = false;
+                    for (var index = 0; index < nodes.Count; index++)
+                    {
+                        var label = nodes[index].Current.Name;
+                        tunnel |= label == "Tunnel";
+                        computerUse |= label == "Computer Use";
+                        diagnostics |= label == "Diagnostics";
+                    }
+                    Console.Error.WriteLine(
+                        $"E_NATIVE_UIA_COUNT={nodes.Count} TUNNEL={tunnel} COMPUTER_USE={computerUse} DIAGNOSTICS={diagnostics}");
+                }
+            }
+            catch (Exception diagnostic)
+            {
+                Console.Error.WriteLine($"E_NATIVE_UIA_DIAGNOSTIC_UNAVAILABLE={diagnostic.GetType().Name}");
+            }
         }
         Assert.IsTrue(found.Success, $"E_UI_ACCEPTANCE_ELEMENT_MISSING: {text}");
         Assert.IsNotNull(found.Result);
