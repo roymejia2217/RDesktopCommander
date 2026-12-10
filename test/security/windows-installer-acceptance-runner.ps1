@@ -236,6 +236,7 @@ try {
     'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj',
     'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/SettingsJourneyTests.cs',
     'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/SettingsShortcutJourneyTests.cs',
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/NativeUiNavigation.cs',
     'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/packages.lock.json'
   )) {
     $source = Join-Path $sourceRoot $relative
