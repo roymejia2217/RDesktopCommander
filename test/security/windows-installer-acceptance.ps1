@@ -10,7 +10,8 @@ param(
   [Parameter(Mandatory)][string]$NodeExecutable,
   [Parameter(Mandatory)][string]$FirewallSignalEvent,
   [Parameter(Mandatory)][string]$FirewallResumeEvent,
-  [string]$ProtectedInstallRoot = ''
+  [string]$ProtectedInstallRoot = '',
+  [string]$EguiEvidenceDirectory = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -615,16 +616,56 @@ try {
   if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'E_EGUI_INSTALLER_INTERACTIVE_DESKTOP_REQUIRED'
   }
-  $project = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj'
-  if (!(Test-Path -LiteralPath $project -PathType Leaf)) { throw 'E_EGUI_INSTALLED_TEST_PROJECT_MISSING' }
-  $env:RDC_EGUI_ACCEPTANCE_MODE = 'standard'
-  $env:RDC_EGUI_ACCEPTANCE_EXE = $gui
-  dotnet restore $project --locked-mode
-  if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_TEST_RESTORE_FAILED' }
-  dotnet test $project -c Release --no-restore --filter 'TestCategory=InstalledShortcut' --logger 'trx;LogFileName=egui-installed-uia3.trx'
-  if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_SHORTCUT_TEST_FAILED' }
-  $reportDirectory = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults'
-  $reports = @(Get-ChildItem -LiteralPath $reportDirectory -Filter 'egui-installed-uia3.trx' -File)
+  # The limited account may read the stage, but must not compile in it.
+  # Only this one report directory has scoped child Modify access.
+  $expectedEvidence = Join-Path (Get-Location).Path 'egui-uia3-evidence'
+  if (!$EguiEvidenceDirectory -or
+      [IO.Path]::GetFullPath($EguiEvidenceDirectory).TrimEnd('\') -ine
+        [IO.Path]::GetFullPath($expectedEvidence).TrimEnd('\') -or
+      !(Test-Path -LiteralPath $EguiEvidenceDirectory -PathType Container)) {
+    throw 'E_EGUI_INSTALLED_EVIDENCE_SCOPE_INVALID'
+  }
+  $evidenceInfo = Get-Item -LiteralPath $EguiEvidenceDirectory -Force
+  if (($evidenceInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      !(Get-Acl -LiteralPath $EguiEvidenceDirectory).AreAccessRulesProtected) {
+    throw 'E_EGUI_INSTALLED_EVIDENCE_ACL_INVALID'
+  }
+  $testRoot = Join-Path $env:TEMP ('rdc-settings-uia3-' + [guid]::NewGuid().ToString('N'))
+  if (Test-Path -LiteralPath $testRoot) { throw 'E_EGUI_INSTALLED_TEST_ROOT_COLLISION' }
+  New-Item -ItemType Directory -Path $testRoot -ErrorAction Stop | Out-Null
+  try {
+    $sourceRoot = Join-Path (Get-Location).Path 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests'
+    foreach ($file in @('RDesktopCommander.Settings.Acceptance.Tests.csproj',
+        'SettingsJourneyTests.cs','SettingsShortcutJourneyTests.cs','packages.lock.json')) {
+      $source = Join-Path $sourceRoot $file
+      $destination = Join-Path $testRoot $file
+      $info = Get-Item -LiteralPath $source -Force -ErrorAction Stop
+      if (!$info.PSIsContainer -and
+          !($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+      } else {
+        throw 'E_EGUI_INSTALLED_TEST_SOURCE_UNTRUSTED'
+      }
+      if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne
+          (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash) {
+        throw 'E_EGUI_INSTALLED_TEST_SOURCE_HASH_CHANGED'
+      }
+    }
+    $env:RDC_EGUI_ACCEPTANCE_MODE = 'standard'
+    $env:RDC_EGUI_ACCEPTANCE_EXE = $gui
+    # A credentialed process must not inherit the admin runner's NuGet home.
+    $env:DOTNET_CLI_HOME = $profile
+    $env:NUGET_PACKAGES = Join-Path $expectedLocal 'NuGet\packages'
+    $project = Join-Path $testRoot 'RDesktopCommander.Settings.Acceptance.Tests.csproj'
+    dotnet restore $project --locked-mode
+    if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_TEST_RESTORE_FAILED' }
+    dotnet test $project -c Release --no-restore --filter 'TestCategory=InstalledShortcut' --results-directory $EguiEvidenceDirectory --logger 'trx;LogFileName=egui-installed-uia3.trx'
+    if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_SHORTCUT_TEST_FAILED' }
+  } finally {
+    # Only the random, newly created user-profile project is eligible.
+    Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction Stop
+  }
+  $reports = @(Get-ChildItem -LiteralPath $EguiEvidenceDirectory -Filter 'egui-installed-uia3.trx' -File)
   if ($reports.Count -ne 1) { throw 'E_EGUI_INSTALLED_TEST_REPORT_MISSING' }
   [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
   $namespace = [Xml.XmlNamespaceManager]::new($report.NameTable)
