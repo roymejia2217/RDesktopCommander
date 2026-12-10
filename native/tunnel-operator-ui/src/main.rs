@@ -5,8 +5,8 @@
 use eframe::egui;
 use jdc_tunnel_operator_ui::backend::{BackendError, read_installed_overview};
 use jdc_tunnel_operator_ui::computer_use::{
-    ComputerUseState, ManagementAction, ManagementError, ManagementOutcome, manage_installed,
-    observe_installed,
+    ComputerUseState, ManagementAction, ManagementError, ManagementOutcome, WindowCandidate,
+    list_local_windows, manage_installed_selected, observe_installed,
 };
 use jdc_tunnel_operator_ui::{
     InstalledLayout, Overview, StartupMode, installed_layout, native_wgpu_backends,
@@ -28,6 +28,16 @@ enum ComputerPresentation {
     Loading,
     Observed(ComputerUseState),
     Failed(ManagementError),
+}
+/// Revocation is not a duplicate grant. Keep STOP usable during admission
+/// and after an uncertain session result, but never allow another Begin.
+fn emergency_stop_eligible(
+    active: Option<ManagementAction>,
+    unknown: bool,
+    observed: ComputerUseState,
+) -> bool {
+    observed == ComputerUseState::ServiceRunning
+        && (active == Some(ManagementAction::Begin) || unknown)
 }
 enum Presentation {
     Loading,
@@ -82,9 +92,13 @@ struct OperatorApp {
     computer_presentation: ComputerPresentation,
     computer_observation: Option<Receiver<Result<ComputerUseState, ManagementError>>>,
     computer_operation: Option<Receiver<Result<ManagementOutcome, ManagementError>>>,
+    computer_active_action: Option<ManagementAction>,
+    computer_emergency_stop: Option<Receiver<Result<ManagementOutcome, ManagementError>>>,
     computer_result: Option<Result<ManagementOutcome, ManagementError>>,
     computer_outcome_unknown: bool,
     computer_confirm: Option<ManagementAction>,
+    available_windows: Vec<WindowCandidate>,
+    chosen_window: Option<usize>,
 }
 
 impl OperatorApp {
@@ -101,9 +115,13 @@ impl OperatorApp {
             computer_presentation: ComputerPresentation::Failed(ManagementError::Unavailable),
             computer_observation: None,
             computer_operation: None,
+            computer_active_action: None,
+            computer_emergency_stop: None,
             computer_result: None,
             computer_outcome_unknown: false,
             computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
         };
         app.refresh(ctx);
         app
@@ -152,10 +170,16 @@ impl OperatorApp {
         }
     }
     fn refresh_computer(&mut self, ctx: &egui::Context) {
-        if self.computer_observation.is_some() || self.computer_operation.is_some() {
+        if self.computer_observation.is_some()
+            || self.computer_emergency_stop.is_some()
+            || (self.computer_operation.is_some()
+                && self.computer_active_action != Some(ManagementAction::Begin))
+        {
             return;
         }
         self.computer_presentation = ComputerPresentation::Loading;
+        self.available_windows = list_local_windows();
+        self.chosen_window = None;
         let (sender, receiver) = mpsc::sync_channel(1);
         let context = ctx.clone();
         std::thread::spawn(move || {
@@ -202,6 +226,7 @@ impl OperatorApp {
                     let refresh = matches!(result, Ok(ManagementOutcome::Completed));
                     self.computer_result = Some(result);
                     self.computer_operation = None;
+                    self.computer_active_action = None;
                     if refresh {
                         self.refresh_computer(ctx);
                     }
@@ -210,6 +235,28 @@ impl OperatorApp {
                     self.computer_result = Some(Ok(ManagementOutcome::Unverified));
                     self.computer_outcome_unknown = true;
                     self.computer_operation = None;
+                    self.computer_active_action = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(receiver) = self.computer_emergency_stop.as_ref() {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.computer_emergency_stop = None;
+                    let stopped = matches!(result, Ok(ManagementOutcome::Completed));
+                    if matches!(result, Ok(ManagementOutcome::Unverified)) || result.is_err() {
+                        self.computer_outcome_unknown = true;
+                    }
+                    self.computer_result = Some(result);
+                    if stopped && self.computer_operation.is_none() {
+                        self.refresh_computer(ctx);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.computer_emergency_stop = None;
+                    self.computer_outcome_unknown = true;
+                    self.computer_result = Some(Ok(ManagementOutcome::Unverified));
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -217,9 +264,53 @@ impl OperatorApp {
     }
 
     fn begin_computer_operation(&mut self, action: ManagementAction, ctx: &egui::Context) {
-        if self.computer_operation.is_some() || self.computer_outcome_unknown {
+        let observed = match self.computer_presentation {
+            ComputerPresentation::Observed(state) => state,
+            _ => ComputerUseState::Unverified,
+        };
+        if action == ManagementAction::Stop
+            && emergency_stop_eligible(
+                self.computer_active_action,
+                self.computer_outcome_unknown,
+                observed,
+            )
+        {
+            self.computer_confirm = None;
+            if self.computer_emergency_stop.is_some() {
+                return;
+            }
+            let context = ctx.clone();
+            let (sender, receiver) = mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let result = std::env::current_exe()
+                    .map_err(|_| ManagementError::Unavailable)
+                    .and_then(|exe| manage_installed_selected(&exe, ManagementAction::Stop, None));
+                let _ = sender.send(result);
+                context.request_repaint();
+            });
+            self.computer_emergency_stop = Some(receiver);
             return;
         }
+        if self.computer_operation.is_some()
+            || self.computer_emergency_stop.is_some()
+            || self.computer_outcome_unknown
+        {
+            return;
+        }
+        let selected = if action == ManagementAction::Begin {
+            let Some(window) = self
+                .chosen_window
+                .and_then(|id| self.available_windows.get(id))
+                .cloned()
+            else {
+                self.computer_result = Some(Err(ManagementError::Denied));
+                self.computer_confirm = None;
+                return;
+            };
+            Some(window)
+        } else {
+            None
+        };
         self.computer_result = None;
         self.computer_confirm = None;
         let context = ctx.clone();
@@ -227,11 +318,12 @@ impl OperatorApp {
         std::thread::spawn(move || {
             let result = std::env::current_exe()
                 .map_err(|_| ManagementError::Unavailable)
-                .and_then(|exe| manage_installed(&exe, action));
+                .and_then(|exe| manage_installed_selected(&exe, action, selected.as_ref()));
             let _ = sender.send(result);
             context.request_repaint();
         });
         self.computer_operation = Some(receiver);
+        self.computer_active_action = Some(action);
     }
 
     fn show_computer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -260,6 +352,50 @@ impl OperatorApp {
                     {
                         self.computer_confirm = Some(ManagementAction::Prepare);
                     }
+                    if state.permits(ManagementAction::Begin) {
+                        ui.add_space(12.0);
+                        ui.label("Window to control");
+                        if ui.button("Find windows").clicked() {
+                            self.available_windows = list_local_windows();
+                            self.chosen_window = None;
+                        }
+                        if self.available_windows.is_empty() {
+                            ui.weak("No eligible windows found in this session.");
+                        } else {
+                            egui::ComboBox::from_id_salt("rdc_computer_window")
+                                .selected_text(
+                                    self.chosen_window
+                                        .and_then(|id| self.available_windows.get(id))
+                                        .map_or("Select a window", |candidate| {
+                                            candidate.title.as_str()
+                                        }),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (index, candidate) in
+                                        self.available_windows.iter().enumerate()
+                                    {
+                                        ui.selectable_value(
+                                            &mut self.chosen_window,
+                                            Some(index),
+                                            &candidate.title,
+                                        );
+                                    }
+                                });
+                            if ui
+                                .add_enabled(
+                                    self.chosen_window.is_some(),
+                                    egui::Button::new("Start approved session"),
+                                )
+                                .clicked()
+                            {
+                                self.computer_confirm = Some(ManagementAction::Begin);
+                            }
+                        }
+                    }
+                    if state.permits(ManagementAction::Stop) && ui.button("Stop session").clicked()
+                    {
+                        self.computer_confirm = Some(ManagementAction::Stop);
+                    }
                     if state.permits(ManagementAction::Retire)
                         && ui.button("Remove Computer Use").clicked()
                     {
@@ -277,7 +413,32 @@ impl OperatorApp {
             }
         }
 
-        if self.computer_operation.is_some() {
+        let observed = match self.computer_presentation {
+            ComputerPresentation::Observed(value) => value,
+            _ => ComputerUseState::Unverified,
+        };
+        if self.computer_active_action == Some(ManagementAction::Begin)
+            && self.computer_observation.is_none()
+            && ui.button("Check session state").clicked()
+        {
+            self.refresh_computer(ctx);
+        }
+        if emergency_stop_eligible(
+            self.computer_active_action,
+            self.computer_outcome_unknown,
+            observed,
+        ) && self.computer_emergency_stop.is_none()
+            && ui.button("Stop session").clicked()
+        {
+            self.computer_confirm = Some(ManagementAction::Stop);
+        }
+        if self.computer_emergency_stop.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Stopping the approved session...");
+            });
+        }
+        if self.computer_operation.is_some() && self.computer_emergency_stop.is_none() {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -317,6 +478,10 @@ impl OperatorApp {
                     let copy = match action {
                         ManagementAction::Prepare =>
                             "Prepare protected services on this computer? Windows will ask for administrator approval. This does not authorize desktop control.",
+                        ManagementAction::Begin =>
+                            "Start control of the selected window? Windows will request administrator approval, then the Windows desktop user must approve the session.",
+                        ManagementAction::Stop =>
+                            "Stop the protected session and revoke desktop access now? Windows will request administrator approval.",
                         ManagementAction::Retire =>
                             "Remove local Computer Use access? Windows will stop and remove only resources owned by RDC.",
                     };
@@ -328,6 +493,8 @@ impl OperatorApp {
                         }
                         let button = match action {
                             ManagementAction::Prepare => "Prepare services",
+                            ManagementAction::Begin => "Request session",
+                            ManagementAction::Stop => "Stop session",
                             ManagementAction::Retire => "Remove access",
                         };
                         if ui.button(button).clicked() {
@@ -379,7 +546,8 @@ impl OperatorApp {
             ui.separator();
             let busy = self.receiver.is_some()
                 || self.computer_observation.is_some()
-                || self.computer_operation.is_some();
+                || self.computer_operation.is_some()
+                || self.computer_emergency_stop.is_some();
             if ui
                 .add_enabled(!busy, egui::Button::new("Refresh"))
                 .clicked()
@@ -693,9 +861,13 @@ mod tests {
             computer_presentation: ComputerPresentation::Failed(ManagementError::Unavailable),
             computer_observation: None,
             computer_operation: None,
+            computer_active_action: None,
+            computer_emergency_stop: None,
             computer_result: None,
             computer_outcome_unknown: false,
             computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
         };
         let ctx = egui::Context::default();
         let requested = Arc::new(Mutex::new(Vec::<Duration>::new()));
@@ -718,6 +890,34 @@ mod tests {
     }
 
     #[test]
+    fn stop_remains_eligible_during_begin_and_unknown_session_state() {
+        assert!(!emergency_stop_eligible(
+            Some(ManagementAction::Begin),
+            false,
+            ComputerUseState::Prepared
+        ));
+        assert!(emergency_stop_eligible(
+            Some(ManagementAction::Begin),
+            false,
+            ComputerUseState::ServiceRunning
+        ));
+        assert!(emergency_stop_eligible(
+            None,
+            true,
+            ComputerUseState::ServiceRunning
+        ));
+        assert!(!emergency_stop_eligible(
+            Some(ManagementAction::Prepare),
+            false,
+            ComputerUseState::NotConfigured
+        ));
+        assert!(!emergency_stop_eligible(
+            None,
+            true,
+            ComputerUseState::Unverified
+        ));
+    }
+    #[test]
     fn unknown_native_outcome_blocks_second_management_attempt() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let mut app = OperatorApp {
@@ -728,9 +928,13 @@ mod tests {
             computer_presentation: ComputerPresentation::Observed(ComputerUseState::Prepared),
             computer_observation: None,
             computer_operation: Some(receiver),
+            computer_active_action: Some(ManagementAction::Prepare),
+            computer_emergency_stop: None,
             computer_result: None,
             computer_outcome_unknown: false,
             computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
         };
         sender.send(Ok(ManagementOutcome::Unverified)).unwrap();
         let context = egui::Context::default();
@@ -755,9 +959,13 @@ mod tests {
             computer_presentation: ComputerPresentation::Observed(ComputerUseState::NotConfigured),
             computer_observation: None,
             computer_operation: Some(receiver),
+            computer_active_action: Some(ManagementAction::Prepare),
+            computer_emergency_stop: None,
             computer_result: None,
             computer_outcome_unknown: false,
             computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
         };
         sender.send(Ok(ManagementOutcome::Cancelled)).unwrap();
         app.collect_computer(&egui::Context::default());

@@ -1,7 +1,29 @@
 //! Windows Computer Use configuration from the existing egui settings window.
 //! The UI can request an OS-mediated administrative operation, not issue a
 //! desktop grant. Only the fixed installer-owned native coordinator mutates state.
+#[cfg(windows)]
+pub use crate::windows_window_selection::WindowCandidate;
 use std::path::Path;
+#[cfg(not(windows))]
+#[derive(Clone, Debug)]
+pub struct WindowCandidate {
+    pub title: String,
+    pub session_id: u32,
+    pub process_id: u32,
+    pub hwnd: u64,
+    pub process_created: i64,
+}
+
+pub fn list_local_windows() -> Vec<WindowCandidate> {
+    #[cfg(windows)]
+    {
+        crate::windows_window_selection::list_local_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServiceObservation {
@@ -24,6 +46,8 @@ pub enum ComputerUseState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagementAction {
     Prepare,
+    Begin,
+    Stop,
     Retire,
 }
 
@@ -66,6 +90,8 @@ impl ComputerUseState {
         matches!(
             (self, action),
             (Self::NotConfigured, ManagementAction::Prepare)
+                | (Self::Prepared, ManagementAction::Begin)
+                | (Self::ServiceRunning, ManagementAction::Stop)
                 | (
                     Self::Prepared | Self::ServiceRunning | Self::Partial | Self::Unverified,
                     ManagementAction::Retire
@@ -226,6 +252,7 @@ mod windows {
     pub(super) fn manage(
         ui: &Path,
         action: ManagementAction,
+        choice: Option<&WindowCandidate>,
     ) -> Result<ManagementOutcome, ManagementError> {
         let coordinator = fixed_coordinator(ui)?;
         let state = observe(ui)?;
@@ -238,10 +265,15 @@ mod windows {
             .ok_or(ManagementError::UntrustedInstallation)?;
         let verb = wide(OsStr::new("runas"));
         let executable = wide(coordinator.as_os_str());
-        let arguments = wide(OsStr::new(match action {
-            ManagementAction::Prepare => "--installer-provision",
-            ManagementAction::Retire => "--installer-retire",
-        }));
+        let args = match action {
+            ManagementAction::Prepare => "--installer-provision".to_owned(),
+            ManagementAction::Retire => "--installer-retire".to_owned(),
+            ManagementAction::Stop => "--installer-stop-session".to_owned(),
+            ManagementAction::Begin => choice
+                .and_then(WindowCandidate::proposal_arguments)
+                .ok_or(ManagementError::Denied)?,
+        };
+        let arguments = wide(OsStr::new(&args));
         let directory = wide(root.as_os_str());
 
         // ShellExecuteEx requires an STA on the requesting background thread.
@@ -301,17 +333,24 @@ pub fn observe_installed(ui: &Path) -> Result<ComputerUseState, ManagementError>
     }
 }
 
+pub fn manage_installed_selected(
+    ui: &Path,
+    action: ManagementAction,
+    selected: Option<&WindowCandidate>,
+) -> Result<ManagementOutcome, ManagementError> {
+    #[cfg(windows)]
+    {
+        windows::manage(ui, action, selected)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (ui, action, selected);
+        Err(ManagementError::Unavailable)
+    }
+}
 pub fn manage_installed(
     ui: &Path,
     action: ManagementAction,
 ) -> Result<ManagementOutcome, ManagementError> {
-    #[cfg(windows)]
-    {
-        windows::manage(ui, action)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (ui, action);
-        Err(ManagementError::Unavailable)
-    }
+    manage_installed_selected(ui, action, None)
 }

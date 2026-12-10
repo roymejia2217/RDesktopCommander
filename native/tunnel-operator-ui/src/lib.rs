@@ -1,5 +1,7 @@
 pub mod backend;
 pub mod computer_use;
+#[cfg(windows)]
+pub mod windows_window_selection;
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};

@@ -93,3 +93,19 @@ fn standalone_operator_binary_cannot_observe_or_mutate_managed_services() {
         Err(ManagementError::NotManagedInstallation)
     );
 }
+
+#[test]
+fn session_start_and_stop_follow_exact_service_states() {
+    use ComputerUseState::*;
+    use ManagementAction::*;
+    assert!(Prepared.permits(Begin));
+    assert!(!NotConfigured.permits(Begin));
+    assert!(!ServiceRunning.permits(Begin));
+    assert!(!Partial.permits(Begin));
+    assert!(!Unverified.permits(Begin));
+    assert!(ServiceRunning.permits(Stop));
+    assert!(!Prepared.permits(Stop));
+    assert!(!NotConfigured.permits(Stop));
+    assert!(!Partial.permits(Stop));
+    assert!(!Unverified.permits(Stop));
+}

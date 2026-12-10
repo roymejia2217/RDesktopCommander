@@ -78,6 +78,9 @@ mod operator_account;
 mod private_root;
 pub use installer_activation::{activate_installed_local, activate_installed_local_detailed};
 pub use operator_account::{provision_installed_operator, retire_installed_operator};
+#[path = "windows_interaction_managed_session.rs"]
+mod managed_session;
+pub use managed_session::{begin_managed_session, stop_managed_session};
 #[path = "windows_interaction_decommission.rs"]
 mod decommission;
 pub use credential_vault::{LocalOperatorVault, OperatorSecret, OperatorSecretKey};

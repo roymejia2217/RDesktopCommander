@@ -25,6 +25,24 @@ fn require_installer_administrator() -> bool {
 }
 
 #[cfg(windows)]
+mod windows_interaction_operator_args;
+
+#[cfg(windows)]
+fn parse_managed_session_choice(
+    args: &[std::ffi::OsString],
+) -> Result<
+    jdc_authority_service::windows_interaction_lifecycle::OperatorWindowSelection,
+    jdc_authority_service::IdentityDenied,
+> {
+    use jdc_authority_service::IdentityDenied;
+    let strings = args
+        .iter()
+        .map(|item| item.to_str().map(String::from).ok_or(IdentityDenied))
+        .collect::<Result<Vec<_>, _>>()?;
+    windows_interaction_operator_args::parse_selection(&strings, "--installer-begin-session")
+}
+
+#[cfg(windows)]
 fn is_explicit_local_activation(args: &[std::ffi::OsString]) -> bool {
     matches!(args, [command] if command.as_os_str() == std::ffi::OsStr::new("activate-local"))
 }
@@ -48,6 +66,41 @@ fn main() -> std::process::ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => {
                 eprintln!("E_INTERACTION_INSTALLER_RETIREMENT_UNVERIFIED");
+                ExitCode::from(4)
+            }
+        };
+    }
+    if args
+        .first()
+        .is_some_and(|item| item == "--installer-begin-session")
+    {
+        let choice = match parse_managed_session_choice(&args) {
+            Ok(selection) => selection,
+            Err(_) => return ExitCode::from(2),
+        };
+        if !require_installer_administrator() {
+            return ExitCode::from(4);
+        }
+        // This elevated native coordinator starts the protected SCM service
+        // and proposes a worker-selected window through the owned operator
+        // account. A real WTS consent and independently issued child remain
+        // mandatory. No command response itself is a desktop authority.
+        return match registration::begin_managed_session(&choice) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("E_INTERACTION_SESSION_ADMISSION_UNVERIFIED");
+                ExitCode::from(4)
+            }
+        };
+    }
+    if args == ["--installer-stop-session"] {
+        if !require_installer_administrator() {
+            return ExitCode::from(4);
+        }
+        return match registration::stop_managed_session() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("E_INTERACTION_SESSION_STOP_UNVERIFIED");
                 ExitCode::from(4)
             }
         };
@@ -275,6 +328,34 @@ mod local_activation_cli_tests {
     use super::is_explicit_local_activation;
     use std::ffi::OsString;
 
+    #[test]
+    fn managed_session_cli_requires_exact_canonical_window_selection() {
+        let good = [
+            "--installer-begin-session",
+            "1",
+            "42",
+            "123",
+            "456",
+            "60",
+            "0123456789abcdef0123456789abcdef",
+        ]
+        .map(OsString::from);
+        assert!(super::parse_managed_session_choice(&good).is_ok());
+        assert!(super::parse_managed_session_choice(&good[..6]).is_err());
+        for (index, bad) in [
+            (0, "installer-begin-session"),
+            (1, "00"),
+            (2, "-1"),
+            (3, "000"),
+            (4, "not-a-filetime"),
+            (5, "3601"),
+            (6, "0123456789ABCDEF0123456789ABCDEF"),
+        ] {
+            let mut changed = good.clone();
+            changed[index] = OsString::from(bad);
+            assert!(super::parse_managed_session_choice(&changed).is_err());
+        }
+    }
     #[test]
     fn activation_requires_exactly_one_explicit_command() {
         assert!(is_explicit_local_activation(&[OsString::from(
