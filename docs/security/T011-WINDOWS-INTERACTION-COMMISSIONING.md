@@ -4,7 +4,9 @@
 
 The protected installer delivers the fixed launcher, worker, restricted host,
 operator and administrative registrar. The ordinary per-user installer delivers
-none of these. Installation does not register, start, or authorize a service.
+none of these. The protected installer offers an unchecked, locally consented
+Computer Use task; only that selection registers the protected service pair.
+Installation never starts an interactive session or grants desktop authority.
 
 The registrar is a local administrative console, not an MCP tool. It requires
 an independently prepared, protected installation and explicit confirmation in
@@ -15,15 +17,25 @@ exit with one bounded Windows kernel wait (no polling). The
 `decommission-owned` stage resumes the bounded sequence of receipt-owned
 service removal, imported TLS enrollment retirement, inbox retirement and
 identity-policy retirement. It refuses unowned SCM records and unknown state.
-Neither command removes independently held issuer/client keys or SAM accounts,
-uninstalls the application, nor revokes provider credentials. The installer
-does **not yet invoke this lifecycle automatically**; these native stages are
-necessary components, not proof of finished product uninstall.
+Neither legacy command removes independently held issuer/client keys or SAM
+accounts, uninstalls the application, or revokes provider credentials. The
+protected installed candidate instead invokes the fixed
+--installer-retire coordinator automatically during uninstall. It performs
+receipt-scoped decommissioning, including the owned local identity and private
+material; its exit and post-removal absence are checked independently.
+This behavior is not evidence of the full isolated Windows release acceptance.
 It accepts
 `check-identities`, `prepare-identities`, `prepare-inbox`, `stage-inbox`, `import-enrollment`, `verify-enrollment`, `register`, `quiesce-owned`, `decommission-owned`, `remove-stopped`, `discard-enrollment`, `discard-inbox`, `discard-identities`, or `check`; `--help` is nonmutating. Both `check` and `check-identities`
 require an interactive console but no confirmation because neither creates a
-service, ownership receipt, identity policy, or filesystem ACL. No command starts a service or authorizes a
-window.
+service, ownership receipt, identity policy, or filesystem ACL. These legacy diagnostic commands start no service and authorize no window.
+The fixed --installer-begin-session entrypoint is separate: after a visible
+egui confirmation and Windows UAC, it validates an existing protected
+installation, the selected user-session window, and a receipt-owned independent
+operator identity. It starts the fixed SCM launcher and submits an operator
+proposal without passing credentials to egui. Only the launcher-issued child
+and independently accepted Windows WTS consent can admit a real Computer Use
+session. --installer-stop-session revokes the owned running service. Neither
+command accepts an executable path or a caller SID.
 
 The clean protected installer provides the fixed native payload and no
 identities or certificates. Before service registration, use the native
@@ -37,8 +49,10 @@ have administrator/SYSTEM-only protected ACLs. The registrar grants read/execute
 to the actual restricted service SID only after creating the disabled service.
 It rejects a foreign trustee, reparse point, hardlink or additional file,
 including the CA key or remote client private key. Credentials are not included
-in the installer or artifact manifest. The registrar does not create accounts, issue certificates, configure a tunnel,
-or grant remote ingress.
+in the installer or artifact manifest. The legacy interactive diagnostic commands do not create accounts, issue
+certificates, configure a tunnel or grant remote ingress. The separate fixed
+installer provisioner does create the product-owned operator and local TLS
+material with native SAM and LSA custody, as specified below.
 Do not use fixture credentials or proof executables as production enrollment.
 This is not yet an end-to-end commissioning solution.
 
@@ -415,6 +429,33 @@ or cleanup. The SCM identity fixture is nonrelease and is not an authorization
 substitute. A real eligible Windows acceptance session and positive/negative
 end-to-end evidence are required before the runtime can be promoted.
 
+## Integrated egui settings entrypoint (nonrelease)
+
+The installed jdc-tunnel-operator-ui.exe is the sole settings window for
+both the ordinary tunnel and local Computer Use preparation. Tunnel diagnostics
+stay read-only. On Windows, the Computer Use page verifies that it runs from
+the fixed managed Program Files root, queries the fixed SCM service pair and
+never interprets a running service as an approved desktop session.
+
+The user can explicitly choose Prepare or Remove from a modal confirmation.
+The settings process then requests normal Windows UAC elevation for the fixed
+installed RDesktopCommander.InteractionCommission.exe and one literal
+--installer-provision or --installer-retire argument. The graphical process
+has no protected credential, service mutation handle or native lease. The
+installed coordinator repeats privilege and receipt-owned custody checks.
+An unknown result remains blocked from automatic retry.
+
+A normal installation can prepare Computer Use through the optional Inno
+checkbox. Users can prepare it later from the same egui settings window,
+without typing administrator commands. Uninstall invokes exact owned
+retirement automatically; neither the GUI nor uninstall adopts foreign
+services or removes independently owned files.
+
+This is local lifecycle configuration only. There is no implicit WTS session
+grant or main-channel semantic interaction. Native operator issuance, human
+WTS consent and a real ChatGPT action still require separate installed
+acceptance in an authorized isolated Windows environment. No signature or
+stable release is claimed by the settings controls.
 ## Acceptance
 
 The real SCM test creates disposable uniquely named service records, verifies
@@ -440,3 +481,33 @@ and refusal to uninstall with a commissioning receipt or held lock. Full
 installed interactive enrollment, independently authorized ingress, credential
 retirement and graphical effect on an eligible test desktop remain mandatory
 before production use. No unpublished candidate is a stable release.
+
+### Native Settings session and acceptance gates
+
+The existing Windows egui Settings application now offers local Computer Use
+preparation, a top-level window picker, a bounded consented session request,
+explicit STOP, and native removal. The picker only enumerates visible windows
+in the current active console session. It never uses coordinates, untrusted
+executable paths, credentials, or remote requests. The elevated coordinator
+verifies HWND, process ID, creation time, WTS session, protected service
+definitions and ownership receipts again before starting the independent
+operator process.
+
+UI status is deliberately conservative: a running SCM service is not proof
+of an admitted desktop session. Unknown outcomes block new session requests.
+STOP requires an observed running service and exact native ownership checks.
+The native absolute session lease is not extended by UI operation.
+
+The standardized desktop acceptance project lives in
+companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests. MSTest and
+FlaUI.UIA3 exercise actual egui windows and installed Start Menu shortcuts,
+including confirmation cancellation and process shutdown. The project refuses
+Session 0 and never treats mocked controls or synthetic WTS consent as success.
+The gated rdc-interactive-lab workflow builds independently reviewed source
+and runs source navigation tests in a real interactive Windows session.
+
+Release still requires an independently approved disposable Windows host,
+a signed installed package, a genuine limited WTS worker token, separate
+human approval, actual computer_interact effect, STOP and full uninstall with
+zero owned residue. Passing unit tests or a noninteractive distribution build
+does not replace this acceptance.

@@ -4,6 +4,10 @@
 
 use eframe::egui;
 use jdc_tunnel_operator_ui::backend::{BackendError, read_installed_overview};
+use jdc_tunnel_operator_ui::computer_use::{
+    ComputerUseState, ManagementAction, ManagementError, ManagementOutcome, WindowCandidate,
+    list_local_windows, manage_installed_selected, observe_installed,
+};
 use jdc_tunnel_operator_ui::{
     InstalledLayout, Overview, StartupMode, installed_layout, native_wgpu_backends,
     observation_is_stale, startup_mode,
@@ -15,9 +19,26 @@ use time::OffsetDateTime;
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Screen {
     Overview,
+    ComputerUse,
     Diagnose,
 }
 
+#[derive(Clone, Copy)]
+enum ComputerPresentation {
+    Loading,
+    Observed(ComputerUseState),
+    Failed(ManagementError),
+}
+/// Revocation is not a duplicate grant. Keep STOP usable during admission
+/// and after an uncertain session result, but never allow another Begin.
+fn emergency_stop_eligible(
+    active: Option<ManagementAction>,
+    unknown: bool,
+    observed: ComputerUseState,
+) -> bool {
+    observed == ComputerUseState::ServiceRunning
+        && (active == Some(ManagementAction::Begin) || unknown)
+}
 enum Presentation {
     Loading,
     Snapshot {
@@ -68,10 +89,23 @@ struct OperatorApp {
     screen: Screen,
     presentation: Presentation,
     receiver: Option<Receiver<Result<Overview, BackendError>>>,
+    computer_presentation: ComputerPresentation,
+    computer_observation: Option<Receiver<Result<ComputerUseState, ManagementError>>>,
+    computer_operation: Option<Receiver<Result<ManagementOutcome, ManagementError>>>,
+    computer_active_action: Option<ManagementAction>,
+    computer_emergency_stop: Option<Receiver<Result<ManagementOutcome, ManagementError>>>,
+    computer_result: Option<Result<ManagementOutcome, ManagementError>>,
+    computer_outcome_unknown: bool,
+    computer_confirm: Option<ManagementAction>,
+    available_windows: Vec<WindowCandidate>,
+    chosen_window: Option<usize>,
 }
 
 impl OperatorApp {
     fn new(ctx: &egui::Context) -> Self {
+        // Build accessibility semantics before the first Windows UIA request.
+        #[cfg(windows)]
+        ctx.enable_accesskit();
         ctx.set_visuals(egui::Visuals::dark());
         let layout = std::env::current_exe()
             .ok()
@@ -81,6 +115,16 @@ impl OperatorApp {
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
             receiver: None,
+            computer_presentation: ComputerPresentation::Failed(ManagementError::Unavailable),
+            computer_observation: None,
+            computer_operation: None,
+            computer_active_action: None,
+            computer_emergency_stop: None,
+            computer_result: None,
+            computer_outcome_unknown: false,
+            computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
         };
         app.refresh(ctx);
         app
@@ -128,19 +172,373 @@ impl OperatorApp {
             Err(TryRecvError::Empty) => {}
         }
     }
+    fn refresh_computer(&mut self, ctx: &egui::Context) {
+        if self.computer_observation.is_some()
+            || self.computer_emergency_stop.is_some()
+            || (self.computer_operation.is_some()
+                && self.computer_active_action != Some(ManagementAction::Begin))
+        {
+            return;
+        }
+        self.computer_presentation = ComputerPresentation::Loading;
+        self.available_windows = list_local_windows();
+        self.chosen_window = None;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let context = ctx.clone();
+        std::thread::spawn(move || {
+            let result = std::env::current_exe()
+                .map_err(|_| ManagementError::Unavailable)
+                .and_then(|exe| observe_installed(&exe));
+            let _ = sender.send(result);
+            context.request_repaint();
+        });
+        self.computer_observation = Some(receiver);
+    }
+
+    fn collect_computer(&mut self, ctx: &egui::Context) {
+        if let Some(receiver) = self.computer_observation.as_ref() {
+            match receiver.try_recv() {
+                Ok(Ok(value)) => {
+                    self.computer_presentation = ComputerPresentation::Observed(value);
+                    self.computer_observation = None;
+                }
+                Ok(Err(reason)) => {
+                    self.computer_presentation = ComputerPresentation::Failed(reason);
+                    self.computer_observation = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.computer_presentation =
+                        ComputerPresentation::Failed(ManagementError::Unavailable);
+                    self.computer_observation = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(receiver) = self.computer_operation.as_ref() {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    if matches!(result, Ok(ManagementOutcome::Unverified))
+                        || matches!(
+                            result,
+                            Err(ManagementError::Unavailable | ManagementError::Denied)
+                        )
+                    {
+                        // An unknown native outcome is never retried from this UI.
+                        self.computer_outcome_unknown = true;
+                    }
+                    let refresh = matches!(result, Ok(ManagementOutcome::Completed));
+                    self.computer_result = Some(result);
+                    self.computer_operation = None;
+                    self.computer_active_action = None;
+                    if refresh {
+                        self.refresh_computer(ctx);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.computer_result = Some(Ok(ManagementOutcome::Unverified));
+                    self.computer_outcome_unknown = true;
+                    self.computer_operation = None;
+                    self.computer_active_action = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(receiver) = self.computer_emergency_stop.as_ref() {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.computer_emergency_stop = None;
+                    let stopped = matches!(result, Ok(ManagementOutcome::Completed));
+                    if matches!(result, Ok(ManagementOutcome::Unverified)) || result.is_err() {
+                        self.computer_outcome_unknown = true;
+                    }
+                    self.computer_result = Some(result);
+                    if stopped && self.computer_operation.is_none() {
+                        self.refresh_computer(ctx);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.computer_emergency_stop = None;
+                    self.computer_outcome_unknown = true;
+                    self.computer_result = Some(Ok(ManagementOutcome::Unverified));
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    fn begin_computer_operation(&mut self, action: ManagementAction, ctx: &egui::Context) {
+        let observed = match self.computer_presentation {
+            ComputerPresentation::Observed(state) => state,
+            _ => ComputerUseState::Unverified,
+        };
+        if action == ManagementAction::Stop
+            && emergency_stop_eligible(
+                self.computer_active_action,
+                self.computer_outcome_unknown,
+                observed,
+            )
+        {
+            self.computer_confirm = None;
+            if self.computer_emergency_stop.is_some() {
+                return;
+            }
+            let context = ctx.clone();
+            let (sender, receiver) = mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let result = std::env::current_exe()
+                    .map_err(|_| ManagementError::Unavailable)
+                    .and_then(|exe| manage_installed_selected(&exe, ManagementAction::Stop, None));
+                let _ = sender.send(result);
+                context.request_repaint();
+            });
+            self.computer_emergency_stop = Some(receiver);
+            return;
+        }
+        if self.computer_operation.is_some()
+            || self.computer_emergency_stop.is_some()
+            || self.computer_outcome_unknown
+        {
+            return;
+        }
+        let selected = if action == ManagementAction::Begin {
+            let Some(window) = self
+                .chosen_window
+                .and_then(|id| self.available_windows.get(id))
+                .cloned()
+            else {
+                self.computer_result = Some(Err(ManagementError::Denied));
+                self.computer_confirm = None;
+                return;
+            };
+            Some(window)
+        } else {
+            None
+        };
+        self.computer_result = None;
+        self.computer_confirm = None;
+        let context = ctx.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let result = std::env::current_exe()
+                .map_err(|_| ManagementError::Unavailable)
+                .and_then(|exe| manage_installed_selected(&exe, action, selected.as_ref()));
+            let _ = sender.send(result);
+            context.request_repaint();
+        });
+        self.computer_operation = Some(receiver);
+        self.computer_active_action = Some(action);
+    }
+
+    fn show_computer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading("Computer Use");
+        ui.label(
+            "Control one approved window at a time. Windows asks for consent for every session.",
+        );
+        ui.add_space(12.0);
+        match self.computer_presentation {
+            ComputerPresentation::Loading => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking local setup...");
+                });
+            }
+            ComputerPresentation::Observed(state) => {
+                ui.horizontal(|ui| {
+                    ui.strong("Local setup:");
+                    ui.label(state.label());
+                });
+                ui.label(state.explanation());
+                ui.add_space(14.0);
+                if self.computer_operation.is_none() && !self.computer_outcome_unknown {
+                    if state.permits(ManagementAction::Prepare)
+                        && ui.button("Prepare Computer Use").clicked()
+                    {
+                        self.computer_confirm = Some(ManagementAction::Prepare);
+                    }
+                    if state.permits(ManagementAction::Begin) {
+                        ui.add_space(12.0);
+                        ui.label("Window to control");
+                        if ui.button("Find windows").clicked() {
+                            self.available_windows = list_local_windows();
+                            self.chosen_window = None;
+                        }
+                        if self.available_windows.is_empty() {
+                            ui.weak("No eligible windows found in this session.");
+                        } else {
+                            egui::ComboBox::from_id_salt("rdc_computer_window")
+                                .selected_text(
+                                    self.chosen_window
+                                        .and_then(|id| self.available_windows.get(id))
+                                        .map_or("Select a window", |candidate| {
+                                            candidate.title.as_str()
+                                        }),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (index, candidate) in
+                                        self.available_windows.iter().enumerate()
+                                    {
+                                        ui.selectable_value(
+                                            &mut self.chosen_window,
+                                            Some(index),
+                                            &candidate.title,
+                                        );
+                                    }
+                                });
+                            if ui
+                                .add_enabled(
+                                    self.chosen_window.is_some(),
+                                    egui::Button::new("Start approved session"),
+                                )
+                                .clicked()
+                            {
+                                self.computer_confirm = Some(ManagementAction::Begin);
+                            }
+                        }
+                    }
+                    if state.permits(ManagementAction::Stop) && ui.button("Stop session").clicked()
+                    {
+                        self.computer_confirm = Some(ManagementAction::Stop);
+                    }
+                    if state.permits(ManagementAction::Retire)
+                        && ui.button("Remove Computer Use").clicked()
+                    {
+                        self.computer_confirm = Some(ManagementAction::Retire);
+                    }
+                }
+            }
+            ComputerPresentation::Failed(ManagementError::NotManagedInstallation) => {
+                ui.label("Computer Use needs the managed Windows installation.");
+                ui.weak("The standard tunnel installation cannot grant desktop access.");
+            }
+            ComputerPresentation::Failed(_) => {
+                ui.label("Local setup could not be verified.");
+                ui.weak("No changes were made.");
+            }
+        }
+
+        let observed = match self.computer_presentation {
+            ComputerPresentation::Observed(value) => value,
+            _ => ComputerUseState::Unverified,
+        };
+        if self.computer_active_action == Some(ManagementAction::Begin)
+            && self.computer_observation.is_none()
+            && ui.button("Check session state").clicked()
+        {
+            self.refresh_computer(ctx);
+        }
+        if emergency_stop_eligible(
+            self.computer_active_action,
+            self.computer_outcome_unknown,
+            observed,
+        ) && self.computer_emergency_stop.is_none()
+            && ui.button("Stop session").clicked()
+        {
+            self.computer_confirm = Some(ManagementAction::Stop);
+        }
+        if self.computer_emergency_stop.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Stopping the approved session...");
+            });
+        }
+        if self.computer_operation.is_some() && self.computer_emergency_stop.is_none() {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Waiting for Windows approval and local setup...");
+            });
+        }
+        if let Some(result) = self.computer_result {
+            ui.add_space(10.0);
+            let message = match result {
+                Ok(ManagementOutcome::Completed) => "Windows completed the local change.",
+                Ok(ManagementOutcome::Cancelled) => "Windows approval was cancelled.",
+                Ok(ManagementOutcome::Unverified) | Err(ManagementError::Unavailable) => {
+                    "Windows did not confirm the result. Do not repeat the request."
+                }
+                Err(ManagementError::Denied) => {
+                    "The local change failed. Do not repeat it until setup is verified."
+                }
+                Err(
+                    ManagementError::NotManagedInstallation
+                    | ManagementError::UntrustedInstallation,
+                ) => "Installed files could not be verified. No changes were made.",
+            };
+            ui.label(message);
+        }
+        ui.add_space(18.0);
+        ui.separator();
+
+        if let Some(action) = self.computer_confirm {
+            let mut accept = false;
+            let mut cancel = false;
+            let modal = egui::Modal::new(egui::Id::unique("computer_use_confirm"))
+                .show(ctx, |ui| {
+                    ui.set_min_width(380.0);
+                    ui.set_max_width(440.0);
+                    ui.heading("Confirm local change");
+                    ui.add_space(8.0);
+                    let copy = match action {
+                        ManagementAction::Prepare =>
+                            "Prepare protected services on this computer? Windows will ask for administrator approval. This does not authorize desktop control.",
+                        ManagementAction::Begin =>
+                            "Start control of the selected window? Windows will request administrator approval, then the Windows desktop user must approve the session.",
+                        ManagementAction::Stop =>
+                            "Stop the protected session and revoke desktop access now? Windows will request administrator approval.",
+                        ManagementAction::Retire =>
+                            "Remove local Computer Use access? Windows will stop and remove only resources owned by RDC.",
+                    };
+                    ui.label(copy);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                        let button = match action {
+                            ManagementAction::Prepare => "Prepare services",
+                            ManagementAction::Begin => "Request session",
+                            ManagementAction::Stop => "Stop session",
+                            ManagementAction::Retire => "Remove access",
+                        };
+                        if ui.button(button).clicked() {
+                            accept = true;
+                        }
+                    });
+                });
+            if modal.should_close() {
+                cancel = true;
+            }
+            if accept {
+                self.begin_computer_operation(action, ctx);
+            } else if cancel {
+                self.computer_confirm = None;
+            }
+        }
+    }
+
     fn show_navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.heading("Tunnel Operator");
+            ui.heading("RDesktopCommander");
             ui.separator();
-            ui.weak("Local - Read-only");
+            ui.weak("Settings");
         });
         ui.add_space(14.0);
+        let mut open_computer = false;
         ui.horizontal(|ui| {
             if ui
-                .selectable_label(self.screen == Screen::Overview, "Overview")
+                .selectable_label(self.screen == Screen::Overview, "Tunnel")
                 .clicked()
             {
                 self.screen = Screen::Overview;
+            }
+            if cfg!(windows)
+                && ui
+                    .selectable_label(self.screen == Screen::ComputerUse, "Computer Use")
+                    .clicked()
+                && self.screen != Screen::ComputerUse
+            {
+                self.screen = Screen::ComputerUse;
+                open_computer = true;
             }
             if ui
                 .selectable_label(self.screen == Screen::Diagnose, "Diagnostics")
@@ -149,19 +547,25 @@ impl OperatorApp {
                 self.screen = Screen::Diagnose;
             }
             ui.separator();
-            ui.add_enabled(false, egui::Button::new("Credentials"));
-            ui.add_enabled(false, egui::Button::new("Service"));
-            ui.separator();
-            let pending = self.receiver.is_some();
+            let busy = self.receiver.is_some()
+                || self.computer_observation.is_some()
+                || self.computer_operation.is_some()
+                || self.computer_emergency_stop.is_some();
             if ui
-                .add_enabled(!pending, egui::Button::new("Refresh"))
+                .add_enabled(!busy, egui::Button::new("Refresh"))
                 .clicked()
             {
-                self.refresh(ctx);
+                if self.screen == Screen::ComputerUse {
+                    self.refresh_computer(ctx);
+                } else {
+                    self.refresh(ctx);
+                }
             }
         });
-        ui.add_space(12.0);
-        ui.weak("Status is checked only when you select Refresh.");
+        if open_computer {
+            self.refresh_computer(ctx);
+        }
+        ui.add_space(10.0);
         ui.separator();
     }
 
@@ -183,19 +587,16 @@ impl OperatorApp {
             ui.colored_label(verdict_color, status_label);
         });
         if stale {
-            ui.label(format!("Last observed: {}", guidance(value.reason())));
+            ui.label("The local observation has expired. Refresh to check again.");
         } else {
             ui.label(guidance(value.reason()));
         }
         ui.add_space(8.0);
         ui.small(format!("Observed at: {}", value.observed_at));
-        ui.small(observation_age_label(value, now));
-        if stale {
-            ui.label(
-                egui::RichText::new("Last observation is outdated. Refresh to verify.")
-                    .color(egui::Color32::YELLOW),
-            );
+        if self.screen == Screen::Diagnose {
+            ui.small(observation_age_label(value, now));
         }
+
         ui.add_space(15.0);
 
         egui::Grid::new("evidence_grid")
@@ -215,12 +616,10 @@ impl OperatorApp {
             ui.heading("Diagnostics");
             ui.monospace(format!("Reason: {}", value.reason()));
 
-            ui.weak("Local readiness does not prove remote MCP access.");
-            ui.weak("Sensitive details are hidden.");
+            ui.weak("This view cannot confirm remote desktop access.");
         } else {
             ui.heading("Next step");
-            ui.label("Open Diagnostics for details.");
-            ui.weak("Service and credential controls are disabled.");
+            ui.label("See Diagnostics for local tunnel evidence.");
         }
     }
 }
@@ -271,31 +670,35 @@ fn guidance(reason: &str) -> &'static str {
 impl eframe::App for OperatorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect();
-        ui.add_space(14.0);
         let context = ui.ctx().clone();
+        self.collect_computer(&context);
+        ui.add_space(14.0);
         self.show_navigation(ui, &context);
         ui.add_space(6.0);
-        match &self.presentation {
-            Presentation::Loading => {
-                ui.spinner();
-                ui.label("Checking tunnel...");
+        if self.screen == Screen::ComputerUse {
+            self.show_computer(ui, &context);
+        } else {
+            match &self.presentation {
+                Presentation::Loading => {
+                    ui.spinner();
+                    ui.label("Checking tunnel...");
+                }
+                Presentation::NoInstallation => {
+                    ui.label("Installation layout not found.");
+                }
+                Presentation::Failed(reason) => {
+                    ui.label(
+                        egui::RichText::new("Status unavailable").color(egui::Color32::YELLOW),
+                    );
+                    ui.label(reason.display());
+                }
+                Presentation::Snapshot { value, received } => {
+                    self.show_snapshot(ui, value, *received)
+                }
             }
-            Presentation::NoInstallation => {
-                ui.label("Installation layout not found.");
-            }
-            Presentation::Failed(reason) => {
-                ui.label(egui::RichText::new("STATUS UNAVAILABLE").color(egui::Color32::YELLOW));
-                ui.label(reason.display());
-                ui.weak("No changes were made.");
-            }
-            Presentation::Snapshot { value, received } => self.show_snapshot(ui, value, *received),
         }
-        ui.add_space(22.0);
-        ui.separator();
-        ui.weak("Read-only - service controls unavailable.");
     }
 }
-
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match startup_mode(&args) {
@@ -330,7 +733,7 @@ fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
-            .with_title("RDesktopCommander - Tunnel Operator")
+            .with_title("RDesktopCommander - Settings")
             .with_inner_size([930.0, 640.0])
             .with_min_inner_size([650.0, 460.0]),
         ..Default::default()
@@ -340,7 +743,7 @@ fn main() -> eframe::Result {
         setup.instance_descriptor.backends = native_wgpu_backends();
     }
     eframe::run_native(
-        "JDC Local Operator",
+        "RDesktopCommander Settings",
         options,
         Box::new(|cc| Ok(Box::new(OperatorApp::new(&cc.egui_ctx)))),
     )
@@ -351,6 +754,23 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_initial_frame_provides_accesskit_tree() {
+        let ctx = egui::Context::default();
+        let _app = OperatorApp::new(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.button("Tunnel");
+        });
+        let emitted_tree = output.platform_output.accesskit_update.is_some();
+        // Headless egui has no renderer to acknowledge font-texture changes.
+        output.textures_delta.clear();
+        assert!(
+            emitted_tree,
+            "Windows Settings must generate an AccessKit tree on its first frame"
+        );
+    }
 
     fn sample() -> Overview {
         jdc_tunnel_operator_ui::parse_overview(
@@ -458,6 +878,16 @@ mod tests {
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
             receiver: None,
+            computer_presentation: ComputerPresentation::Failed(ManagementError::Unavailable),
+            computer_observation: None,
+            computer_operation: None,
+            computer_active_action: None,
+            computer_emergency_stop: None,
+            computer_result: None,
+            computer_outcome_unknown: false,
+            computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
         };
         let ctx = egui::Context::default();
         let requested = Arc::new(Mutex::new(Vec::<Duration>::new()));
@@ -477,5 +907,95 @@ mod tests {
             "the visible observation must refresh age/staleness each second"
         );
         assert!(app.receiver.is_none(), "repaint must not poll the backend");
+    }
+
+    #[test]
+    fn stop_remains_eligible_during_begin_and_unknown_session_state() {
+        assert!(!emergency_stop_eligible(
+            Some(ManagementAction::Begin),
+            false,
+            ComputerUseState::Prepared
+        ));
+        assert!(emergency_stop_eligible(
+            Some(ManagementAction::Begin),
+            false,
+            ComputerUseState::ServiceRunning
+        ));
+        assert!(emergency_stop_eligible(
+            None,
+            true,
+            ComputerUseState::ServiceRunning
+        ));
+        assert!(!emergency_stop_eligible(
+            Some(ManagementAction::Prepare),
+            false,
+            ComputerUseState::NotConfigured
+        ));
+        assert!(!emergency_stop_eligible(
+            None,
+            true,
+            ComputerUseState::Unverified
+        ));
+    }
+    #[test]
+    fn unknown_native_outcome_blocks_second_management_attempt() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut app = OperatorApp {
+            layout: None,
+            screen: Screen::ComputerUse,
+            presentation: Presentation::NoInstallation,
+            receiver: None,
+            computer_presentation: ComputerPresentation::Observed(ComputerUseState::Prepared),
+            computer_observation: None,
+            computer_operation: Some(receiver),
+            computer_active_action: Some(ManagementAction::Prepare),
+            computer_emergency_stop: None,
+            computer_result: None,
+            computer_outcome_unknown: false,
+            computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
+        };
+        sender.send(Ok(ManagementOutcome::Unverified)).unwrap();
+        let context = egui::Context::default();
+        app.collect_computer(&context);
+        assert!(app.computer_outcome_unknown);
+        assert!(app.computer_operation.is_none());
+        app.begin_computer_operation(ManagementAction::Retire, &context);
+        assert!(
+            app.computer_operation.is_none(),
+            "ambiguous native effect must never be replayed"
+        );
+    }
+
+    #[test]
+    fn cancelled_windows_approval_is_not_reported_as_a_native_grant() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut app = OperatorApp {
+            layout: None,
+            screen: Screen::ComputerUse,
+            presentation: Presentation::NoInstallation,
+            receiver: None,
+            computer_presentation: ComputerPresentation::Observed(ComputerUseState::NotConfigured),
+            computer_observation: None,
+            computer_operation: Some(receiver),
+            computer_active_action: Some(ManagementAction::Prepare),
+            computer_emergency_stop: None,
+            computer_result: None,
+            computer_outcome_unknown: false,
+            computer_confirm: None,
+            available_windows: Vec::new(),
+            chosen_window: None,
+        };
+        sender.send(Ok(ManagementOutcome::Cancelled)).unwrap();
+        app.collect_computer(&egui::Context::default());
+        assert!(matches!(
+            app.computer_result,
+            Some(Ok(ManagementOutcome::Cancelled))
+        ));
+        assert!(
+            !app.computer_outcome_unknown,
+            "a confirmed UAC cancellation has no effect"
+        );
     }
 }

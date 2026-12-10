@@ -706,6 +706,30 @@ pub(super) fn verify_owned_operator_instance(
     Ok(actual.sid)
 }
 
+/// Supply a verified, receipt-owned SAM operator secret only to a native
+/// callback while the caller retains the commissioning mutex. Nothing
+/// passes through command arguments, environment variables, files or IPC.
+pub(super) fn with_owned_operator_logon<R>(
+    guard: &CommissionLock,
+    instance: &str,
+    expected_sid: &[u8],
+    callback: impl FnOnce(&str, &OperatorSecret) -> Result<R, IdentityDenied>,
+) -> Result<R, IdentityDenied> {
+    let private = private_root::MachinePrivateRoot::existing()?.ok_or(IdentityDenied)?;
+    let plan = OperatorAccountPlan::new(instance)?;
+    let sid = verify_owned_operator_instance(private.path(), instance)?;
+    if sid != expected_sid {
+        return Err(IdentityDenied);
+    }
+    let receipt =
+        read_record(private.path(), ACCOUNT_RECEIPT_FINAL, &plan)?.ok_or(IdentityDenied)?;
+    let vault = LocalOperatorVault::under_existing_guard(guard)?;
+    let secret = vault.load(&plan.key)?.ok_or(IdentityDenied)?;
+    if secret.digest_for(instance) != receipt.proof_digest {
+        return Err(IdentityDenied);
+    }
+    callback(plan.name(), &secret)
+}
 /// Called by the installed native coordinator before binding the independent
 /// role SID to its existing policy; no manual account/password input.
 pub fn provision_installed_operator(instance: &str) -> Result<String, IdentityDenied> {

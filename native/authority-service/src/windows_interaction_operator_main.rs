@@ -11,6 +11,17 @@ mod native {
         process::ExitCode,
     };
 
+    // The native coordinator launches this fixed helper under the
+    // independently provisioned operator SAM account. The launcher still
+    // validates the actual pipe client SID, issued child and worker's WTS
+    // consent. This is a proposal, not an authorization capability.
+    fn is_managed_proposal(args: &[String]) -> bool {
+        super::windows_interaction_operator_args::parse_selection(
+            args,
+            "--managed-session-proposal",
+        )
+        .is_ok()
+    }
     fn parse_selection(args: &[String]) -> Result<OperatorWindowSelection, IdentityDenied> {
         super::windows_interaction_operator_args::parse_selection(args, "approve")
     }
@@ -42,6 +53,22 @@ mod native {
         let Ok(args) = args else {
             return ExitCode::from(2);
         };
+        if is_managed_proposal(&args) {
+            // The managed coordinator is responsible for independent UAC
+            // confirmation, fixed executable custody and an account-only
+            // Windows logon. A manually invoked helper under any other
+            // identity fails in the kernel-attested launcher pipe.
+            let Ok(selection) = super::windows_interaction_operator_args::parse_selection(
+                &args,
+                "--managed-session-proposal",
+            ) else {
+                return ExitCode::from(2);
+            };
+            return match request_operator_window(&selection) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(4),
+            };
+        }
         if args == ["--help"] {
             println!("{USAGE}");
             println!("Local operator only; requires an independently verified window selection.");
@@ -86,6 +113,23 @@ mod native {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn managed_proposal_is_not_the_interactive_terminal_command() {
+            let args = [
+                "--managed-session-proposal",
+                "1",
+                "42",
+                "123",
+                "456",
+                "60",
+                "0123456789abcdef0123456789abcdef",
+            ]
+            .map(String::from);
+            assert!(super::is_managed_proposal(&args));
+            assert!(!super::is_managed_proposal(&["approve".to_owned()]));
+            assert!(!super::is_managed_proposal(&[]));
+        }
+
         use super::*;
 
         fn valid() -> Vec<String> {

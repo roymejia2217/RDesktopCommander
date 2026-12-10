@@ -111,8 +111,19 @@ test('portable acceptance depends on completed matrix producers and exact immuta
   assert.equal(uploads[0].with.name, 'UNPUBLISHED-jdc-portable-${{ matrix.target }}');
   assert.ok(!producer.steps.some(s => String(s.uses ?? '').startsWith('actions/download-artifact@')),
     'producer cannot immediately download a just-finalized upload');
-  assert.equal(consumer.steps.filter(s => String(s.uses ?? '').startsWith('actions/upload-artifact@')).length, 1,
-    'only the checked installer candidate may be uploaded by the acceptance job');
+  const acceptanceUploads = consumer.steps.filter(s =>
+    String(s.uses ?? '').startsWith('actions/upload-artifact@'));
+  assert.equal(acceptanceUploads.length, 2,
+    'acceptance may upload only the checked installer and its isolated Windows UIA3 test evidence');
+  const uiEvidence = acceptanceUploads.find(s => s.with?.name === 'egui-installed-uia3-win32-x64');
+  assert.ok(uiEvidence, 'the UIA3 report must be separately identified as nonrelease evidence');
+  assert.equal(uiEvidence.if, "always() && matrix.target == 'win32-x64'");
+  assert.equal(uiEvidence.with.path,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx');
+  assert.equal(uiEvidence.with.overwrite, undefined, 'UIA3 evidence is immutable');
+  const releaseUploads = acceptanceUploads.filter(s => s !== uiEvidence);
+  assert.equal(releaseUploads.length, 1,
+    'only the checked installer candidate may be uploaded as a release artifact');
   const download = consumer.steps.find(s => s.id === 'portable_download');
   assert.ok(download && download.uses ===
     'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093');
@@ -465,4 +476,38 @@ test('Windows installed runtime verifies ordinary WTS host presence and complete
     'installed per-user candidate must retain ordinary MCP bootstrap');
   assert.match(acceptance, /Ordinary WTS host remains after uninstall/,
     'the same installed file must be removed by native Windows uninstaller');
+});
+
+test('isolated Windows settings UIA3 compiles from a writable verified copy and preserves TRX evidence', async () => {
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const lifecycle = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  const workflow = await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8');
+  for (const name of [
+    'RDesktopCommander.Settings.Acceptance.Tests.csproj',
+    'SettingsJourneyTests.cs', 'SettingsShortcutJourneyTests.cs',
+    'NativeUiNavigation.cs', 'packages.lock.json'
+  ]) {
+    assert.ok(runner.includes(name), 'Missing guarded user-profile staging input: ' + name);
+    assert.ok(lifecycle.includes(name), 'Missing hashed writable test source: ' + name);
+  }
+  assert.match(runner, /EguiEvidenceDirectory/);
+  assert.match(runner, /EventWaitHandleAcl|Set-Acl/);
+  assert.match(runner, /egui-installed-uia3[.]trx/);
+  assert.match(lifecycle, /Join-Path \$env:TEMP/);
+  assert.match(lifecycle, /Get-FileHash -LiteralPath/);
+  assert.match(lifecycle, /--results-directory \$EguiEvidenceDirectory/);
+  assert.match(lifecycle, /TestCategory=InstalledShortcut/);
+  assert.match(lifecycle, /E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL/);
+  assert.match(workflow, /Preserve installed egui UIA3 acceptance report/);
+  assert.match(workflow, /if-no-files-found: warn/);
+});
+
+test('limited Windows account does not retain .NET build servers after UIA3 acceptance', async () => {
+  const acceptance = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  assert.match(acceptance, /dotnet restore \$project --locked-mode --disable-build-servers/,
+    'restoration must not start reusable build hosts in a disposable profile');
+  assert.match(acceptance, /dotnet test \$project -c Release --no-restore --disable-build-servers/,
+    'UIA3 build must not leave reusable compiler processes behind');
+  assert.match(acceptance, /dotnet build-server shutdown/,
+    'owned compiler servers must retire before the restricted profile is deleted');
 });

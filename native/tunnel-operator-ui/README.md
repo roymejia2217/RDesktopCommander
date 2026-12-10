@@ -1,6 +1,6 @@
 # JDC Native Local Tunnel Operator (development acceptance)
 
-This is the **cross-platform read-only UI candidate**, not a signed production
+This is the **cross-platform settings UI candidate**, not a signed production
 release or an authorization primitive. The parent task is #270, with final
 acceptance owned by #248; #124/#139/#148 and Linux #150 remain open gates.
 
@@ -16,7 +16,7 @@ cargo +1.95.0 fmt --all -- --check
 cargo +1.95.0 build --locked
 ```
 
-## Read-only runtime contract
+## Tunnel diagnostics and Windows Computer Use setup
 
 The UI executable must be installed at a **fixed package root** next to
 `runtime/node.exe` on Windows (on Linux: `runtime/node`) and `dist/index.js`.
@@ -34,12 +34,29 @@ local receive age. A missing, invalid, stale or conflicting observation must
 remain UNKNOWN, not become Healthy. MCP initialization, tool discovery,
 control-plane status, and genuine remote ChatGPT delivery are distinct.
 
-**Unavailable controls:** no Start, Stop, Restart, Rotate, credential entry,
-profile editing or alternate backend executable chooser. Enabling any of these
-requires independent interactive-operator authentication and native Windows/
-Linux installed task/profile/file custody, durable generation fencing, crash
-recovery, remote authentication and complete adversarial tests.
+**Tunnel controls:** the tunnel page is read-only. It cannot start, stop,
+rotate credentials or modify the connected MCP runtime.
 
+**Windows Computer Use:** the same egui window can inspect the fixed managed
+installation's local service state and request the native coordinator to
+prepare or remove its owned resources. An explicit UI confirmation precedes
+the standard Windows UAC dialog. Only the installed native coordinator performs
+the operation; the egui process never holds a protected credential or calls
+a native service grant endpoint. Its executable path is bound to the
+OS Program Files known folder and the managed install root. No arbitrary
+command line, user-selected executable, or shell is accepted.
+
+The status view is intentionally limited to service observations. A running
+service never proves desktop consent, a valid native lease or ChatGPT delivery.
+A local timeout has an unknown outcome and is never retried automatically.
+UAC rejection does not authorize a change. Interrupted setup and retirement
+remain subject to exact native ownership receipts, exclusive locking and
+fail-closed recovery. The managed installer owns complete uninstall cleanup.
+
+The present settings work does **not** implement native session request
+bootstrap or prove an interactive SDK action through ChatGPT. The full signed
+install, WTS consent, native action, revoke, uninstall and zero-residue gate
+remains mandatory before release.
 ## Acceptance remaining before a distributable user UI
 
 - Bind GUI executable to verified install provenance and integrated package
@@ -53,9 +70,9 @@ recovery, remote authentication and complete adversarial tests.
 - Prove an actual Linux GUI desktop-session startup, keyboard interaction,
   application launcher usability and supported assistive technology. The
   headless `--check-installation` test does not establish these conditions.
-- Only after security review, build and test independently authorized
-  lifecycle and transactional one-shot credential recovery backend, then
-  enable the matching GUI controls.
+- Verify the managed Windows settings controls against the exact installed
+  native coordinator, real UAC approval, rollback, removal and owned-residue
+  checks. The settings UI must never issue a desktop authorization.
 
 Existing Windows installed runtime remains immutable. Never copy a test UI
 binary into the protected installed runtime or rotate live credentials during

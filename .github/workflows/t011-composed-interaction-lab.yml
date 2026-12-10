@@ -177,6 +177,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           rustup toolchain install 1.91.1 --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup toolchain install 1.95.0 --profile minimal --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
@@ -188,6 +190,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.91.1 build --locked --manifest-path $manifest --bin rdc-interaction-launcher --bin rdc-interaction-host --bin rdc-interaction-operator --bin rdc-interaction-issued-operator
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Build the real eframe/egui product, not a test double or a browser
+          # page. UIA3 tests run later, only in the reviewed user session.
+          $uiManifest = 'native/tunnel-operator-ui/Cargo.toml'
+          cargo +1.95.0 clippy --locked --manifest-path $uiManifest --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 build --locked --manifest-path $uiManifest --bin jdc-tunnel-operator-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $uiTests = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj'
+          dotnet restore $uiTests --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build $uiTests -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($kind in @('Fixture','Worker')) {
             $base = 'companion/windows-ui/RDesktopCommander.Interaction' + $kind
             $project = Join-Path $base ('RDesktopCommander.Interaction' + $kind + '.csproj')
@@ -196,6 +210,37 @@ jobs:
             dotnet publish $project -c Release --no-restore -o (Join-Path $base ('obj/scm-' + $kind.ToLowerInvariant() + '-publish'))
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Real egui Settings navigation and shutdown via FlaUI UIA3
+        shell: powershell
+        env:
+          RDC_EGUI_ACCEPTANCE_MODE: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The source was independently pinned and verified in this job.
+          # Desktop testing is not eligible in Session 0 and never elevates.
+          if ((Get-Process -Id $PID).SessionId -eq 0 -or ![Environment]::UserInteractive) {
+            throw 'E_EGUI_INTERACTIVE_LAB_REQUIRED'
+          }
+          $env:RDC_EGUI_ACCEPTANCE_EXE = Join-Path $env:GITHUB_WORKSPACE 'native/tunnel-operator-ui/target/debug/jdc-tunnel-operator-ui.exe'
+          if (!(Test-Path -LiteralPath $env:RDC_EGUI_ACCEPTANCE_EXE -PathType Leaf)) {
+            throw 'E_EGUI_REVIEWED_PRODUCT_MISSING'
+          }
+          $project = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj'
+          dotnet test $project -c Release --no-build --no-restore --filter TestCategory=SourceNavigation --logger 'trx;LogFileName=egui-settings-uia3.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_UIA3_ACCEPTANCE_FAILED' }
+          $trx = @(Get-ChildItem 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults' -Filter egui-settings-uia3.trx)
+          if ($trx.Count -ne 1) { throw 'E_EGUI_UIA3_TEST_REPORT_MISSING' }
+          [xml]$report = Get-Content -LiteralPath $trx[0].FullName -Raw
+          $ns = [Xml.XmlNamespaceManager]::new($report.NameTable)
+          $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+          $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters',$ns)
+          if ($null -eq $counters -or $counters.total -ne '1' -or
+              $counters.executed -ne '1' -or $counters.passed -ne '1' -or
+              $counters.failed -ne '0') {
+            throw 'E_EGUI_UIA3_INCOMPLETE_TEST_RUN'
+          }
+          Write-Output 'E_GUI_REAL_WINDOW_NAVIGATION_AND_CLOSE_PASS'
+
       - name: Require real effect and complete cleanup
         shell: powershell
         run: |

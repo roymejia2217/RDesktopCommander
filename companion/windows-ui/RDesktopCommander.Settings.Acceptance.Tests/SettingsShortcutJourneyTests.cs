@@ -1,0 +1,171 @@
+using System.Diagnostics;
+using FlaUI.Core;
+using FlaUI.Core.Tools;
+using FlaUI.UIA3;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace RDesktopCommander.Settings.Acceptance.Tests;
+
+/// <summary>
+/// Launches the actual Inno-created Start Menu shortcut in a disposable
+/// Windows session. Cancellation is checked without requesting elevation.
+/// </summary>
+[STATestClass]
+[DoNotParallelize]
+public sealed class SettingsShortcutJourneyTests
+{
+    private Process? _process;
+    private bool _nativeWindowVerified;
+    private UIA3Automation? _automation;
+    private NativeUiNavigation? _controls;
+    private string _mode = string.Empty;
+
+    [TestInitialize]
+    public void OpenInstalledShortcut()
+    {
+        Assert.IsTrue(Environment.UserInteractive && Process.GetCurrentProcess().SessionId > 0,
+            "E_UI_ACCEPTANCE_INTERACTIVE_DESKTOP_REQUIRED");
+        _mode = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_MODE") ?? "";
+        Assert.IsTrue(_mode is "managed" or "standard",
+            "E_UI_ACCEPTANCE_INSTALLED_MODE_REQUIRED");
+        var expectedExecutable = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_EXE");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(expectedExecutable),
+            "E_UI_ACCEPTANCE_INSTALLED_EXE_REQUIRED");
+        Assert.IsTrue(File.Exists(expectedExecutable), "E_UI_ACCEPTANCE_INSTALLED_EXE_MISSING");
+
+        var menu = Environment.GetFolderPath(_mode == "managed"
+            ? Environment.SpecialFolder.CommonPrograms
+            : Environment.SpecialFolder.Programs);
+        var shortcut = Path.Combine(menu, _mode == "managed"
+            ? "RDesktopCommander Managed Candidate - Settings.lnk"
+            : "RDesktopCommander - Settings.lnk");
+        Assert.IsTrue(File.Exists(shortcut), "E_UI_ACCEPTANCE_START_MENU_SHORTCUT_MISSING");
+
+        // Let the Windows Shell resolve the real installed shortcut.
+        _process = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
+        Assert.IsNotNull(_process, "E_UI_ACCEPTANCE_SHORTCUT_LAUNCH_FAILED");
+        _automation = new UIA3Automation();
+        var application = Application.Attach(_process.Id);
+        Assert.IsNotNull(application.GetMainWindow(_automation, TimeSpan.FromSeconds(20)),
+            "E_UI_ACCEPTANCE_SHORTCUT_WINDOW_MISSING");
+        _nativeWindowVerified = true;
+
+        // The Shell may return the launched process before Windows has
+        // populated its main module. Verify its executable after the real
+        // UIA window exists, never canonicalize an empty path.
+        _process.Refresh();
+        var actualExecutable = _process.MainModule?.FileName;
+        Assert.IsFalse(string.IsNullOrWhiteSpace(actualExecutable),
+            "E_UI_ACCEPTANCE_SHORTCUT_IMAGE_NOT_OBSERVED");
+        Assert.IsTrue(
+            string.Equals(Path.GetFullPath(expectedExecutable),
+                Path.GetFullPath(actualExecutable), StringComparison.OrdinalIgnoreCase),
+            "E_UI_ACCEPTANCE_SHORTCUT_TARGET_MISMATCH");
+        _controls = new NativeUiNavigation(_process.Id);
+        var title = Retry.WhileNull(() =>
+        {
+            _process.Refresh();
+            return string.IsNullOrWhiteSpace(_process.MainWindowTitle)
+                ? null
+                : _process.MainWindowTitle;
+        }, timeout: TimeSpan.FromSeconds(10), interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(title.Success, "E_UI_ACCEPTANCE_WIN32_TITLE_MISSING");
+        Assert.AreEqual("RDesktopCommander - Settings", title.Result);
+    }
+
+    [TestCleanup]
+    public void CloseInstalledProduct()
+    {
+        try
+        {
+            if (_process is not null && !_process.HasExited)
+            {
+                if (!_nativeWindowVerified)
+                {
+                    // TestInitialize already failed. The app never reached
+                    // an accepted native window; reap only the owned child.
+                    _process.Kill(entireProcessTree: true);
+                    Assert.IsTrue(_process.WaitForExit(10000),
+                        "E_UI_ACCEPTANCE_FAILED_INIT_CHILD_REMAINS");
+                }
+                else
+                {
+                    if (!_process.CloseMainWindow())
+                    {
+                        _process.Kill(entireProcessTree: true);
+                        Assert.Fail("E_UI_ACCEPTANCE_WIN32_CLOSE_UNAVAILABLE");
+                    }
+                    if (!_process.WaitForExit(10000))
+                    {
+                        _process.Kill(entireProcessTree: true);
+                        Assert.Fail("E_UI_ACCEPTANCE_INSTALLED_WINDOW_DID_NOT_CLOSE");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _automation?.Dispose();
+            _process?.Dispose();
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("InstalledShortcut")]
+    public void StartMenuOpensSettingsAndCancellationDoesNotStartRemoval()
+    {
+        Assert.IsNotNull(_controls);
+        _controls.Required("Tunnel");
+        _controls.Activate("Computer Use");
+        if (_mode == "managed")
+        {
+            _controls.Required("Local setup:");
+            var state = Retry.WhileNull(
+                () => new[] { "Not configured", "Prepared", "Service running" }
+                    .FirstOrDefault(label => _controls.Find(label) is not null),
+                timeout: TimeSpan.FromSeconds(10),
+                interval: TimeSpan.FromMilliseconds(150));
+            Assert.IsTrue(state.Success && state.Result is not null,
+                "E_UI_ACCEPTANCE_MANAGED_STATE_NOT_VERIFIED");
+            if (state.Result == "Not configured")
+            {
+                _controls.Activate("Prepare Computer Use");
+                _controls.Required("Confirm local change");
+                _controls.Activate("Cancel");
+                _controls.Required("Not configured");
+            }
+            else if (state.Result == "Prepared")
+            {
+                _controls.Required("Find windows");
+                _controls.Activate("Remove Computer Use");
+                _controls.Required("Confirm local change");
+                _controls.Activate("Cancel");
+                _controls.Required("Prepared");
+            }
+            else
+            {
+                _controls.Required("Stop session");
+                _controls.Required("A local service is running. Desktop access is not verified.");
+            }
+            if (state.Result != "Service running")
+            {
+                Assert.IsNull(_controls.Find("Confirm local change"),
+                    "E_UI_ACCEPTANCE_CANCEL_MUST_CLOSE_MODAL");
+            }
+        }
+        else
+        {
+            _controls.Required("Computer Use needs the managed Windows installation.");
+            foreach (var action in new[] {
+                "Prepare Computer Use", "Start approved session",
+                "Stop session", "Remove Computer Use"
+            })
+            {
+                Assert.IsNull(_controls.Find(action),
+                    $"E_UI_ACCEPTANCE_STANDARD_INSTALL_MUST_NOT_OFFER: {action}");
+            }
+        }
+        _controls.Activate("Diagnostics");
+        _controls.Activate("Tunnel");
+    }
+}
