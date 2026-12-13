@@ -538,3 +538,17 @@ test('installed managed Windows egui shortcut is tested under the limited SID be
   assert.ok(upload.with.path.includes('egui-installed-uia3.trx'));
   assert.ok(upload.with.path.includes('egui-managed-uia3.trx'));
 });
+test('protected managed UI acceptance initializes distinct owned stdout and stderr before starting the limited SID', async () => {
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const stdout = "$managedStdout = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '-managed.out')";
+  const stderr = "$managedStderr = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '-managed.err')";
+  const launch = runner.indexOf("$script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'");
+  assert.ok(launch > 0, 'managed UI acceptance phase must exist');
+  assert.ok(runner.includes(stdout), 'dedicated managed stdout must be initialized');
+  assert.ok(runner.includes(stderr), 'dedicated managed stderr must be initialized');
+  assert.ok(runner.indexOf(stdout) < launch && runner.indexOf(stderr) < launch,
+    'managed stream files must be initialized before use under StrictMode');
+  assert.match(runner, /-RedirectStandardOutput \$managedStdout -RedirectStandardError \$managedStderr/);
+  assert.ok(runner.includes('foreach ($path in @($stage, $stdout, $stderr, $managedStdout, $managedStderr))'),
+    'both owned managed stream files must be retired in the existing cleanup');
+});
