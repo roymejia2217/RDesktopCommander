@@ -513,7 +513,8 @@ export function validatePublicArtifactInventory(workflows) {
       JSON.stringify(Object.keys(uiWith ?? {}).sort()) !== JSON.stringify(exactUiFields) ||
       uiWith.name !== 'egui-installed-uia3-win32-x64' ||
       uiWith.path !==
-        'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx' ||
+        'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx\n' +
+        'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-managed-uia3.trx' ||
       uiWith['if-no-files-found'] !== 'warn' ||
       uiWith['retention-days'] !== 1 || uiWith['compression-level'] !== 0 ||
       consumer.steps.indexOf(uiStep) <= consumer.steps.indexOf(installTest) ||

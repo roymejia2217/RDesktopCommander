@@ -119,7 +119,8 @@ test('portable acceptance depends on completed matrix producers and exact immuta
   assert.ok(uiEvidence, 'the UIA3 report must be separately identified as nonrelease evidence');
   assert.equal(uiEvidence.if, "always() && matrix.target == 'win32-x64'");
   assert.equal(uiEvidence.with.path,
-    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx');
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx\n' +
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-managed-uia3.trx');
   assert.equal(uiEvidence.with.overwrite, undefined, 'UIA3 evidence is immutable');
   const releaseUploads = acceptanceUploads.filter(s => s !== uiEvidence);
   assert.equal(releaseUploads.length, 1,
@@ -510,4 +511,30 @@ test('limited Windows account does not retain .NET build servers after UIA3 acce
     'UIA3 build must not leave reusable compiler processes behind');
   assert.match(acceptance, /dotnet build-server shutdown/,
     'owned compiler servers must retire before the restricted profile is deleted');
+});
+test('installed managed Windows egui shortcut is tested under the limited SID before protected retirement', async () => {
+  const child = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const workflow = parse(await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8'),
+    { uniqueKeys: true });
+  const uiTest = await readFile(resolve(root,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/SettingsShortcutJourneyTests.cs'), 'utf8');
+  assert.match(child, /RDC_EGUI_ACCEPTANCE_MODE = 'managed'/);
+  assert.match(child, /TestCategory=InstalledShortcut/);
+  assert.match(child, /E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3/);
+  assert.match(child, /E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED/);
+  assert.match(child, /egui-managed-uia3[.]trx/);
+  assert.match(child, /WINDOWS_PROTECTED_INSTALL_CUSTODY=PASS/);
+  assert.match(child, /--disable-build-servers/);
+  assert.match(child, /dotnet build-server shutdown/);
+  assert.match(runner, /egui-managed-uia3[.]trx/);
+  assert.match(runner, /Get-FileHash -LiteralPath \$uiReport -Algorithm SHA256/);
+  assert.match(uiTest, /"managed"/);
+  assert.match(uiTest, /Confirm local change/);
+  assert.match(uiTest, /Cancel/);
+  const upload = workflow.jobs['portable-acceptance'].steps.find(s =>
+    s.id === 'egui_installed_uia3_evidence');
+  assert.ok(upload, 'mandatory pinned evidence step missing');
+  assert.ok(upload.with.path.includes('egui-installed-uia3.trx'));
+  assert.ok(upload.with.path.includes('egui-managed-uia3.trx'));
 });

@@ -91,7 +91,7 @@ function Write-SanitizedChildEvidence {
   param([Parameter(Mandatory)][string]$ErrorPath)
   $diagnostics = @(Get-Content -LiteralPath $ErrorPath -ErrorAction SilentlyContinue)
   $phase = @($diagnostics | Where-Object {
-    $_ -cmatch '^E_INSTALLER_ACCEPTANCE_PHASE_(PROFILE|BASELINE|BASELINE_REGISTRY_TESTS|BASELINE_REGISTRY_STARTUP|BASELINE_STARTUP_FILES|BASELINE_ENVIRONMENT|BASELINE_FIREWALL|BASELINE_TASKS|BASELINE_SERVICES|BASELINE_SENTINEL|INSTALL|INSTALLED_ASSERTIONS|UNINSTALL|UNINSTALLED_ASSERTIONS)$'
+    $_ -cmatch '^E_INSTALLER_ACCEPTANCE_PHASE_(PROFILE|MANAGED_EGUI_UIA3|BASELINE|BASELINE_REGISTRY_TESTS|BASELINE_REGISTRY_STARTUP|BASELINE_STARTUP_FILES|BASELINE_ENVIRONMENT|BASELINE_FIREWALL|BASELINE_TASKS|BASELINE_SERVICES|BASELINE_SENTINEL|INSTALL|INSTALLED_ASSERTIONS|UNINSTALL|UNINSTALLED_ASSERTIONS)$'
   } | Select-Object -Last 1)
   if ($phase.Count -eq 1) {
     Write-Output $phase[0]
@@ -436,6 +436,29 @@ try {
     }
     Write-Output 'WINDOWS_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_REFUSED=PASS'
     $custodyVerified = $true
+
+    # A separate real limited-SID process launches the installed managed
+    # Settings shortcut. No administrative session or consent is synthesized.
+    $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'
+    $managedChild = Start-Process -FilePath $pwsh -Credential $credential -LoadUserProfile -ArgumentList ($arguments + @(
+      '-ProtectedInstallRoot', ('"' + $protectedRoot + '"'),
+      '-ManagedUiAcceptance'
+    )) -WorkingDirectory $stage -PassThru -RedirectStandardOutput $managedStdout -RedirectStandardError $managedStderr -ErrorAction Stop
+    $child = $managedChild
+    if (!$child.WaitForExit(180000)) { throw 'E_PROTECTED_MANAGED_UIA3_CHILD_TIMEOUT' }
+    if ($child.ExitCode -ne 0) {
+      Write-SanitizedChildEvidence -ErrorPath $managedStderr
+      throw 'E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED'
+    }
+    if ((Get-Content -LiteralPath $managedStdout -Raw -ErrorAction Stop) -notmatch
+        '(?m)^WINDOWS_PROTECTED_MANAGED_EGUI_UIA3=PASS\r?$') {
+      throw 'E_PROTECTED_MANAGED_UIA3_WITNESS_MISSING'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $eguiEvidenceDirectory 'egui-managed-uia3.trx') -PathType Leaf)) {
+      throw 'E_PROTECTED_MANAGED_UIA3_REPORT_MISSING'
+    }
+    $child.Dispose()
+    $child = $null
     # A commissioning intent is not package-owned. The real uninstaller
     # must refuse before deleting any application file. The fixture creates
     # only this new disposable sentinel, never an actual service or key.
@@ -591,28 +614,30 @@ try {
   # Retain the official MSTest report even when the isolated UI fails, so
   # the standard GitHub artifact action can publish its failure evidence.
   try {
-    $uiReport = Join-Path $eguiEvidenceDirectory 'egui-installed-uia3.trx'
-    if (Test-Path -LiteralPath $uiReport -PathType Leaf) {
-      $info = Get-Item -LiteralPath $uiReport -Force -ErrorAction Stop
-      if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-          $info.Length -lt 64 -or $info.Length -gt 2097152) {
-        throw 'E_INSTALLER_EGUI_EVIDENCE_UNSAFE'
-      }
-      $artifactPath = Join-Path $sourceRoot 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx'
-      if (Test-Path -LiteralPath $artifactPath) {
-        throw 'E_INSTALLER_EGUI_EVIDENCE_OVERWRITE_REFUSED'
-      }
-      New-Item -ItemType Directory -Path (Split-Path -Parent $artifactPath) -Force -ErrorAction Stop | Out-Null
-      Copy-Item -LiteralPath $uiReport -Destination $artifactPath -ErrorAction Stop
-      if ((Get-FileHash -LiteralPath $uiReport -Algorithm SHA256).Hash -cne
-          (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash) {
-        throw 'E_INSTALLER_EGUI_EVIDENCE_DIGEST_MISMATCH'
+    foreach ($name in @('egui-installed-uia3.trx', 'egui-managed-uia3.trx')) {
+      $uiReport = Join-Path $eguiEvidenceDirectory $name
+      if (Test-Path -LiteralPath $uiReport -PathType Leaf) {
+        $info = Get-Item -LiteralPath $uiReport -Force -ErrorAction Stop
+        if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $info.Length -lt 64 -or $info.Length -gt 2097152) {
+          throw 'E_INSTALLER_EGUI_EVIDENCE_UNSAFE'
+        }
+        $artifactPath = Join-Path $sourceRoot ('companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/' + $name)
+        if (Test-Path -LiteralPath $artifactPath) {
+          throw 'E_INSTALLER_EGUI_EVIDENCE_OVERWRITE_REFUSED'
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $artifactPath) -Force -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath $uiReport -Destination $artifactPath -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $uiReport -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash) {
+          throw 'E_INSTALLER_EGUI_EVIDENCE_DIGEST_MISMATCH'
+        }
       }
     }
   } catch {
     $cleanupFailures.Add('EGUI_EVIDENCE')
   }
-  foreach ($path in @($stage, $stdout, $stderr)) {
+  foreach ($path in @($stage, $stdout, $stderr, $managedStdout, $managedStderr)) {
     try {
       if (Test-Path -LiteralPath $path -ErrorAction Stop) {
         Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop

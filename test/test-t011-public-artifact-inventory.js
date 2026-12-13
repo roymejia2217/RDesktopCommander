@@ -100,7 +100,8 @@ test('installed UIAutomation evidence retains one exact nonrelease source and a 
   assert.equal(item.uses, 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02');
   assert.equal(item.with?.name, 'egui-installed-uia3-win32-x64');
   assert.equal(item.with?.path,
-    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx');
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx\n' +
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-managed-uia3.trx');
   assert.equal(item.with?.['retention-days'], 1);
   assert.equal(item.with?.['compression-level'], 0);
   assert.equal(item.with?.['if-no-files-found'], 'warn');

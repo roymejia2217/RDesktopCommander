@@ -11,7 +11,8 @@ param(
   [Parameter(Mandatory)][string]$FirewallSignalEvent,
   [Parameter(Mandatory)][string]$FirewallResumeEvent,
   [string]$ProtectedInstallRoot = '',
-  [string]$EguiEvidenceDirectory = ''
+  [string]$EguiEvidenceDirectory = '',
+  [switch]$ManagedUiAcceptance
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -103,7 +104,84 @@ if (!(Test-Path -LiteralPath $InstallerPath -PathType Leaf) -or
 Set-Alias -Name node -Value $NodeExecutable -Scope Script
 $env:JDC_CANDIDATE_SOURCE_SHA = $ExpectedCommit
 $version = $ExpectedVersion
-if ($ProtectedInstallRoot) {
+if ($ManagedUiAcceptance) {
+  $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'
+  $installedRoot = Join-Path ([Environment]::GetFolderPath(
+    [Environment+SpecialFolder]::ProgramFiles)) 'RDesktopCommander Managed Candidate'
+  $evidenceRoot = Join-Path (Get-Location).Path 'egui-uia3-evidence'
+  if (!$ProtectedInstallRoot -or $ProtectedInstallRoot -ine $installedRoot -or
+      !(Test-Path -LiteralPath $installedRoot -PathType Container) -or
+      !$EguiEvidenceDirectory -or
+      [IO.Path]::GetFullPath($EguiEvidenceDirectory).TrimEnd('\') -ine
+        [IO.Path]::GetFullPath($evidenceRoot).TrimEnd('\')) {
+    throw 'E_PROTECTED_MANAGED_UIA3_SCOPE_INVALID'
+  }
+  $evidenceInfo = Get-Item -LiteralPath $EguiEvidenceDirectory -Force
+  $exe = Join-Path $installedRoot 'jdc-tunnel-operator-ui.exe'
+  $exeInfo = Get-Item -LiteralPath $exe -Force -ErrorAction Stop
+  if (!$evidenceInfo.PSIsContainer -or
+      ($evidenceInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      !(Get-Acl -LiteralPath $EguiEvidenceDirectory).AreAccessRulesProtected -or
+      $exeInfo.PSIsContainer -or
+      ($exeInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'E_PROTECTED_MANAGED_UIA3_SOURCE_INVALID'
+  }
+  $temporaryProject = Join-Path $env:TEMP ('rdc-managed-uia3-' + [guid]::NewGuid().ToString('N'))
+  if (Test-Path -LiteralPath $temporaryProject) { throw 'E_PROTECTED_MANAGED_UIA3_PROJECT_COLLISION' }
+  New-Item -ItemType Directory -Path $temporaryProject -ErrorAction Stop | Out-Null
+  $managedFailure = $null
+  try {
+    $source = Join-Path (Get-Location).Path 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests'
+    foreach ($file in @('RDesktopCommander.Settings.Acceptance.Tests.csproj',
+        'SettingsJourneyTests.cs','SettingsShortcutJourneyTests.cs',
+        'NativeUiNavigation.cs','packages.lock.json')) {
+      $original = Join-Path $source $file
+      $copy = Join-Path $temporaryProject $file
+      $fileInfo = Get-Item -LiteralPath $original -Force -ErrorAction Stop
+      if ($fileInfo.PSIsContainer -or ($fileInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'E_PROTECTED_MANAGED_UIA3_SOURCE_INVALID'
+      }
+      Copy-Item -LiteralPath $original -Destination $copy -ErrorAction Stop
+      if ((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash -cne
+          (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash) {
+        throw 'E_PROTECTED_MANAGED_UIA3_SOURCE_DIGEST'
+      }
+    }
+    $env:RDC_EGUI_ACCEPTANCE_MODE = 'managed'
+    $env:RDC_EGUI_ACCEPTANCE_EXE = $exe
+    $env:DOTNET_CLI_HOME = $profile
+    $env:NUGET_PACKAGES = Join-Path $expectedLocal 'NuGet\packages'
+    $project = Join-Path $temporaryProject 'RDesktopCommander.Settings.Acceptance.Tests.csproj'
+    dotnet restore $project --locked-mode --disable-build-servers
+    if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_MANAGED_UIA3_RESTORE_FAILED' }
+    dotnet test $project -c Release --no-restore --disable-build-servers --filter 'TestCategory=InstalledShortcut' --results-directory $EguiEvidenceDirectory --logger 'trx;LogFileName=egui-managed-uia3.trx'
+    if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED' }
+    $trxPath = Join-Path $EguiEvidenceDirectory 'egui-managed-uia3.trx'
+    if (!(Test-Path -LiteralPath $trxPath -PathType Leaf)) {
+      throw 'E_PROTECTED_MANAGED_UIA3_REPORT_MISSING'
+    }
+    [xml]$trx = Get-Content -LiteralPath $trxPath -Raw -ErrorAction Stop
+    $ns = [Xml.XmlNamespaceManager]::new($trx.NameTable)
+    $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+    $counters = $trx.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
+    if ($null -eq $counters -or $counters.total -ne '1' -or
+        $counters.executed -ne '1' -or $counters.passed -ne '1' -or
+        $counters.failed -ne '0' -or $counters.notExecuted -ne '0') {
+      throw 'E_PROTECTED_MANAGED_UIA3_REPORT_INCOMPLETE'
+    }
+  } catch {
+    $managedFailure = $_
+  } finally {
+    dotnet build-server shutdown | Out-Null
+    if ($LASTEXITCODE -ne 0 -and $null -eq $managedFailure) {
+      $managedFailure = 'E_PROTECTED_MANAGED_UIA3_BUILD_SERVER_SHUTDOWN_FAILED'
+    }
+    Remove-Item -LiteralPath $temporaryProject -Recurse -Force -ErrorAction Stop
+  }
+  if ($null -ne $managedFailure) { throw 'E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED' }
+  Write-Output 'WINDOWS_PROTECTED_MANAGED_EGUI_UIA3=PASS'
+  exit 0
+}if ($ProtectedInstallRoot) {
   # The host supplies only the fixed machine-wide candidate root. The caller
   # has already been bound to a real, separate non-administrator token.
   $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_INSTALLED_ASSERTIONS'
