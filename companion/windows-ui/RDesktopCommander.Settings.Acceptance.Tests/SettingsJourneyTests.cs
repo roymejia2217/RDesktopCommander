@@ -118,4 +118,37 @@ public sealed class SettingsJourneyTests
         _controls.Activate("Tunnel");
         // TestCleanup uses the native Win32 window close and verifies process exit.
     }
+    [TestMethod]
+    [TestCategory("SourceNavigation")]
+    public void UnmanagedSettingsRefreshAcrossAllTabsNeverGrantsComputerUse()
+    {
+        Assert.IsNotNull(_controls);
+        _controls.Required("Tunnel");
+        _controls.Activate("Refresh");
+        RequireFailClosedSourceTunnelScreen();
+
+        _controls.Activate("Diagnostics");
+        _controls.Activate("Refresh");
+        RequireFailClosedSourceTunnelScreen();
+
+        _controls.Activate("Computer Use");
+        _controls.Required("Computer Use needs the managed Windows installation.");
+        _controls.Required("The standard tunnel installation cannot grant desktop access.");
+        _controls.Activate("Refresh");
+        _controls.Required("Computer Use needs the managed Windows installation.");
+
+        foreach (var forbidden in new[]
+        {
+            "Prepare Computer Use", "Remove Computer Use",
+            "Find windows", "Start approved session", "Stop session",
+            "Confirm local change", "Request session"
+        })
+        {
+            Assert.IsNull(_controls.Find(forbidden),
+                $"E_UI_ACCEPTANCE_UNMANAGED_REFRESH_EXPOSED_PRIVILEGED_CONTROL: {forbidden}");
+        }
+
+        _controls.Activate("Tunnel");
+        RequireFailClosedSourceTunnelScreen();
+    }
 }
