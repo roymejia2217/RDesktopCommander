@@ -500,8 +500,8 @@ test('isolated Windows settings UIA3 compiles from a writable verified copy and 
   assert.match(lifecycle, /TestCategory=InstalledShortcut/);
   assert.match(lifecycle, /E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL/);
   const strictCounts = (label) => {
-    const matches = lifecycle.match(new RegExp(String.raw`\$counters\.${label} -ne '2'`, 'g')) ?? [];
-    assert.equal(matches.length, 2, `standard and managed ${label} UIA3 counts must both require two`);
+    const matches = lifecycle.match(new RegExp(String.raw`\$counters\.${label} -ne '3'`, 'g')) ?? [];
+    assert.equal(matches.length, 2, `standard and managed ${label} UIA3 counts must both require three`);
   };
   strictCounts('total');
   strictCounts('executed');
@@ -539,6 +539,12 @@ test('installed managed Windows egui shortcut is tested under the limited SID be
   assert.match(uiTest, /"managed"/);
   assert.match(uiTest, /Confirm local change/);
   assert.match(uiTest, /Cancel/);
+  assert.match(uiTest, /InstalledSettingsCancellationSurvivesRealShortcutRelaunch/);
+  assert.match(uiTest, /CloseMainWindow\(\)/);
+  assert.match(uiTest, /WaitForExit\(10000\)/);
+  assert.match(uiTest, /UseShellExecute = true/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_CANCEL_MUST_NOT_SURVIVE_RESTART/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_RESTART_SHORTCUT_IMAGE_CHANGED/);
   const upload = workflow.jobs['portable-acceptance'].steps.find(s =>
     s.id === 'egui_installed_uia3_evidence');
   assert.ok(upload, 'mandatory pinned evidence step missing');

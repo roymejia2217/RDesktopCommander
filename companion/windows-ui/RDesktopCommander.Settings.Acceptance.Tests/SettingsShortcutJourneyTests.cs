@@ -226,4 +226,107 @@ public sealed class SettingsShortcutJourneyTests
         _controls.Required("Refresh");
         // TestCleanup must still close the native HWND and observe the process exit.
     }
+
+    [TestMethod]
+    [TestCategory("InstalledShortcut")]
+    public void InstalledSettingsCancellationSurvivesRealShortcutRelaunch()
+    {
+        Assert.IsNotNull(_controls);
+        Assert.IsNotNull(_process);
+        Assert.IsNotNull(_automation);
+        _controls.Activate("Computer Use");
+
+        string? initialState = null;
+        if (_mode == "managed")
+        {
+            var observed = Retry.WhileNull(
+                () => new[] { "Not configured", "Prepared", "Service running" }
+                    .FirstOrDefault(label => _controls.Find(label) is not null),
+                timeout: TimeSpan.FromSeconds(20),
+                interval: TimeSpan.FromMilliseconds(150));
+            Assert.IsTrue(observed.Success && observed.Result is not null,
+                "E_UI_ACCEPTANCE_RESTART_INITIAL_STATE_UNVERIFIED");
+            initialState = observed.Result;
+            if (initialState is "Not configured" or "Prepared")
+            {
+                _controls.Activate(initialState == "Not configured"
+                    ? "Prepare Computer Use" : "Remove Computer Use");
+                _controls.Required("Confirm local change");
+                _controls.Activate("Cancel");
+                Assert.IsNull(_controls.Find("Confirm local change"),
+                    "E_UI_ACCEPTANCE_RESTART_CANCEL_MODAL_REMAINS");
+            }
+        }
+        else
+        {
+            _controls.Required("Computer Use needs the managed Windows installation.");
+            Assert.IsNull(_controls.Find("Prepare Computer Use"));
+            Assert.IsNull(_controls.Find("Remove Computer Use"));
+        }
+
+        _controls.Activate("Diagnostics");
+        _controls.Activate("Tunnel");
+        Assert.IsTrue(_process.CloseMainWindow(),
+            "E_UI_ACCEPTANCE_RESTART_FIRST_WINDOW_DID_NOT_CLOSE");
+        Assert.IsTrue(_process.WaitForExit(10000),
+            "E_UI_ACCEPTANCE_RESTART_FIRST_PROCESS_DID_NOT_EXIT");
+        _process.Dispose();
+        _process = null;
+        _nativeWindowVerified = false;
+
+        var menu = Environment.GetFolderPath(_mode == "managed"
+            ? Environment.SpecialFolder.CommonPrograms
+            : Environment.SpecialFolder.Programs);
+        var shortcut = Path.Combine(menu, _mode == "managed"
+            ? "RDesktopCommander Managed Candidate - Settings.lnk"
+            : "RDesktopCommander - Settings.lnk");
+        Assert.IsTrue(File.Exists(shortcut), "E_UI_ACCEPTANCE_RESTART_SHORTCUT_MISSING");
+        _process = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
+        Assert.IsNotNull(_process, "E_UI_ACCEPTANCE_RESTART_SHELL_LAUNCH_FAILED");
+        var application = Application.Attach(_process.Id);
+        Assert.IsNotNull(application.GetMainWindow(_automation, TimeSpan.FromSeconds(20)),
+            "E_UI_ACCEPTANCE_RESTART_NATIVE_WINDOW_MISSING");
+        _nativeWindowVerified = true;
+        _process.Refresh();
+
+        var expectedExecutable = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_EXE");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(expectedExecutable),
+            "E_UI_ACCEPTANCE_RESTART_EXPECTED_IMAGE_MISSING");
+        var actualExecutable = _process.MainModule?.FileName;
+        Assert.IsFalse(string.IsNullOrWhiteSpace(actualExecutable),
+            "E_UI_ACCEPTANCE_RESTART_ACTUAL_IMAGE_MISSING");
+        Assert.IsTrue(string.Equals(Path.GetFullPath(expectedExecutable),
+            Path.GetFullPath(actualExecutable), StringComparison.OrdinalIgnoreCase),
+            "E_UI_ACCEPTANCE_RESTART_SHORTCUT_IMAGE_CHANGED");
+
+        _controls = new NativeUiNavigation(_process.Id);
+        _controls.Required("Tunnel");
+        _controls.Activate("Computer Use");
+        Assert.IsNull(_controls.Find("Confirm local change"),
+            "E_UI_ACCEPTANCE_CANCEL_MUST_NOT_SURVIVE_RESTART");
+        if (_mode == "managed")
+        {
+            Assert.IsNotNull(initialState);
+            _controls.Required("Local setup:");
+            _controls.Required(initialState);
+        }
+        else
+        {
+            _controls.Required("Computer Use needs the managed Windows installation.");
+            foreach (var action in new[]
+            {
+                "Prepare Computer Use", "Find windows", "Start approved session",
+                "Stop session", "Remove Computer Use", "Confirm local change"
+            })
+            {
+                Assert.IsNull(_controls.Find(action),
+                    $"E_UI_ACCEPTANCE_RESTART_STANDARD_EXPOSED_PRIVILEGED_ACTION: {action}");
+            }
+        }
+
+        _controls.Activate("Diagnostics");
+        _controls.Required("Refresh");
+        _controls.Activate("Tunnel");
+        // TestCleanup closes this second native HWND and verifies process exit.
+    }
 }
