@@ -121,7 +121,9 @@ impl VerifiedPair {
         let host = manager
             .open_service(
                 HOST,
-                ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS,
+                ServiceAccess::QUERY_CONFIG
+                    | ServiceAccess::QUERY_STATUS
+                    | ServiceAccess::STOP,
             )
             .map_err(|_| IdentityDenied)?;
         let host_sid = windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
@@ -196,18 +198,40 @@ fn wait_service(
         std::thread::sleep(Duration::from_millis(50))
     }
 }
-fn stop_owned(pair: &VerifiedPair) -> Result<(), IdentityDenied> {
-    let state = pair
-        .launcher
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StopInstruction {
+    RequestStop,
+    WaitForStopped,
+}
+
+/// STOP is a protected SCM operation on each independently owned member.
+/// An unknown/pending-start/paused state must never be treated as retirement.
+fn stop_instruction(state: ServiceState) -> Result<StopInstruction, IdentityDenied> {
+    match state {
+        ServiceState::Running => Ok(StopInstruction::RequestStop),
+        ServiceState::Stopped | ServiceState::StopPending => Ok(StopInstruction::WaitForStopped),
+        _ => Err(IdentityDenied),
+    }
+}
+
+fn request_owned_service_stop(service: &Service) -> Result<(), IdentityDenied> {
+    let state = service
         .query_status()
         .map_err(|_| IdentityDenied)?
         .current_state;
-    if state == ServiceState::Running {
-        pair.launcher.stop().map_err(|_| IdentityDenied)?;
-    } else if state != ServiceState::Stopped && state != ServiceState::StopPending {
-        return Err(IdentityDenied);
+    if stop_instruction(state)? == StopInstruction::RequestStop {
+        service.stop().map_err(|_| IdentityDenied)?;
     }
+    Ok(())
+}
+
+fn stop_owned(pair: &VerifiedPair) -> Result<(), IdentityDenied> {
+    // Launcher revokes the session first. The host also accepts native SCM
+    // STOP; merely waiting for host termination could leave an active desktop
+    // worker running until timeout if its launcher-death signal is delayed.
+    request_owned_service_stop(&pair.launcher)?;
     wait_service(&pair.launcher, ServiceState::Stopped, 15)?;
+    request_owned_service_stop(&pair.host)?;
     wait_service(&pair.host, ServiceState::Stopped, 15)
 }
 fn spawn_proposal(
@@ -326,6 +350,30 @@ mod tests {
         assert!(!console_admitted(1, 2, 1));
         assert!(console_admitted(2, 2, 2));
     }
+    #[test]
+    fn stop_requires_explicit_action_for_each_running_owned_service() {
+        assert_eq!(
+            stop_instruction(ServiceState::Running).ok(),
+            Some(StopInstruction::RequestStop)
+        );
+        assert_eq!(
+            stop_instruction(ServiceState::Stopped).ok(),
+            Some(StopInstruction::WaitForStopped)
+        );
+        assert_eq!(
+            stop_instruction(ServiceState::StopPending).ok(),
+            Some(StopInstruction::WaitForStopped)
+        );
+        for state in [
+            ServiceState::StartPending,
+            ServiceState::PausePending,
+            ServiceState::ContinuePending,
+            ServiceState::Paused,
+        ] {
+            assert!(stop_instruction(state).is_err(), "{state:?}");
+        }
+    }
+
     #[test]
     fn invalid_selection_denied_before_local_services_or_secrets() {
         let choice = crate::windows_interaction_lifecycle::OperatorWindowSelection {
