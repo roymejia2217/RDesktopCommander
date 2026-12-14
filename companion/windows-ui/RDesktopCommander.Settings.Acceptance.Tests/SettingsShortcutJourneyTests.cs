@@ -247,15 +247,21 @@ public sealed class SettingsShortcutJourneyTests
             Assert.IsTrue(observed.Success && observed.Result is not null,
                 "E_UI_ACCEPTANCE_RESTART_INITIAL_STATE_UNVERIFIED");
             initialState = observed.Result;
-            if (initialState is "Not configured" or "Prepared")
+            // Cancel the state-appropriate administrative action in all
+            // observed states, including STOP when services are running.
+            var action = initialState switch
             {
-                _controls.Activate(initialState == "Not configured"
-                    ? "Prepare Computer Use" : "Remove Computer Use");
-                _controls.Required("Confirm local change");
-                _controls.Activate("Cancel");
-                Assert.IsNull(_controls.Find("Confirm local change"),
-                    "E_UI_ACCEPTANCE_RESTART_CANCEL_MODAL_REMAINS");
-            }
+                "Not configured" => "Prepare Computer Use",
+                "Prepared" => "Remove Computer Use",
+                "Service running" => "Stop session",
+                _ => throw new AssertFailedException(
+                    "E_UI_ACCEPTANCE_RESTART_UNSUPPORTED_STATE")
+            };
+            _controls.Activate(action);
+            _controls.Required("Confirm local change");
+            _controls.Activate("Cancel");
+            Assert.IsNull(_controls.Find("Confirm local change"),
+                "E_UI_ACCEPTANCE_RESTART_CANCEL_MODAL_REMAINS");
         }
         else
         {
