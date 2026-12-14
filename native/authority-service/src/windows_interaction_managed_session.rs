@@ -223,14 +223,29 @@ fn request_owned_service_stop(service: &Service) -> Result<(), IdentityDenied> {
     Ok(())
 }
 
+/// Issue both protected STOP requests even if the first fails. A surviving
+/// independently owned host cannot be ignored after a launcher failure.
+/// Require both observed terminal states before reporting success.
+fn stop_both_owned_services(
+    launcher_stop: impl FnOnce() -> Result<(), IdentityDenied>,
+    host_stop: impl FnOnce() -> Result<(), IdentityDenied>,
+    launcher_verify: impl FnOnce() -> Result<(), IdentityDenied>,
+    host_verify: impl FnOnce() -> Result<(), IdentityDenied>,
+) -> Result<(), IdentityDenied> {
+    let launcher = launcher_stop();
+    let host = host_stop();
+    let launcher_stopped = launcher_verify();
+    let host_stopped = host_verify();
+    launcher.and(host).and(launcher_stopped).and(host_stopped)
+}
+
 fn stop_owned(pair: &VerifiedPair) -> Result<(), IdentityDenied> {
-    // Launcher revokes the session first. The host also accepts native SCM
-    // STOP; merely waiting for host termination could leave an active desktop
-    // worker running until timeout if its launcher-death signal is delayed.
-    request_owned_service_stop(&pair.launcher)?;
-    wait_service(&pair.launcher, ServiceState::Stopped, 15)?;
-    request_owned_service_stop(&pair.host)?;
-    wait_service(&pair.host, ServiceState::Stopped, 15)
+    stop_both_owned_services(
+        || request_owned_service_stop(&pair.launcher),
+        || request_owned_service_stop(&pair.host),
+        || wait_service(&pair.launcher, ServiceState::Stopped, 15),
+        || wait_service(&pair.host, ServiceState::Stopped, 15),
+    )
 }
 fn spawn_proposal(
     image: &Path,
@@ -347,6 +362,35 @@ mod tests {
         assert!(!console_admitted(1, 1, 0));
         assert!(!console_admitted(1, 2, 1));
         assert!(console_admitted(2, 2, 2));
+    }
+    #[test]
+    fn host_stop_survives_launcher_failure_and_checks_both_terminal_states() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let result = stop_both_owned_services(
+            || {
+                calls.borrow_mut().push("launcher-stop");
+                Err(IdentityDenied)
+            },
+            || {
+                calls.borrow_mut().push("host-stop");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("launcher-verify");
+                Err(IdentityDenied)
+            },
+            || {
+                calls.borrow_mut().push("host-verify");
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        let trace = calls.borrow();
+        assert_eq!(trace.len(), 4);
+        assert_eq!(trace[0], "launcher-stop");
+        assert_eq!(trace[1], "host-stop");
+        assert_eq!(trace[2], "launcher-verify");
+        assert_eq!(trace[3], "host-verify");
     }
     #[test]
     fn stop_requires_explicit_action_for_each_running_owned_service() {

@@ -18,6 +18,10 @@ fn service_pair_never_proves_a_control_session() {
         ComputerUseState::ServiceRunning
     );
     assert_eq!(
+        ComputerUseState::from_services(Stopped, Running),
+        ComputerUseState::ServiceRunning
+    );
+    assert_eq!(
         ComputerUseState::from_services(Running, Running),
         ComputerUseState::ServiceRunning
     );

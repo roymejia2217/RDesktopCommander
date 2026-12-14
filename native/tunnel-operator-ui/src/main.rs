@@ -39,6 +39,15 @@ fn emergency_stop_eligible(
     observed == ComputerUseState::ServiceRunning
         && (active == Some(ManagementAction::Begin) || unknown)
 }
+/// Allow read-only status reconciliation even when a native operation was
+/// inconclusive. Never replay Begin or grant authority through this query.
+fn session_state_recheck_eligible(
+    active: Option<ManagementAction>,
+    unknown: bool,
+    observing: bool,
+) -> bool {
+    !observing && (active == Some(ManagementAction::Begin) || unknown)
+}
 enum Presentation {
     Loading,
     Snapshot {
@@ -420,10 +429,12 @@ impl OperatorApp {
             ComputerPresentation::Observed(value) => value,
             _ => ComputerUseState::Unverified,
         };
-        if self.computer_active_action == Some(ManagementAction::Begin)
-            && self.computer_observation.is_none()
-            && ui.button("Check session state").clicked()
-        {
+        let can_recheck = session_state_recheck_eligible(
+            self.computer_active_action,
+            self.computer_outcome_unknown,
+            self.computer_observation.is_some(),
+        );
+        if can_recheck && ui.button("Check session state").clicked() {
             self.refresh_computer(ctx);
         }
         if emergency_stop_eligible(
@@ -909,6 +920,22 @@ mod tests {
         assert!(app.receiver.is_none(), "repaint must not poll the backend");
     }
 
+    #[test]
+    fn read_only_recheck_survives_uncertain_native_result() {
+        assert!(session_state_recheck_eligible(None, true, false));
+        assert!(session_state_recheck_eligible(
+            Some(ManagementAction::Begin),
+            false,
+            false
+        ));
+        assert!(!session_state_recheck_eligible(None, false, false));
+        assert!(!session_state_recheck_eligible(None, true, true));
+        assert!(!session_state_recheck_eligible(
+            Some(ManagementAction::Stop),
+            false,
+            false
+        ));
+    }
     #[test]
     fn stop_remains_eligible_during_begin_and_unknown_session_state() {
         assert!(!emergency_stop_eligible(

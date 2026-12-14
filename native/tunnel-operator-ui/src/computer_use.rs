@@ -74,6 +74,7 @@ impl ComputerUseState {
             (S::Missing, S::Missing) => Self::NotConfigured,
             (S::Stopped, S::Stopped) => Self::Prepared,
             (S::Running, S::Running | S::Stopped) => Self::ServiceRunning,
+            (S::Stopped, S::Running) => Self::ServiceRunning,
             _ => Self::Partial,
         }
     }
