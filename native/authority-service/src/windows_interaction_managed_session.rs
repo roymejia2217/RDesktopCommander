@@ -121,9 +121,7 @@ impl VerifiedPair {
         let host = manager
             .open_service(
                 HOST,
-                ServiceAccess::QUERY_CONFIG
-                    | ServiceAccess::QUERY_STATUS
-                    | ServiceAccess::STOP,
+                ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
             )
             .map_err(|_| IdentityDenied)?;
         let host_sid = windows_token::interaction_host_sid().map_err(|_| IdentityDenied)?;
