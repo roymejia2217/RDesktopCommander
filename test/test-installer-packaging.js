@@ -545,6 +545,10 @@ test('installed managed Windows egui shortcut is tested under the limited SID be
   assert.match(uiTest, /UseShellExecute = true/);
   assert.match(uiTest, /E_UI_ACCEPTANCE_CANCEL_MUST_NOT_SURVIVE_RESTART/);
   assert.match(uiTest, /E_UI_ACCEPTANCE_RESTART_SHORTCUT_IMAGE_CHANGED/);
+  assert.match(child, /RDC_EGUI_ACCEPTANCE_EXPECTED_SID = \$ExpectedSid/);
+  assert.match(uiTest, /WindowsIdentity[.]GetCurrent\(\)/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_RUNNING_AS_WRONG_SID/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_ADMINISTRATOR_TOKEN_REFUSED/);
   const upload = workflow.jobs['portable-acceptance'].steps.find(s =>
     s.id === 'egui_installed_uia3_evidence');
   assert.ok(upload, 'mandatory pinned evidence step missing');

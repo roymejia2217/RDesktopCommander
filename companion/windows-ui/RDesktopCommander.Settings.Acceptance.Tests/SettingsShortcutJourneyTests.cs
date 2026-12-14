@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Principal;
 using FlaUI.Core;
 using FlaUI.Core.Tools;
 using FlaUI.UIA3;
@@ -25,6 +26,19 @@ public sealed class SettingsShortcutJourneyTests
     {
         Assert.IsTrue(Environment.UserInteractive && Process.GetCurrentProcess().SessionId > 0,
             "E_UI_ACCEPTANCE_INTERACTIVE_DESKTOP_REQUIRED");
+        var expectedSid = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_EXPECTED_SID");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(expectedSid),
+            "E_UI_ACCEPTANCE_EXPECTED_SID_MISSING");
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            Assert.AreEqual(expectedSid, identity.User?.Value,
+                "E_UI_ACCEPTANCE_RUNNING_AS_WRONG_SID");
+            Assert.IsTrue(identity.IsAuthenticated && !identity.IsSystem,
+                "E_UI_ACCEPTANCE_UNTRUSTED_WINDOWS_PRINCIPAL");
+            Assert.IsFalse(new WindowsPrincipal(identity).IsInRole(
+                WindowsBuiltInRole.Administrator),
+                "E_UI_ACCEPTANCE_ADMINISTRATOR_TOKEN_REFUSED");
+        }
         _mode = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_MODE") ?? "";
         Assert.IsTrue(_mode is "managed" or "standard",
             "E_UI_ACCEPTANCE_INSTALLED_MODE_REQUIRED");

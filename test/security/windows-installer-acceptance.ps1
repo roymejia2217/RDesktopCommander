@@ -103,6 +103,8 @@ if (!(Test-Path -LiteralPath $InstallerPath -PathType Leaf) -or
 }
 Set-Alias -Name node -Value $NodeExecutable -Scope Script
 $env:JDC_CANDIDATE_SOURCE_SHA = $ExpectedCommit
+# Bind the real MSTest process to the independently verified disposable SID.
+$env:RDC_EGUI_ACCEPTANCE_EXPECTED_SID = $ExpectedSid
 $version = $ExpectedVersion
 if ($ManagedUiAcceptance) {
   $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'
