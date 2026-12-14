@@ -499,6 +499,13 @@ test('isolated Windows settings UIA3 compiles from a writable verified copy and 
   assert.match(lifecycle, /--results-directory \$EguiEvidenceDirectory/);
   assert.match(lifecycle, /TestCategory=InstalledShortcut/);
   assert.match(lifecycle, /E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL/);
+  const strictCounts = (label) => {
+    const matches = lifecycle.match(new RegExp(String.raw`\$counters\.${label} -ne '2'`, 'g')) ?? [];
+    assert.equal(matches.length, 2, `standard and managed ${label} UIA3 counts must both require two`);
+  };
+  strictCounts('total');
+  strictCounts('executed');
+  strictCounts('passed');
   assert.match(workflow, /Preserve installed egui UIA3 acceptance report/);
   assert.match(workflow, /if-no-files-found: warn/);
 });

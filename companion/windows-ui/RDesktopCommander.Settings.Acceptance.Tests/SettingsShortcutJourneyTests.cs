@@ -168,4 +168,62 @@ public sealed class SettingsShortcutJourneyTests
         _controls.Activate("Diagnostics");
         _controls.Activate("Tunnel");
     }
+    [TestMethod]
+    [TestCategory("InstalledShortcut")]
+    public void InstalledSettingsRefreshesAllTabsWithoutCreatingAuthorization()
+    {
+        Assert.IsNotNull(_controls);
+        _controls.Required("Tunnel");
+        _controls.Activate("Refresh");
+        _controls.Activate("Diagnostics");
+
+        var refreshReady = Retry.WhileNull(
+            () => _controls.Find("Refresh") is { Current.IsEnabled: true } ? "ready" : null,
+            timeout: TimeSpan.FromSeconds(20),
+            interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(refreshReady.Success,
+            "E_UI_ACCEPTANCE_INSTALLED_REFRESH_DISABLED");
+        _controls.Activate("Refresh");
+        _controls.Activate("Computer Use");
+        var computerRefreshReady = Retry.WhileNull(
+            () => _controls.Find("Refresh") is { Current.IsEnabled: true } ? "ready" : null,
+            timeout: TimeSpan.FromSeconds(20),
+            interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(computerRefreshReady.Success,
+            "E_UI_ACCEPTANCE_COMPUTER_REFRESH_DISABLED");
+        _controls.Activate("Refresh");
+
+        if (_mode == "managed")
+        {
+            var state = Retry.WhileNull(
+                () => new[] { "Not configured", "Prepared", "Service running" }
+                    .FirstOrDefault(label => _controls.Find(label) is not null),
+                timeout: TimeSpan.FromSeconds(20),
+                interval: TimeSpan.FromMilliseconds(150));
+            Assert.IsTrue(state.Success && state.Result is not null,
+                "E_UI_ACCEPTANCE_MANAGED_REFRESH_STATE_UNVERIFIED");
+            _controls.Required("Local setup:");
+            Assert.IsNull(_controls.Find("Confirm local change"),
+                "E_UI_ACCEPTANCE_REFRESH_MUST_NOT_OPEN_PRIVILEGED_CONFIRMATION");
+        }
+        else
+        {
+            _controls.Required("Computer Use needs the managed Windows installation.");
+            foreach (var forbidden in new[]
+            {
+                "Prepare Computer Use", "Find windows", "Start approved session",
+                "Stop session", "Remove Computer Use", "Confirm local change"
+            })
+            {
+                Assert.IsNull(_controls.Find(forbidden),
+                    $"E_UI_ACCEPTANCE_STANDARD_REFRESH_EXPOSED_CONTROL: {forbidden}");
+            }
+        }
+
+        _controls.Activate("Diagnostics");
+        _controls.Required("Refresh");
+        _controls.Activate("Tunnel");
+        _controls.Required("Refresh");
+        // TestCleanup must still close the native HWND and observe the process exit.
+    }
 }
