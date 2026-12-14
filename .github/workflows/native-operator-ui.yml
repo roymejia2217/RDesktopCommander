@@ -96,8 +96,8 @@ jobs:
           $ns = [Xml.XmlNamespaceManager]::new($report.NameTable)
           $ns.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
           $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
-          if ($null -eq $counters -or $counters.total -ne '1' -or
-              $counters.executed -ne '1' -or $counters.passed -ne '1' -or
+          if ($null -eq $counters -or $counters.total -ne '2' -or
+              $counters.executed -ne '2' -or $counters.passed -ne '2' -or
               $counters.failed -ne '0') { throw 'E_EGUI_TEST_OUTCOME_INCOMPLETE' }
           Write-Output 'E_EGUI_REAL_WINDOW_NAVIGATION_PASS'
 
