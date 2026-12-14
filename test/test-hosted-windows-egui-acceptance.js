@@ -20,8 +20,9 @@ test('Windows native UI CI executes source FlaUI acceptance with exact TRX proof
   assert.match(actual.run, /dotnet restore .*--locked-mode/);
   assert.match(actual.run, /dotnet test .*TestCategory=SourceNavigation/);
   assert.match(actual.run, /egui-settings-uia3[.]trx/);
-  assert.match(actual.run, /counters[.]total -ne '1'/);
-  assert.match(actual.run, /counters[.]passed -ne '1'/);
+  assert.match(actual.run, /counters[.]total -ne '2'/);
+  assert.match(actual.run, /counters[.]executed -ne '2'/);
+  assert.match(actual.run, /counters[.]passed -ne '2'/);
   assert.match(actual.run, /counters[.]failed -ne '0'/);
   assert.ok(steps.indexOf(actual) > steps.findIndex(step => step.name === 'Build native read-only frontend without publishing'));
 });
