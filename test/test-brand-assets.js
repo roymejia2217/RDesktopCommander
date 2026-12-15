@@ -49,3 +49,22 @@ for (const path of expected) {
     );
   });
 }
+
+test('installers and native viewport reference the governed brand assets', async () => {
+  const windows = await readFile(new URL('../packaging/windows/RDesktopCommander.iss', root), 'utf8');
+  const linux = await readFile(new URL('../packaging/linux/nfpm.yaml', root), 'utf8');
+  const desktop = await readFile(new URL('../packaging/linux/jdc-tunnel-operator.desktop', root), 'utf8');
+  const native = await readFile(new URL('../native/tunnel-operator-ui/src/main.rs', root), 'utf8');
+  assert.ok(windows.includes('SetupIconFile={#SourcePath}..\\..\\branding\\exports\\windows\\rdc-app-icon.ico'));
+  assert.ok(windows.includes('UninstallDisplayIcon={app}\\rdc-app-icon.ico'));
+  assert.ok(windows.includes('Source: "{#SourcePath}..\\..\\branding\\exports\\windows\\rdc-app-icon.ico"; DestDir: "{app}"'));
+  const shortcuts = windows.split(/\r?\n/).filter(line => line.startsWith('Name: "{') && line.includes('Filename:'));
+  assert.equal(shortcuts.length, 3);
+  for (const shortcut of shortcuts) {
+    assert.ok(shortcut.includes('IconFilename: "{app}\\rdc-app-icon.ico"'));
+  }
+  assert.match(linux, /src: \.\/branding\/exports\/svg\/rdc-app-icon\.svg\s+dst: \/usr\/share\/icons\/hicolor\/scalable\/apps\/jdc-tunnel-operator\.svg/);
+  assert.match(desktop, /^Icon=jdc-tunnel-operator\r?$/m);
+  assert.ok(native.includes('../../../branding/exports/png/rdc-app-icon-64.png'));
+  assert.ok(native.includes('.with_icon(application_icon())'));
+});

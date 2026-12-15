@@ -102,6 +102,42 @@ if (!(Test-Path -LiteralPath $InstallerPath -PathType Leaf) -or
 Set-Alias -Name node -Value $NodeExecutable -Scope Script
 $env:JDC_CANDIDATE_SOURCE_SHA = $ExpectedCommit
 $version = $ExpectedVersion
+function Assert-InstalledBrandIcon {
+  param(
+    [Parameter(Mandatory)][string]$InstallRoot,
+    [Parameter(Mandatory)][string[]]$ShortcutPaths
+  )
+  $source = Join-Path $PSScriptRoot '../../branding/exports/windows/rdc-app-icon.ico'
+  $icon = Join-Path $InstallRoot 'rdc-app-icon.ico'
+  foreach ($path in @($source, $icon)) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or
+        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'E_INSTALLER_BRAND_ICON_MISSING'
+    }
+  }
+  if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne
+      (Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash) {
+    throw 'E_INSTALLER_BRAND_ICON_DIGEST_MISMATCH'
+  }
+  $shell = New-Object -ComObject WScript.Shell
+  try {
+    foreach ($path in $ShortcutPaths) {
+      if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw 'E_INSTALLER_BRAND_SHORTCUT_MISSING'
+      }
+      $shortcut = $shell.CreateShortcut($path)
+      try {
+        $location = [Environment]::ExpandEnvironmentVariables([string]$shortcut.IconLocation)
+        if ($location -notmatch '^(.*),\s*0$' -or
+            [IO.Path]::GetFullPath($Matches[1].Trim('"')) -ine [IO.Path]::GetFullPath($icon)) {
+          throw 'E_INSTALLER_BRAND_SHORTCUT_ICON_MISMATCH'
+        }
+      } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+    }
+  } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+  Write-Output 'WINDOWS_INSTALLED_BRAND_ICON=PASS'
+}
+
 if ($ProtectedInstallRoot) {
   # The host supplies only the fixed machine-wide candidate root. The caller
   # has already been bound to a real, separate non-administrator token.
@@ -342,7 +378,7 @@ public static class JdcInstallerAccessProbe {
       'interaction-operator','interaction-operator\RDesktopCommander.InteractionOperator.exe',
       'interaction-operator\RDesktopCommander.IssuedInteractionOperator.exe',
       'interaction-commission','interaction-commission\RDesktopCommander.InteractionCommission.exe',
-      'tools\tunnel-client\tunnel-client.exe','operator-ui-manifest.json','unins000.exe','unins000.dat')) {
+      'tools\tunnel-client\tunnel-client.exe','operator-ui-manifest.json','rdc-app-icon.ico','unins000.exe','unins000.dat')) {
     $item = Get-Item -LiteralPath (Join-Path $expectedRoot $relative) -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
       throw 'E_PROTECTED_INSTALL_REPARSE_COMPONENT'
@@ -452,6 +488,9 @@ public static class JdcInstallerAccessProbe {
       }
     } finally { $process.Dispose() }
   }
+  $managedShortcut = Join-Path ([Environment]::GetFolderPath(
+    [Environment+SpecialFolder]::CommonPrograms)) 'RDesktopCommander Managed Candidate - Tunnel Operator.lnk'
+  Assert-InstalledBrandIcon -InstallRoot $expectedRoot -ShortcutPaths @($managedShortcut)
   Write-Output 'WINDOWS_PROTECTED_COMMISSION_NONINTERACTIVE_REFUSED=PASS'
   Write-Output 'WINDOWS_PROTECTED_INSTALL_CUSTODY=PASS'
   exit 0
@@ -575,6 +614,7 @@ if ([IO.Path]::GetFullPath($registered.InstallLocation).TrimEnd('\') -ine [IO.Pa
 if (!(Test-Path $launcher) -or !(Test-Path $operatorShortcut)) {
   throw 'Installed Windows launcher shortcuts missing'
 }
+Assert-InstalledBrandIcon -InstallRoot $target -ShortcutPaths @($launcher, $operatorShortcut)
 $tasksAfterInstall = @(Get-ScheduledTask | Where-Object { $_.TaskName -match 'RDesktop|Desktop Commander' } |
   Sort-Object TaskName | ForEach-Object { $_.TaskName + '|' + $_.Actions[0].Execute })
 if (($tasksAfterInstall -join '|') -ne ($taskNamesBefore -join '|')) {
@@ -652,6 +692,7 @@ if ($ownedProcesses.Count -ne 0) { throw 'JDC process remains after uninstall' }
 Remove-Item -LiteralPath $profileSentinel -Force
 if (Test-Path -LiteralPath $gui) { throw 'GUI remains after uninstall' }
 if (Test-Path -LiteralPath $uiManifest) { throw 'GUI manifest remains after uninstall' }
+if (Test-Path -LiteralPath (Join-Path $target 'rdc-app-icon.ico')) { throw 'E_INSTALLER_BRAND_ICON_REMAINS' }
 if (Test-Path -LiteralPath (Join-Path $target 'licenses/operator-ui')) { throw 'Native UI license notices remain after uninstall' }
 
 Write-Output 'WINDOWS_ISOLATED_PRINCIPAL_INSTALL_UNINSTALL=PASS'

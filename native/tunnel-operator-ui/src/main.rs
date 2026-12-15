@@ -296,6 +296,13 @@ impl eframe::App for OperatorApp {
     }
 }
 
+fn application_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../../branding/exports/png/rdc-app-icon-64.png"
+    ))
+    .expect("validated embedded RDC application icon")
+}
+
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match startup_mode(&args) {
@@ -331,6 +338,7 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title("RDesktopCommander - Tunnel Operator")
+            .with_icon(application_icon())
             .with_inner_size([930.0, 640.0])
             .with_min_inner_size([650.0, 460.0]),
         ..Default::default()
@@ -351,6 +359,15 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    #[test]
+    fn embedded_application_icon_decodes_to_expected_rgba_dimensions() {
+        let icon = application_icon();
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 0));
+        assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 255));
+    }
 
     fn sample() -> Overview {
         jdc_tunnel_operator_ui::parse_overview(

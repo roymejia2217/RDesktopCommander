@@ -58,6 +58,8 @@ OutputBaseFilename=UNPUBLISHED-jdc-installer-win32-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile={#SourcePath}..\..\branding\exports\windows\rdc-app-icon.ico
+UninstallDisplayIcon={app}\rdc-app-icon.ico
 CloseApplications=no
 #ifdef JDC_PROTECTED_INSTALL
 UninstallDisplayName=RDesktopCommander Managed Candidate
@@ -69,6 +71,7 @@ LicenseFile={#InputDir}\LICENSE
 [Files]
 Source: "{#InputDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourcePath}jdc.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}..\..\branding\exports\windows\rdc-app-icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#TunnelClientSource}\*"; DestDir: "{app}\tools\tunnel-client"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#OperatorUiDir}\jdc-tunnel-operator-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#OperatorUiDir}\operator-ui-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -93,10 +96,10 @@ Name: "computeruse"; Description: "Preparar Computer Use en este equipo (necesit
 
 [Icons]
 #ifdef JDC_PROTECTED_INSTALL
-Name: "{commonprograms}\RDesktopCommander Managed Candidate - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
+Name: "{commonprograms}\RDesktopCommander Managed Candidate - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"; IconFilename: "{app}\rdc-app-icon.ico"
 #else
-Name: "{userprograms}\RDesktopCommander (MCP console)"; Filename: "{app}\jdc.cmd"; WorkingDir: "{app}"
-Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\RDesktopCommander (MCP console)"; Filename: "{app}\jdc.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\rdc-app-icon.ico"
+Name: "{userprograms}\RDesktopCommander - Tunnel Operator"; Filename: "{app}\jdc-tunnel-operator-ui.exe"; WorkingDir: "{app}"; IconFilename: "{app}\rdc-app-icon.ico"
 #endif
 
 #ifdef JDC_PROTECTED_INSTALL

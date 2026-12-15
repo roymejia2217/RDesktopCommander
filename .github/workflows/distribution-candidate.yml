@@ -96,7 +96,7 @@ jobs:
       # Match the serial policy of verify:push for bounded OS process probes.
       # Do not let parallel test files contend for PowerShell startup.
       - name: Run distribution security tests
-        run: node --test --test-concurrency=1 test/distribution-candidate.test.js test/test-native-portable-gate.js test/test-no-napi-portable-gate.cjs test/test-tunnel-client-release.js test/test-installer-packaging.js test/test-windows-operator-ui-bundle.js test/test-windows-protected-installation.js
+        run: node --test --test-concurrency=1 test/distribution-candidate.test.js test/test-native-portable-gate.js test/test-no-napi-portable-gate.cjs test/test-tunnel-client-release.js test/test-installer-packaging.js test/test-windows-operator-ui-bundle.js test/test-windows-protected-installation.js test/test-brand-assets.js
 
       - name: Keep only locked runtime dependencies
         run: npm prune --omit=dev --ignore-scripts --no-audit --no-fund
@@ -515,6 +515,7 @@ jobs:
           dpkg-deb --contents "$deb" | grep -F '/usr/bin/jdc' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/opt/r-desktop-commander/jdc-tunnel-operator-ui' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/usr/share/applications/jdc-tunnel-operator.desktop' >/dev/null
+          dpkg-deb --contents "$deb" | grep -F '/usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg' >/dev/null
           sudo dpkg -i "$deb"
           assert_linux_host_boundary
           assert_no_linux_package_process
@@ -540,6 +541,8 @@ jobs:
           test -x /opt/r-desktop-commander/jdc-tunnel-operator-ui
           test -f /opt/r-desktop-commander/operator-ui-manifest.json
           test -f /usr/share/applications/jdc-tunnel-operator.desktop
+          grep -Fx 'Icon=jdc-tunnel-operator' /usr/share/applications/jdc-tunnel-operator.desktop
+          cmp branding/exports/svg/rdc-app-icon.svg /usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg
           node scripts/operator-ui-bundle.mjs verify-installed /opt/r-desktop-commander "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
           /opt/r-desktop-commander/jdc-tunnel-operator-ui --check-installation
           # Exercise the real installed tunnel-client using the upstream
@@ -578,6 +581,7 @@ jobs:
           test ! -e /opt/r-desktop-commander/jdc-tunnel-operator-ui
           test ! -e /opt/r-desktop-commander/operator-ui-manifest.json
           test ! -e /usr/share/applications/jdc-tunnel-operator.desktop
+          test ! -e /usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg
 
       - name: Retain unpublished installer candidates
         id: installer_artifact_upload

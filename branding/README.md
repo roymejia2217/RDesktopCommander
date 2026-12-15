@@ -24,7 +24,7 @@ Keep the square icon aspect ratio and transparent outer margin. Do not stretch o
 - Refresh `manifest.json` with byte lengths, SHA-256 and Git blob IDs of the exact exported/source files. VectorCraft may add timestamp metadata; byte identity across separate exports is not asserted. Review rendered pixels and source geometry, not just filenames.
 - Run `node --test test/test-brand-assets.js` to verify the exact inventory and asset hashes before submitting changes. Preserve byte identity on checkout across operating systems.
 - Change colors through `tokens/rdc.tokens.json` and the original editable documents in the same reviewed change. Do not duplicate theme literals in application views.
-- Integration with the installer, executable resources, Linux desktop entry and egui theme is a separate acceptance gate; this asset package does not yet alter the shipped runtime.
+- The Windows installer and installed shortcuts use the governed ICO, the native viewport embeds the governed PNG, and Linux installs the governed SVG under hicolor. Native PE file resources and egui theme integration remain separate acceptance gates. No runtime release is implied by the asset package.
 
 ## Application design contract
 
