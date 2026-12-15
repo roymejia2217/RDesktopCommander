@@ -110,26 +110,34 @@ jobs:
           if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
             throw 'E_DESKTOP_SCOPE_INTERACTIVE_RUNNER_REQUIRED'
           }
-          $fixtureProject = 'companion/windows-ui/RDesktopCommander.InteractionFixture/RDesktopCommander.InteractionFixture.csproj'
-          $fixtureOutput = Join-Path (Join-Path $env:RUNNER_TEMP 'rdc-desktop-cross-process') 'bin'
-          # The independent WinForms fixture emits a real native foreground
-          # witness to its parent/results directory. Prepare only this isolated
-          # CI-owned directory; a missing witness must never become a PASS.
-          $fixtureWitness = Join-Path (Split-Path $fixtureOutput -Parent) 'results'
-          New-Item -Path $fixtureWitness -ItemType Directory -Force | Out-Null
-          dotnet restore $fixtureProject --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_FIXTURE_RESTORE_FAILED' }
-          dotnet publish $fixtureProject -c Release --no-restore -o $fixtureOutput
-          if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_FIXTURE_PUBLISH_FAILED' }
-          $env:RDC_DESKTOP_CROSS_PROCESS_FIXTURE_EXE = Join-Path $fixtureOutput 'RDesktopCommander.InteractionFixture.exe'
-          if (!(Test-Path -LiteralPath $env:RDC_DESKTOP_CROSS_PROCESS_FIXTURE_EXE -PathType Leaf)) {
-            throw 'E_DESKTOP_FIXTURE_EXECUTABLE_MISSING'
+          # Run the .NET SDK from the reviewed global.json directory.
+          # setup-dotnet installs it, but SDK selection is based on cwd, not the
+          # project path; a root-cwd restore can drift implicit ILLink.Tasks.
+          Push-Location 'companion/windows-ui'
+          try {
+            $fixtureProject = 'RDesktopCommander.InteractionFixture/RDesktopCommander.InteractionFixture.csproj'
+            $fixtureOutput = Join-Path (Join-Path $env:RUNNER_TEMP 'rdc-desktop-cross-process') 'bin'
+            # The independent WinForms fixture emits a real native foreground
+            # witness to its parent/results directory. Prepare only this isolated
+            # CI-owned directory; a missing witness must never become a PASS.
+            $fixtureWitness = Join-Path (Split-Path $fixtureOutput -Parent) 'results'
+            New-Item -Path $fixtureWitness -ItemType Directory -Force | Out-Null
+            dotnet restore $fixtureProject --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_FIXTURE_RESTORE_FAILED' }
+            dotnet publish $fixtureProject -c Release --no-restore -o $fixtureOutput
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_FIXTURE_PUBLISH_FAILED' }
+            $env:RDC_DESKTOP_CROSS_PROCESS_FIXTURE_EXE = Join-Path $fixtureOutput 'RDesktopCommander.InteractionFixture.exe'
+            if (!(Test-Path -LiteralPath $env:RDC_DESKTOP_CROSS_PROCESS_FIXTURE_EXE -PathType Leaf)) {
+              throw 'E_DESKTOP_FIXTURE_EXECUTABLE_MISSING'
+            }
+            $project = 'DesktopCommander.UiBridge.Tests/DesktopCommander.UiBridge.Tests.csproj'
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_RESTORE_FAILED' }
+            dotnet test $project -c Release --no-restore --filter 'FullyQualifiedName~DesktopScopeOwnerTests|FullyQualifiedName~DesktopCrossProcessJourneyTests' --logger 'trx;LogFileName=desktop-scope-uia3.trx'
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_REAL_UIA3_FAILED' }
+          } finally {
+            Pop-Location
           }
-          $project = 'companion/windows-ui/DesktopCommander.UiBridge.Tests/DesktopCommander.UiBridge.Tests.csproj'
-          dotnet restore $project --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_RESTORE_FAILED' }
-          dotnet test $project -c Release --no-restore --filter 'FullyQualifiedName~DesktopScopeOwnerTests|FullyQualifiedName~DesktopCrossProcessJourneyTests' --logger 'trx;LogFileName=desktop-scope-uia3.trx'
-          if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_REAL_UIA3_FAILED' }
           $results = 'companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults'
           $reports = @(Get-ChildItem -LiteralPath $results -Filter 'desktop-scope-uia3.trx' -File)
           if ($reports.Count -ne 1) { throw 'E_DESKTOP_SCOPE_REPORT_MISSING' }

@@ -166,8 +166,8 @@ if ($ManagedUiAcceptance) {
     $ns = [Xml.XmlNamespaceManager]::new($trx.NameTable)
     $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
     $counters = $trx.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
-    if ($null -eq $counters -or $counters.total -ne '3' -or
-        $counters.executed -ne '3' -or $counters.passed -ne '3' -or
+    if ($null -eq $counters -or $counters.total -ne '4' -or
+        $counters.executed -ne '4' -or $counters.passed -ne '4' -or
         $counters.failed -ne '0' -or $counters.notExecuted -ne '0') {
       throw 'E_PROTECTED_MANAGED_UIA3_REPORT_INCOMPLETE'
     }
@@ -758,8 +758,8 @@ try {
   $namespace = [Xml.XmlNamespaceManager]::new($report.NameTable)
   $namespace.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
   $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $namespace)
-  if ($null -eq $counters -or $counters.total -ne '3' -or
-      $counters.executed -ne '3' -or $counters.passed -ne '3' -or
+  if ($null -eq $counters -or $counters.total -ne '4' -or
+      $counters.executed -ne '4' -or $counters.passed -ne '4' -or
       $counters.failed -ne '0' -or $counters.notExecuted -ne '0') {
     throw 'E_EGUI_INSTALLED_TEST_REPORT_INCOMPLETE'
   }

@@ -243,6 +243,58 @@ public sealed class SettingsShortcutJourneyTests
 
     [TestMethod]
     [TestCategory("InstalledShortcut")]
+    public void InstalledNativeWindowMinimizesRestoresAndNavigatesWithoutLosingSettings()
+    {
+        Assert.IsNotNull(_process);
+        Assert.IsNotNull(_controls);
+        Assert.IsTrue(_nativeWindowVerified, "The installed shortcut must own a real HWND.");
+        _process.Refresh();
+        var handle = _process.MainWindowHandle;
+        Assert.AreNotEqual(nint.Zero, handle, "E_UI_ACCEPTANCE_NATIVE_WINDOW_HANDLE_MISSING");
+        var root = System.Windows.Automation.AutomationElement.FromHandle(handle);
+        Assert.AreEqual(_process.Id, root.Current.ProcessId);
+        Assert.IsTrue(root.TryGetCurrentPattern(
+            System.Windows.Automation.WindowPattern.Pattern, out var pattern),
+            "E_UI_ACCEPTANCE_NATIVE_WINDOW_PATTERN_MISSING");
+        var window = (System.Windows.Automation.WindowPattern)pattern;
+        Assert.IsTrue(window.Current.CanMinimize, "E_UI_ACCEPTANCE_NATIVE_WINDOW_MINIMIZE_UNAVAILABLE");
+        Assert.IsTrue(window.Current.CanMaximize, "E_UI_ACCEPTANCE_NATIVE_WINDOW_MAXIMIZE_UNAVAILABLE");
+
+        void RequireState(System.Windows.Automation.WindowVisualState desired, string code)
+        {
+            var observed = Retry.WhileNull(
+                () => window.Current.WindowVisualState == desired ? "observed" : null,
+                timeout: TimeSpan.FromSeconds(8),
+                interval: TimeSpan.FromMilliseconds(150));
+            Assert.IsTrue(observed.Success, code);
+        }
+
+        window.SetWindowVisualState(System.Windows.Automation.WindowVisualState.Minimized);
+        RequireState(System.Windows.Automation.WindowVisualState.Minimized,
+            "E_UI_ACCEPTANCE_NATIVE_MINIMIZE_NOT_OBSERVED");
+        window.SetWindowVisualState(System.Windows.Automation.WindowVisualState.Normal);
+        RequireState(System.Windows.Automation.WindowVisualState.Normal,
+            "E_UI_ACCEPTANCE_NATIVE_RESTORE_NOT_OBSERVED");
+        window.SetWindowVisualState(System.Windows.Automation.WindowVisualState.Maximized);
+        RequireState(System.Windows.Automation.WindowVisualState.Maximized,
+            "E_UI_ACCEPTANCE_NATIVE_MAXIMIZE_NOT_OBSERVED");
+        window.SetWindowVisualState(System.Windows.Automation.WindowVisualState.Normal);
+        RequireState(System.Windows.Automation.WindowVisualState.Normal,
+            "E_UI_ACCEPTANCE_NATIVE_FINAL_RESTORE_NOT_OBSERVED");
+
+        // Real provider navigation must survive native WindowPattern changes.
+        _controls.Activate("Computer Use");
+        _controls.Activate("Diagnostics");
+        _controls.Required("Refresh");
+        _controls.Activate("Tunnel");
+        _controls.Required("Refresh");
+        Assert.IsFalse(_process.HasExited,
+            "Native window state changes must not terminate installed Settings.");
+        // TestCleanup verifies a real Win32 close and the terminal process exit.
+    }
+
+    [TestMethod]
+    [TestCategory("InstalledShortcut")]
     public void InstalledSettingsCancellationSurvivesRealShortcutRelaunch()
     {
         Assert.IsNotNull(_controls);

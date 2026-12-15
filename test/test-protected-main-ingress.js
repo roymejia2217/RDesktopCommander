@@ -138,8 +138,9 @@ test('remote Computer Use STOP retires only native lease, rejects forged argumen
       const tools=(await client.listTools()).tools;
       assert.equal(tools.filter(t=>t.name==='computer_session_stop').length,1);
       assert.equal(tools.find(t=>t.name==='computer_session_stop').annotations.readOnlyHint,false);
-      const idle=await tool(client,'computer_session_stop',{});
-      assert.equal(idle.structuredContent.status,'notActive');
+      const idle=await client.callTool({name:'computer_session_stop'});
+      assert.equal(idle.structuredContent.status,'notActive',
+        'MCP permits omitting arguments for the empty STOP request schema');
       ingress.admit({signal:new AbortController().signal,
         execute:async()=>{submissions++;return {status:'applied'}},
         close(){closes++}});

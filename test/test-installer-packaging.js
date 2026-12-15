@@ -500,8 +500,8 @@ test('isolated Windows settings UIA3 compiles from a writable verified copy and 
   assert.match(lifecycle, /TestCategory=InstalledShortcut/);
   assert.match(lifecycle, /E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL/);
   const strictCounts = (label) => {
-    const matches = lifecycle.match(new RegExp(String.raw`\$counters\.${label} -ne '3'`, 'g')) ?? [];
-    assert.equal(matches.length, 2, `standard and managed ${label} UIA3 counts must both require three`);
+    const matches = lifecycle.match(new RegExp(String.raw`\$counters\.${label} -ne '4'`, 'g')) ?? [];
+    assert.equal(matches.length, 2, `standard and managed ${label} UIA3 counts must both require four`);
   };
   strictCounts('total');
   strictCounts('executed');

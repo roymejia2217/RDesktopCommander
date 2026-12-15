@@ -102,7 +102,7 @@ export function createMainChannelComputerGateway() {
     const stop = async (args: unknown): Promise<ServerResult> => {
         // Remote STOP can only retire an existing native owner. It never
         // creates a grant, chooses an OS service, or invokes UIA input.
-        if (!ComputerSessionStopSchema.safeParse(args).success) {
+        if (!ComputerSessionStopSchema.safeParse(args === undefined ? {} : args).success) {
             return denied('E_COMPUTER_INVALID_REQUEST');
         }
         if (shutdownUnverified) return denied('E_COMPUTER_SHUTDOWN_UNVERIFIED');
