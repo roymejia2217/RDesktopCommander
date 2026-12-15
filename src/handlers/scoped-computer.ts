@@ -83,7 +83,12 @@ export function createScopedComputerDispatcher(operation: ScopedComputerOperatio
                 if (!action) throw new Error('unexpected reply');
                 return success({ status: 'applied' });
             }
-            if (reply.data.status === 'outcomeUnknown') {
+            if (reply.data.status === 'outcomeUnknown' ||
+                (action && reply.data.status === 'desktopUnavailable')) {
+                // Only a read-only inspection can safely report a temporarily
+                // absent foreground. After a native action has entered, no
+                // desktop-unavailable response can prove it had zero effect.
+                // Retire the entire issued lease rather than replaying input.
                 retired = true;
                 return failure('E_COMPUTER_OUTCOME_UNKNOWN');
             }

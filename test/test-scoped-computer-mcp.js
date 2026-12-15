@@ -368,6 +368,42 @@ test('official MCP client gets a typed desktop-unavailable result without losing
   assert.equal(retired, 1);
 });
 
+test('native desktopUnavailable after UIA action is uncertain and cannot be replayed on the same lease', async () => {
+  const { createIssuedScopedComputerSession } = await import('../dist/handlers/scoped-computer.js');
+  const gateway = createMainChannelComputerGateway();
+  const toNative = new PassThrough();
+  const fromNative = new PassThrough();
+  let submissions = 0;
+  let retired = 0;
+  toNative.on('data', frame => {
+    const request = JSON.parse(frame.subarray(4).toString('utf8'));
+    assert.equal(request.method, 'act');
+    submissions++;
+    const payload = Buffer.from(JSON.stringify({ status: 'desktopUnavailable' }));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(payload.length);
+    fromNative.write(Buffer.concat([header, payload]));
+  });
+  const issued = createIssuedScopedComputerSession(fromNative, toNative, () => { retired++; });
+  gateway.admit(issued);
+  try {
+    await withClient(createMainChannelJdcServerFactory(gateway)(), async client => {
+      const action = await call(client, 'computer_interact', act);
+      assert.equal(action.structuredContent.error.code, 'E_COMPUTER_OUTCOME_UNKNOWN',
+        'Once an action enters the worker, a missing desktop cannot attest to zero side effects.');
+      assert.equal((await call(client, 'computer_interact', act)).structuredContent.error.code,
+        'E_COMPUTER_AUTHORITY_UNAVAILABLE', 'uncertain effect retires the exact lease');
+      assert.equal(submissions, 1, 'no retries after uncertain native action');
+      const ordinary = await call(client, 'tunnel_probe', { challenge: '1'.repeat(32) });
+      assert.equal(ordinary.structuredContent.challenge, '1'.repeat(32));
+    });
+  } finally {
+    await gateway.revoke();
+    issued.close();
+  }
+  assert.equal(retired, 1);
+});
+
 test('official MCP concurrent remote STOP cannot turn an in-flight UIA action into a confirmed success', async () => {
   const gateway = createMainChannelComputerGateway();
   const owner = new AbortController();
