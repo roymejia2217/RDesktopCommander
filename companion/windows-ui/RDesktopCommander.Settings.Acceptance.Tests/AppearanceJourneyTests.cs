@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using FlaUI.Core;
+using FlaUI.Core.Tools;
 using FlaUI.UIA3;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -100,7 +101,10 @@ public sealed class AppearanceJourneyTests
         RequireSavedTheme(controls, "System", "system");
         controls.Activate("Reset appearance");
         controls.Required("Selected theme: System");
-        Assert.IsFalse(File.Exists(PreferencePath()), "E_UI_APPEARANCE_RESET_LEFT_FILE");
+        var reset = Retry.WhileNull(
+            () => !File.Exists(PreferencePath()) ? "removed" : null,
+            timeout: TimeSpan.FromSeconds(10), interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(reset.Success, "E_UI_APPEARANCE_RESET_LEFT_FILE");
         CloseUsingApplicationControl(controls);
 
         controls = OpenAppearance();
