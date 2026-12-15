@@ -34,9 +34,15 @@ fn native_desktop_grant_has_exact_distinct_worker_wire_and_no_selected_window() 
     expected[..4].copy_from_slice(b"RDI2");
     expected[24..].copy_from_slice(&600u32.to_be_bytes());
     assert_eq!(desktop_grant_bytes(600).unwrap(), expected);
-    assert_ne!(desktop_grant_bytes(600).unwrap(), grant_bytes(42, 123, 256, 600).unwrap());
+    assert_ne!(
+        desktop_grant_bytes(600).unwrap(),
+        grant_bytes(42, 123, 256, 600).unwrap()
+    );
     for seconds in [0, 3601, u32::MAX] {
-        assert!(desktop_grant_bytes(seconds).is_err(), "must reject unbounded desktop grant");
+        assert!(
+            desktop_grant_bytes(seconds).is_err(),
+            "must reject unbounded desktop grant"
+        );
     }
     assert_eq!(&desktop_grant_bytes(1).unwrap()[4..24], &[0u8; 20]);
 }
