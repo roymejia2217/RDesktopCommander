@@ -66,9 +66,9 @@
     },
     {
       "path": "source/rdc-app-icon.vectorcraft",
-      "bytes": 43015,
-      "sha256": "9eedd295b90c735bc3dd1007ccacc48427fd7df1566695875ef9b9dec7c15892",
-      "gitBlob": "f26c64ee17bf4e6f55a35e1bf17f72816d178c13"
+      "bytes": 9302,
+      "sha256": "69ce0f8964e5ec8cf9a15f8340a428c733f6b2181a0f1b481692232ac4a9540b",
+      "gitBlob": "52018a6e27278342ab21b2715dd5a3955d49c01d"
     },
     {
       "path": "exports/svg/rdc-mark-dark.svg",
@@ -78,9 +78,9 @@
     },
     {
       "path": "source/rdc-mark-dark.vectorcraft",
-      "bytes": 36319,
-      "sha256": "3df7e0725300f23619cea156779072fb84753b4bb950ce687fc5e3b91985bc04",
-      "gitBlob": "331fdc269e5a5431435eba782caf45a6d949757f"
+      "bytes": 6828,
+      "sha256": "c39ef9e0e53e531c721912d6ef8b395dcbf4fe0beb7a30ab58939daa1d707a20",
+      "gitBlob": "4de500ce9a34a1269d0dc04d34f0d15c71ba3cec"
     },
     {
       "path": "exports/svg/rdc-mark-light.svg",
@@ -90,9 +90,9 @@
     },
     {
       "path": "source/rdc-mark-light.vectorcraft",
-      "bytes": 36380,
-      "sha256": "ffea99658b71d516fbbab2c991a443ac11120376839a5cd5f7f59ff08bea8601",
-      "gitBlob": "4e79fcb66e6befa8314fbd688db6d3d26c8c45b3"
+      "bytes": 6885,
+      "sha256": "a593d4befe1eeca2996e5c10462be00581338d69f2d9c34c737008975ac1bd9d",
+      "gitBlob": "88ce04266301202b9073499f2611ad65e5e32397"
     },
     {
       "path": "exports/svg/rdc-mark-mono.svg",
@@ -102,9 +102,9 @@
     },
     {
       "path": "source/rdc-mark-mono.vectorcraft",
-      "bytes": 36178,
-      "sha256": "6754b2a30e086b034dcb69177be8ae4737527400a8572380c9446329438aabfd",
-      "gitBlob": "975dbd1d38add057f410ee75e58893268be45ffa"
+      "bytes": 6707,
+      "sha256": "4b50a1a7ba45e416f9420fa620f9fa5c9fc7d97fce94657f25c0ea11a2e16eb9",
+      "gitBlob": "d7fd19a99f1251a0b27c0066de81212cce09824e"
     }
   ]
 }
