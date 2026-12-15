@@ -219,6 +219,25 @@ public sealed class SemanticActionSessionTests
     }
 
     [TestMethod]
+    public void NativeInspectDistinguishesAbsentDesktopSurfaceFromRevokedAuthority()
+    {
+        var request = System.Text.Encoding.UTF8.GetBytes(
+            """{"method":"inspect","maxDepth":3,"maxElements":16}""");
+        var unavailable = new SemanticActionProtocol(
+            (_, _) => throw new DesktopSurfaceUnavailableException(),
+            (_, _) => SemanticActionStatus.Applied);
+        Assert.AreEqual("desktopUnavailable",
+            unavailable.Dispatch(request, CancellationToken.None).Status,
+            "An installed but temporarily absent foreground desktop needs a typed, non-granting verdict.");
+
+        var denied = new SemanticActionProtocol(
+            (_, _) => throw new InvalidOperationException("private authority internals"),
+            (_, _) => SemanticActionStatus.Applied);
+        Assert.AreEqual("denied", denied.Dispatch(request, CancellationToken.None).Status,
+            "Unknown provider or authorization errors must not disclose sensitive details.");
+    }
+
+    [TestMethod]
     public void ProviderFailureLatchesUnknownOutcomeWithoutRetry()
     {
         var target = new Target { OnPerform = () => throw new InvalidOperationException("fixture provider failed") };

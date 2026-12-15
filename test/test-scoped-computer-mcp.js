@@ -326,6 +326,86 @@ test('main MCP native lease is single-owner, fails closed after uncertain outcom
   assert.equal(closes, 2);
 });
 
+test('official MCP client gets a typed desktop-unavailable result without losing an issued native lease', async () => {
+  const { createIssuedScopedComputerSession } = await import('../dist/handlers/scoped-computer.js');
+  const gateway = createMainChannelComputerGateway();
+  const toNative = new PassThrough();
+  const fromNative = new PassThrough();
+  let submissions = 0;
+  toNative.on('data', frame => {
+    const request = JSON.parse(frame.subarray(4).toString('utf8'));
+    submissions++;
+    const response = submissions === 1
+      ? { status: 'desktopUnavailable' }
+      : { status: 'snapshot', snapshot: inspection };
+    assert.equal(request.method, 'inspect');
+    const payload = Buffer.from(JSON.stringify(response));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(payload.length);
+    fromNative.write(Buffer.concat([header, payload]));
+  });
+  let retired = 0;
+  const session = createIssuedScopedComputerSession(fromNative, toNative, () => { retired++; });
+  gateway.admit(session);
+  try {
+    await withClient(createMainChannelJdcServerFactory(gateway)(), async client => {
+      const unavailable = await call(client, 'computer_inspect_scoped',
+        { action: 'snapshot', includeScreenshot: false });
+      assert.equal(unavailable.isError, true);
+      assert.equal(unavailable.structuredContent.error.code, 'E_COMPUTER_DESKTOP_UNAVAILABLE');
+      assert.equal(retired, 0, 'No action entered, so a still-current lease can inspect again.');
+      assert.equal((await call(client, 'tunnel_probe', { challenge: 'f'.repeat(32) }))
+        .structuredContent.challenge, 'f'.repeat(32));
+      const recovered = await call(client, 'computer_inspect_scoped',
+        { action: 'snapshot', includeScreenshot: false });
+      assert.equal(recovered.structuredContent.snapshotId, id);
+      assert.equal(submissions, 2);
+    });
+  } finally {
+    gateway.revoke();
+    session.close();
+  }
+  assert.equal(retired, 1);
+});
+
+test('official MCP concurrent remote STOP cannot turn an in-flight UIA action into a confirmed success', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const owner = new AbortController();
+  let entered;
+  let finish;
+  const started = new Promise(resolve => { entered = resolve; });
+  const provider = new Promise(resolve => { finish = resolve; });
+  let submissions = 0;
+  let closeCalls = 0;
+  gateway.admit({
+    signal: owner.signal,
+    execute: async request => {
+      submissions++;
+      if (request.method === 'act') entered();
+      return provider;
+    },
+    close: () => { closeCalls++; owner.abort(); },
+  });
+  await withClient(createMainChannelJdcServerFactory(gateway)(), async client => {
+    const action = call(client, 'computer_interact', act);
+    try {
+      await started;
+      const stopped = await call(client, 'computer_session_stop', {});
+      assert.equal(stopped.structuredContent.status, 'stopped');
+      finish({ status: 'applied' });
+      const uncertain = await action;
+      assert.equal(uncertain.structuredContent.error.code, 'E_COMPUTER_OUTCOME_UNKNOWN',
+        'STOP before provider acknowledgement must never claim applied');
+      assert.equal(closeCalls, 1);
+      assert.equal((await call(client, 'computer_interact', act)).structuredContent.error.code,
+        'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+      assert.equal((await call(client, 'tunnel_probe', { challenge: 'b'.repeat(32) }))
+        .structuredContent.challenge, 'b'.repeat(32));
+      assert.equal(submissions, 1, 'no duplicated provider entry after ambiguous STOP');
+    } finally { finish({ status: 'applied' }); }
+  });
+});
+
 test('main MCP routes an actual framed issued-native channel without leaking transport into the ordinary tools', async () => {
   const { createIssuedScopedComputerSession } = await import('../dist/handlers/scoped-computer.js');
   const gateway = createMainChannelComputerGateway();

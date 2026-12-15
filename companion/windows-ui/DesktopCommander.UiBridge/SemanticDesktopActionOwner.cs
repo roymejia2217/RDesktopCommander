@@ -48,7 +48,10 @@ internal sealed partial class SemanticDesktopActionOwner : IDisposable
         if (hwnd == nint.Zero || !NativeMethods.IsWindowVisible(hwnd) ||
             NativeMethods.GetWindowThreadProcessId(hwnd, out var pid) == 0 ||
             pid is 0 or > int.MaxValue)
-            throw new InvalidOperationException("No eligible foreground window.");
+        {
+            DropForeground();
+            throw new DesktopSurfaceUnavailableException();
+        }
 
         // A new kernel process HANDLE and creation timestamp prevent a PID or
         // reused HWND from silently inheriting a previous snapshot generation.
@@ -62,9 +65,7 @@ internal sealed partial class SemanticDesktopActionOwner : IDisposable
             if (_windowOwner is null || _window != hwnd || _processId != (int)pid || _created != created)
             {
                 // Revoke old element handles before switching applications.
-                _windowOwner?.Dispose();
-                _windowOwner = null;
-                _window = nint.Zero;
+                DropForeground();
                 var next = new SemanticWindowActionOwner(observed, hwnd, DesktopCurrent, _clock,
                     DesktopCurrent);
                 observed = null; // The selected owner now holds this process handle.
@@ -90,11 +91,7 @@ internal sealed partial class SemanticDesktopActionOwner : IDisposable
                 // Inspection failures may detach the UIA root. Invalidate all
                 // references; a later inspect can bind the newly live root.
                 // This is never an automatic action retry.
-                activeOwner.Dispose();
-                _windowOwner = null;
-                _window = nint.Zero;
-                _processId = 0;
-                _created = 0;
+                DropForeground();
                 throw;
             }
         }
@@ -102,6 +99,17 @@ internal sealed partial class SemanticDesktopActionOwner : IDisposable
         {
             observed?.Dispose();
         }
+    }
+
+    private void DropForeground()
+    {
+        // A missing/changed foreground must invalidate all element handles
+        // from the last visible app, even when the lease remains usable.
+        _windowOwner?.Dispose();
+        _windowOwner = null;
+        _window = nint.Zero;
+        _processId = 0;
+        _created = 0;
     }
 
     internal SemanticActionStatus Execute(SemanticActionRequest request, CancellationToken cancellation)

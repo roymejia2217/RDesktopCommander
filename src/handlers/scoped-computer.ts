@@ -22,7 +22,7 @@ export const ScopedComputerInspectionSchema = z.object({
 const snapshotSchema = SnapshotSchema.extend({ screenshot: z.null(), foregroundProcessId: z.number().int().positive() });
 const replySchema = z.discriminatedUnion('status', [
     z.object({ status: z.literal('snapshot'), snapshot: snapshotSchema }).strict(),
-    z.object({ status: z.enum(['applied', 'invalidRequest', 'staleSnapshot', 'denied', 'unsupported', 'cancelled', 'outcomeUnknown']) }).strict(),
+    z.object({ status: z.enum(['applied', 'invalidRequest', 'staleSnapshot', 'denied', 'desktopUnavailable', 'unsupported', 'cancelled', 'outcomeUnknown']) }).strict(),
 ]);
 
 type Request = Readonly<
@@ -91,6 +91,7 @@ export function createScopedComputerDispatcher(operation: ScopedComputerOperatio
                 invalidRequest: 'E_COMPUTER_INVALID_REQUEST',
                 staleSnapshot: 'E_COMPUTER_STALE_SNAPSHOT',
                 denied: 'E_COMPUTER_DENIED',
+                desktopUnavailable: 'E_COMPUTER_DESKTOP_UNAVAILABLE',
                 unsupported: 'E_COMPUTER_UNSUPPORTED',
                 cancelled: 'E_COMPUTER_CANCELLED',
             } as const;

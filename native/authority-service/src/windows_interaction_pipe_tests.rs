@@ -26,6 +26,22 @@ fn grant_wire_is_exact_and_rejects_invalid_bounds() {
 }
 
 #[test]
+fn native_desktop_grant_has_exact_distinct_worker_wire_and_no_selected_window() {
+    // RDI2 is not a permissive interpretation of a legacy RDI1 grant.
+    // The payload contains only version, reserved-zero process/window/time
+    // positions, and a finite native lease bounded by SessionLease.
+    let mut expected = [0u8; 28];
+    expected[..4].copy_from_slice(b"RDI2");
+    expected[24..].copy_from_slice(&600u32.to_be_bytes());
+    assert_eq!(desktop_grant_bytes(600).unwrap(), expected);
+    assert_ne!(desktop_grant_bytes(600).unwrap(), grant_bytes(42, 123, 256, 600).unwrap());
+    for seconds in [0, 3601, u32::MAX] {
+        assert!(desktop_grant_bytes(seconds).is_err(), "must reject unbounded desktop grant");
+    }
+    assert_eq!(&desktop_grant_bytes(1).unwrap()[4..24], &[0u8; 20]);
+}
+
+#[test]
 fn channel_ids_are_canonical_and_not_grants() {
     assert!(channel_name(&"a".repeat(32)).is_ok());
     for invalid in ["0".repeat(32), "A".repeat(32), "a".repeat(31), "../".into()] {
