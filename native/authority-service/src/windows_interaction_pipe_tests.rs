@@ -57,50 +57,55 @@ fn channel_ids_are_canonical_and_not_grants() {
 
 #[test]
 fn real_pipe_bootstrap_authenticates_before_grant_and_requires_exact_ack() {
-    for (ready, ack, authorized, succeeds) in [
-        (b'R', b'A', true, true),
-        (b'X', b'A', true, false),
-        (b'R', b'D', true, false),
-        (b'R', b'A', false, false),
+    for grant in [
+        grant_bytes(42, 123, 256, 60).unwrap(),
+        desktop_grant_bytes(60).unwrap(),
     ] {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let name = format!(r"\\.\pipe\RDC-410-bootstrap-{}-{stamp}", std::process::id());
-        let pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
-        let bytes = grant_bytes(42, 123, 256, 60).unwrap();
-        let child = thread::spawn(move || {
-            let mut client = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-                .open(name)
-                .unwrap();
-            client.write_all(&[ready]).unwrap();
-            let mut received = [0; 28];
-            if ready == b'R' && authorized {
-                client.read_exact(&mut received).unwrap();
-                assert_eq!(received, bytes);
-                client.write_all(&[ack]).unwrap();
-            } else {
-                assert!(matches!(client.read(&mut received), Ok(0) | Err(_)));
-            }
-        });
-        let result = pipe.exchange(
-            &bytes,
-            || {
-                if authorized {
-                    Ok(())
+        for (ready, ack, authorized, succeeds) in [
+            (b'R', b'A', true, true),
+            (b'X', b'A', true, false),
+            (b'R', b'D', true, false),
+            (b'R', b'A', false, false),
+        ] {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!(r"\\.\pipe\RDC-410-bootstrap-{}-{stamp}", std::process::id());
+            let pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
+            let bytes = grant;
+            let child = thread::spawn(move || {
+                let mut client = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+                    .open(name)
+                    .unwrap();
+                client.write_all(&[ready]).unwrap();
+                let mut received = [0; 28];
+                if ready == b'R' && authorized {
+                    client.read_exact(&mut received).unwrap();
+                    assert_eq!(received, bytes);
+                    client.write_all(&[ack]).unwrap();
                 } else {
-                    Err(IdentityDenied)
+                    assert!(matches!(client.read(&mut received), Ok(0) | Err(_)));
                 }
-            },
-            || Ok(()),
-        );
-        assert_eq!(result.is_ok(), succeeds);
-        drop(pipe);
-        child.join().unwrap();
+            });
+            let result = pipe.exchange(
+                &bytes,
+                || {
+                    if authorized {
+                        Ok(())
+                    } else {
+                        Err(IdentityDenied)
+                    }
+                },
+                || Ok(()),
+            );
+            assert_eq!(result.is_ok(), succeeds);
+            drop(pipe);
+            child.join().unwrap();
+        }
     }
 }
 

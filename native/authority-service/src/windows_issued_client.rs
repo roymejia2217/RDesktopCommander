@@ -408,6 +408,14 @@ fn issued_operator_exit_failure(
 /// with an installed admin-owned payload and a precreated, protected IPC
 /// endpoint. This type never accepts a command, executable, account, token
 /// or desktop name from an MCP request. There is no CLI activation path.
+/// Native permission token with a private constructor. Ordinary MCP
+/// requests and other safe Rust modules cannot construct this value. The
+/// independently authenticated owner-enrollment verifier must be the sole
+/// future constructor; no issuer path currently provides one.
+pub struct VerifiedDesktopOwnerAdmission {
+    _issuer_only: (),
+}
+
 pub struct CrossSessionInteractionWorker {
     // Job closes first on Drop, before the process and image leases.
     job: crate::windows_sdk_job::SdkJob,
@@ -617,7 +625,51 @@ impl CrossSessionInteractionWorker {
                 },
             )
             .map_err(|_| F::Handshake)?;
-        Ok(AdmittedInteractionWorker { owner, selected })
+        Ok(AdmittedInteractionWorker { owner, selected: Some(selected) })
+    }
+
+    /// Native desktop-wide transport, not an admission API. Only the
+    /// independently authenticated installed issuer may call this after
+    /// verifying durable owner enrollment and the paired remote principal.
+    /// It deliberately has no selected window, ambient HWND or MCP option.
+    /// A WTS lease alone is necessary for OS eligibility but is NOT owner
+    /// authorization; callers must establish both before entering here.
+    pub fn start_desktop(
+        lease: crate::windows_interaction_session::SessionLease,
+        channel_id: &str,
+        _admission: &VerifiedDesktopOwnerAdmission,
+    ) -> Result<AdmittedInteractionWorker, WorkerStartupFailure> {
+        use crate::windows_interaction_pipe::desktop_grant_bytes;
+        use WorkerStartupFailure as F;
+        lease.check().map_err(|_| F::Selection)?;
+        desktop_grant_bytes(1).map_err(|_| F::Selection)?;
+        let mut owner = Self::launch(lease, channel_id)?;
+        owner.resume().map_err(|_| F::Resume)?;
+        let seconds = owner
+            .peer
+            .lease
+            .remaining_seconds()
+            .map_err(|_| F::Handshake)?
+            .checked_sub(5)
+            .ok_or(F::Handshake)?;
+        let grant = desktop_grant_bytes(seconds).map_err(|_| F::Handshake)?;
+        owner
+            .pipe
+            .exchange(
+                &grant,
+                || owner.verify_after_read(owner.pipe.handle()),
+                || {
+                    // No selected PID: the real interactive logon incarnation
+                    // and independently issued worker are the custody pins.
+                    owner.peer.lease.check()?;
+                    owner.check_live()
+                },
+            )
+            .map_err(|_| F::Handshake)?;
+        Ok(AdmittedInteractionWorker {
+            owner,
+            selected: None,
+        })
     }
 
     /// Launch only the fixed dedicated worker beside the protected launcher.
@@ -921,7 +973,7 @@ impl CrossSessionInteractionWorker {
 /// This is a startup/ownership contract, not a public MCP dispatch surface.
 pub struct AdmittedInteractionWorker {
     owner: CrossSessionInteractionWorker,
-    selected: OwnedHandle,
+    selected: Option<OwnedHandle>,
 }
 impl AdmittedInteractionWorker {
     /// Share precisely the same approved WTS logon, absolute expiry and
@@ -935,19 +987,21 @@ impl AdmittedInteractionWorker {
         self.owner.peer.lease.remaining_seconds()
     }
 
-    pub(super) fn liveness_pins(&self) -> Result<[OwnedHandle; 2], IdentityDenied> {
-        Ok([
-            self.selected
-                .as_handle()
-                .try_clone_to_owned()
-                .map_err(|_| IdentityDenied)?,
-            self.owner
-                .peer
-                .child
-                .process_handle()
-                .try_clone_to_owned()
-                .map_err(|_| IdentityDenied)?,
-        ])
+    pub(super) fn liveness_pins(&self) -> Result<Vec<OwnedHandle>, IdentityDenied> {
+        // The independent desktop-wide worker has no per-window process
+        // custody. The legacy selected-window worker continues watching
+        // both the selected process and the issued child.
+        let mut pins = Vec::with_capacity(2);
+        if let Some(selected) = &self.selected {
+            pins.push(
+                selected.as_handle().try_clone_to_owned().map_err(|_| IdentityDenied)?,
+            );
+        }
+        pins.push(
+            self.owner.peer.child.process_handle()
+                .try_clone_to_owned().map_err(|_| IdentityDenied)?,
+        );
+        Ok(pins)
     }
 
     /// For the protected control plane only. A failed roundtrip after entry
@@ -965,10 +1019,13 @@ impl AdmittedInteractionWorker {
     }
 
     pub fn check_live(&self) -> Result<(), IdentityDenied> {
-        self.owner
-            .peer
-            .lease
-            .check_worker(self.selected.as_handle())?;
+        if let Some(selected) = &self.selected {
+            self.owner.peer.lease.check_worker(selected.as_handle())?;
+        } else {
+            // The authenticated native issuer grants the desktop's
+            // *session*, never an arbitrary foreground process.
+            self.owner.peer.lease.check()?;
+        }
         self.owner.check_live()
     }
     pub fn session_changed(&self, id: u32) {
