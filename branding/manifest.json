@@ -1,0 +1,110 @@
+{
+  "brandVersion": "0.1.0",
+  "status": "candidate",
+  "sourceTool": "VectorCraft 0.25.3",
+  "hashAlgorithm": "SHA-256",
+  "assets": [
+    {
+      "path": "exports/png/rdc-app-icon-128.png",
+      "bytes": 2089,
+      "sha256": "046eb9dc00673b085f91319cea283d835eb40e3aeaf1a598c3281d9d328955ff",
+      "gitBlob": "3efc0e807dee15f6aa5c9aefd1378ae4f86cbe7b"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-16.png",
+      "bytes": 509,
+      "sha256": "d12370b6a56f9de60e3677d11cfb140bc379054db62303818e4f03ae610bc02d",
+      "gitBlob": "b1a469e114dabad98c5d6d8404a5bfd91c7f26dc"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-24.png",
+      "bytes": 637,
+      "sha256": "087037b71252bede4dbd23ac8b145cf42d5bcb73f89825c5a6c6fdf6df08489e",
+      "gitBlob": "e2659b9d984c433189414f30ea5daaf8e7cb2fd3"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-256.png",
+      "bytes": 3911,
+      "sha256": "2357f75330cdafb9c2857532e0ccf0d7dc9253fc60c365af7a4263bb3692fe05",
+      "gitBlob": "86725678a689d3486f429fc6099eee2a24bfe45c"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-32.png",
+      "bytes": 747,
+      "sha256": "c55e8a648fcb49fb244534a109e04673543556e921ace507ddbb78b8ad0c50b5",
+      "gitBlob": "93e16ff21b24cf240fa38f2deed84211317280f6"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-48.png",
+      "bytes": 974,
+      "sha256": "0eb00c506cf20859dab6e4a197d70bc5cea309d13759ee16bf56cc2e06658e0c",
+      "gitBlob": "1e876bcc2a88175d27d68ec0e55fc3401209dfb6"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-512.png",
+      "bytes": 8200,
+      "sha256": "36db418bda93da31e661b08793150fc9db3e747bc905b179f59259d4f3d14453",
+      "gitBlob": "97f401e591b3ed97ae3481832c62cd649c53d095"
+    },
+    {
+      "path": "exports/png/rdc-app-icon-64.png",
+      "bytes": 1182,
+      "sha256": "b39494c87e4fdb3f1d76d9c72bfb465f42d814d3c925a58cffa1dd9b8e3052e3",
+      "gitBlob": "f32eec48e4a0c0beae61b3e78b5e2192a4ea34ef"
+    },
+    {
+      "path": "exports/windows/rdc-app-icon.ico",
+      "bytes": 9212,
+      "sha256": "cfd0f5b58ecaa99bc8588b384d089a5e4b00186853dd9d9ddcdb7028ad9d3e47",
+      "gitBlob": "e865f1c2ee79376a97fc121d3e915c3c090aae2c"
+    },
+    {
+      "path": "exports/svg/rdc-app-icon.svg",
+      "bytes": 1137,
+      "sha256": "1f2f163f3f0c7469fba59bc14066455d083e4f06f645f6e5dddcb60a0fd582df",
+      "gitBlob": "ba89606935f743c7a29cd7d013c41ff4d3288371"
+    },
+    {
+      "path": "source/rdc-app-icon.vectorcraft",
+      "bytes": 43015,
+      "sha256": "9eedd295b90c735bc3dd1007ccacc48427fd7df1566695875ef9b9dec7c15892",
+      "gitBlob": "f26c64ee17bf4e6f55a35e1bf17f72816d178c13"
+    },
+    {
+      "path": "exports/svg/rdc-mark-dark.svg",
+      "bytes": 919,
+      "sha256": "4e351318fdd5444d8934049659949be16a9d56e1392d83ec2c5bd65256026774",
+      "gitBlob": "bd2b1b53805d48e7536311b6cbff5a3125ebca63"
+    },
+    {
+      "path": "source/rdc-mark-dark.vectorcraft",
+      "bytes": 36319,
+      "sha256": "3df7e0725300f23619cea156779072fb84753b4bb950ce687fc5e3b91985bc04",
+      "gitBlob": "331fdc269e5a5431435eba782caf45a6d949757f"
+    },
+    {
+      "path": "exports/svg/rdc-mark-light.svg",
+      "bytes": 920,
+      "sha256": "9694db91862f636aafb242cf5e35d0e118f934a2ce826e75b6eed097554557203",
+      "gitBlob": "23c4655699c5df21a9d01824922e20d9c663a4b0"
+    },
+    {
+      "path": "source/rdc-mark-light.vectorcraft",
+      "bytes": 36380,
+      "sha256": "ffea99658b71d516fbbab2c991a443ac11120376839a5cd5f7f59ff08bea8601",
+      "gitBlob": "4e79fcb66e6befa8314fbd688db6d3d26c8c45b3"
+    },
+    {
+      "path": "exports/svg/rdc-mark-mono.svg",
+      "bytes": 919,
+      "sha256": "918d9b4369ce957b3d599ce9755fc5dc985d0661b50d458ad004b675dddb792a",
+      "gitBlob": "4d4195d1c0261ec226b60f51a1a521f2595d2483"
+    },
+    {
+      "path": "source/rdc-mark-mono.vectorcraft",
+      "bytes": 36178,
+      "sha256": "6754b2a30e086b034dcb69177be8ae4737527400a8572380c9446329438aabfd",
+      "gitBlob": "975dbd1d38add057f410ee75e58893268be45ffa"
+    }
+  ]
+}
