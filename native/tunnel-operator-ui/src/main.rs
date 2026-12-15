@@ -2,6 +2,9 @@
 // Interactive desktop acceptance uses the real registered user session.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod appearance;
+
+use appearance::Appearance;
 use eframe::egui;
 use jdc_tunnel_operator_ui::backend::{BackendError, read_installed_overview};
 use jdc_tunnel_operator_ui::{
@@ -16,6 +19,7 @@ use time::OffsetDateTime;
 enum Screen {
     Overview,
     Diagnose,
+    Appearance,
 }
 
 enum Presentation {
@@ -64,6 +68,7 @@ fn snapshot_status_label(
 }
 
 struct OperatorApp {
+    appearance: Appearance,
     layout: Option<InstalledLayout>,
     screen: Screen,
     presentation: Presentation,
@@ -72,11 +77,12 @@ struct OperatorApp {
 
 impl OperatorApp {
     fn new(ctx: &egui::Context) -> Self {
-        ctx.set_visuals(egui::Visuals::dark());
+        let appearance = Appearance::new(ctx);
         let layout = std::env::current_exe()
             .ok()
             .and_then(|path| installed_layout(&path).ok());
         let mut app = Self {
+            appearance,
             layout,
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
@@ -148,13 +154,22 @@ impl OperatorApp {
             {
                 self.screen = Screen::Diagnose;
             }
+            if ui
+                .selectable_label(self.screen == Screen::Appearance, "Appearance")
+                .clicked()
+            {
+                self.screen = Screen::Appearance;
+            }
             ui.separator();
             ui.add_enabled(false, egui::Button::new("Credentials"));
             ui.add_enabled(false, egui::Button::new("Service"));
             ui.separator();
             let pending = self.receiver.is_some();
             if ui
-                .add_enabled(!pending, egui::Button::new("Refresh"))
+                .add_enabled(
+                    !pending && self.screen != Screen::Appearance,
+                    egui::Button::new("Refresh"),
+                )
                 .clicked()
             {
                 self.refresh(ctx);
@@ -174,9 +189,9 @@ impl OperatorApp {
         let status_label = snapshot_status_label(value, age, now);
         let stale = status_label == "STALE DATA";
         let verdict_color = if stale || value.verdict.state == "degraded" {
-            egui::Color32::from_rgb(250, 180, 90)
+            ui.visuals().warn_fg_color
         } else {
-            egui::Color32::from_rgb(175, 195, 215)
+            ui.visuals().text_color()
         };
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Status").strong());
@@ -193,7 +208,7 @@ impl OperatorApp {
         if stale {
             ui.label(
                 egui::RichText::new("Last observation is outdated. Refresh to verify.")
-                    .color(egui::Color32::YELLOW),
+                    .color(ui.visuals().warn_fg_color),
             );
         }
         ui.add_space(15.0);
@@ -275,6 +290,10 @@ impl eframe::App for OperatorApp {
         let context = ui.ctx().clone();
         self.show_navigation(ui, &context);
         ui.add_space(6.0);
+        if self.screen == Screen::Appearance {
+            self.appearance.show(ui);
+            return;
+        }
         match &self.presentation {
             Presentation::Loading => {
                 ui.spinner();
@@ -284,7 +303,7 @@ impl eframe::App for OperatorApp {
                 ui.label("Installation layout not found.");
             }
             Presentation::Failed(reason) => {
-                ui.label(egui::RichText::new("STATUS UNAVAILABLE").color(egui::Color32::YELLOW));
+                ui.label(egui::RichText::new("STATUS UNAVAILABLE").color(ui.visuals().warn_fg_color));
                 ui.label(reason.display());
                 ui.weak("No changes were made.");
             }
@@ -471,6 +490,7 @@ mod tests {
     #[test]
     fn visible_snapshot_requests_periodic_repaint_without_polling_backend() {
         let app = OperatorApp {
+            appearance: Appearance::with_path(&egui::Context::default(), None),
             layout: None,
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,

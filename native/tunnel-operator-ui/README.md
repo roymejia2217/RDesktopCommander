@@ -40,6 +40,10 @@ requires independent interactive-operator authentication and native Windows/
 Linux installed task/profile/file custody, durable generation fencing, crash
 recovery, remote authentication and complete adversarial tests.
 
+## Local appearance
+
+Appearance offers system, light and dark modes using the committed semantic brand tokens. Preferences are visual only, saved atomically to the current user's `RDesktopCommander/appearance-v1.json` under LocalAppData (Windows) or XDG configuration (Linux). Reset removes this file without touching runtime configuration. An invalid or unavailable preference falls back to system theme with an explicit notice. Closing the window is not runtime shutdown or revocation. Package uninstall must address the per-user preference lifecycle separately.
+
 ## Acceptance remaining before a distributable user UI
 
 - Bind GUI executable to verified install provenance and integrated package
