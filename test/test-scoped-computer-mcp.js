@@ -242,6 +242,13 @@ test('main MCP preserves standard tools and admits semantic computer interaction
   assert.equal(closed, 1, 'revocation releases exactly one native lease');
 });
 
+test('main-channel composition refuses a runtime gateway missing its native STOP contract', () => {
+  assert.throws(() => createMainChannelJdcServerFactory({
+    admit() {}, revoke() {}, async dispatch() { return { status: 'applied' }; },
+  }), /E_COMPUTER_GATEWAY_UNAVAILABLE/,
+  'a partial or older gateway cannot silently expose an inoperable STOP tool');
+});
+
 test('main-channel remote STOP awaits native closure, refuses forged args and keeps ordinary tools usable', async () => {
   const gateway = createMainChannelComputerGateway();
   const factory = createMainChannelJdcServerFactory(gateway);

@@ -2044,7 +2044,8 @@ export function createManagedJdcServerFactory(options: ManagedOperations): () =>
  */
 export function createMainChannelJdcServerFactory(gateway: MainChannelComputerGateway): () => Server {
     if (!gateway || typeof gateway.dispatch !== 'function' ||
-        typeof gateway.admit !== 'function' || typeof gateway.revoke !== 'function') {
+        typeof gateway.admit !== 'function' || typeof gateway.revoke !== 'function' ||
+        typeof gateway.stop !== 'function') {
         throw new Error('E_COMPUTER_GATEWAY_UNAVAILABLE');
     }
     const operations = resolveManagedDispatchers({});
