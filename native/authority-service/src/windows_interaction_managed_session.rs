@@ -223,27 +223,28 @@ fn request_owned_service_stop(service: &Service) -> Result<(), IdentityDenied> {
     Ok(())
 }
 
-/// Issue both protected STOP requests even if the first fails. A surviving
-/// independently owned host cannot be ignored after a launcher failure.
-/// Require both observed terminal states before reporting success.
+/// Fence any further Host startup by waiting for Launcher termination
+/// before observing and stopping Host. Still attempt Host STOP and verify its
+/// terminal state when Launcher STOP fails: never let a failed first request
+/// leave an independently owned host unaddressed.
 fn stop_both_owned_services(
     launcher_stop: impl FnOnce() -> Result<(), IdentityDenied>,
-    host_stop: impl FnOnce() -> Result<(), IdentityDenied>,
     launcher_verify: impl FnOnce() -> Result<(), IdentityDenied>,
+    host_stop: impl FnOnce() -> Result<(), IdentityDenied>,
     host_verify: impl FnOnce() -> Result<(), IdentityDenied>,
 ) -> Result<(), IdentityDenied> {
     let launcher = launcher_stop();
-    let host = host_stop();
     let launcher_stopped = launcher_verify();
+    let host = host_stop();
     let host_stopped = host_verify();
-    launcher.and(host).and(launcher_stopped).and(host_stopped)
+    launcher.and(launcher_stopped).and(host).and(host_stopped)
 }
 
 fn stop_owned(pair: &VerifiedPair) -> Result<(), IdentityDenied> {
     stop_both_owned_services(
         || request_owned_service_stop(&pair.launcher),
-        || request_owned_service_stop(&pair.host),
         || wait_service(&pair.launcher, ServiceState::Stopped, 15),
+        || request_owned_service_stop(&pair.host),
         || wait_service(&pair.host, ServiceState::Stopped, 15),
     )
 }
@@ -372,12 +373,12 @@ mod tests {
                 Err(IdentityDenied)
             },
             || {
-                calls.borrow_mut().push("host-stop");
-                Ok(())
-            },
-            || {
                 calls.borrow_mut().push("launcher-verify");
                 Err(IdentityDenied)
+            },
+            || {
+                calls.borrow_mut().push("host-stop");
+                Ok(())
             },
             || {
                 calls.borrow_mut().push("host-verify");
@@ -385,12 +386,38 @@ mod tests {
             },
         );
         assert!(result.is_err());
-        let trace = calls.borrow();
-        assert_eq!(trace.len(), 4);
-        assert_eq!(trace[0], "launcher-stop");
-        assert_eq!(trace[1], "host-stop");
-        assert_eq!(trace[2], "launcher-verify");
-        assert_eq!(trace[3], "host-verify");
+        assert_eq!(
+            calls.borrow().as_slice(),
+            ["launcher-stop", "launcher-verify", "host-stop", "host-verify"]
+        );
+    }
+
+    #[test]
+    fn successful_stop_fences_host_start_by_verifying_launcher_first() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let result = stop_both_owned_services(
+            || {
+                calls.borrow_mut().push("launcher-stop");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("launcher-verify");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("host-stop");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("host-verify");
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            calls.borrow().as_slice(),
+            ["launcher-stop", "launcher-verify", "host-stop", "host-verify"]
+        );
     }
     #[test]
     fn stop_requires_explicit_action_for_each_running_owned_service() {
