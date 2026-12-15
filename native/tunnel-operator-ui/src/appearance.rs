@@ -58,7 +58,8 @@ fn read_choice(path: &Path) -> io::Result<ThemeChoice> {
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_PREFERENCE_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_PREFERENCE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_PREFERENCE_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -256,8 +257,14 @@ mod tests {
         let tokens = brand_tokens();
         for (theme, name) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
             let style = ctx.style_of(theme);
-            assert_eq!(style.visuals.panel_fill, token_color(&tokens, name, "surface"));
-            assert_eq!(style.visuals.error_fg_color, token_color(&tokens, name, "error"));
+            assert_eq!(
+                style.visuals.panel_fill,
+                token_color(&tokens, name, "surface")
+            );
+            assert_eq!(
+                style.visuals.error_fg_color,
+                token_color(&tokens, name, "error")
+            );
         }
     }
 }

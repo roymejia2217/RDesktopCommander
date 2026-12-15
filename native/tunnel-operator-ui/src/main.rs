@@ -305,7 +305,9 @@ impl eframe::App for OperatorApp {
                 ui.label("Installation layout not found.");
             }
             Presentation::Failed(reason) => {
-                ui.label(egui::RichText::new("STATUS UNAVAILABLE").color(ui.visuals().warn_fg_color));
+                ui.label(
+                    egui::RichText::new("STATUS UNAVAILABLE").color(ui.visuals().warn_fg_color),
+                );
                 ui.label(reason.display());
                 ui.weak("No changes were made.");
             }
