@@ -314,6 +314,16 @@ fn await_proposal(process: &OwnedHandle) -> Result<(), IdentityDenied> {
     }
     Ok(())
 }
+fn begin_completion_services_live(
+    launcher: ServiceState,
+    host: ServiceState,
+) -> Result<(), IdentityDenied> {
+    if launcher != ServiceState::Running || host != ServiceState::Running {
+        return Err(IdentityDenied);
+    }
+    Ok(())
+}
+
 pub fn begin_managed_session(
     choice: &crate::windows_interaction_lifecycle::OperatorWindowSelection,
 ) -> Result<(), IdentityDenied> {
@@ -353,22 +363,45 @@ pub fn begin_managed_session(
     drop(pair);
     drop(lock);
     let outcome = result.and_then(|process| await_proposal(&process));
+    // The proposal may report readiness after an independent administrator
+    // has already STOPped the same installation. Reacquire the short lock and
+    // verify its exact receipt before returning ANY success verdict. A late
+    // Begin cannot claim an active desktop session after STOP won the race.
+    let _finish = CommissionLock::acquire()?;
+    let current = VerifiedPair::read()?;
+    if current.instance != instance {
+        return Err(IdentityDenied);
+    }
     if outcome.is_err() {
-        // Another coordinator may have STOPped or decommissioned the owned
-        // services while the approved proposal was pending. Re-enter the
-        // administrative critical section and authenticate the same receipt
-        // before cleanup: never STOP an installation replaced in the interim.
-        let _cleanup = CommissionLock::acquire()?;
-        let current = VerifiedPair::read()?;
-        if current.instance != instance {
-            return Err(IdentityDenied);
-        }
+        stop_owned(&current)?;
+        return outcome;
+    }
+    let confirmed = (|| {
+        let launcher = current
+            .launcher
+            .query_status()
+            .map_err(|_| IdentityDenied)?
+            .current_state;
+        let host = current
+            .host
+            .query_status()
+            .map_err(|_| IdentityDenied)?
+            .current_state;
+        begin_completion_services_live(launcher, host)
+    })();
+    if confirmed.is_err() {
+        // A checked but already retired session must not leave the other
+        // service behind. STOP still targets only the verified owned pair.
         stop_owned(&current)?;
     }
-    outcome
+    confirmed
 }
 pub fn stop_managed_session() -> Result<(), IdentityDenied> {
-    check_console(unsafe { WTSGetActiveConsoleSessionId() })?;
+    // Emergency STOP reduces authority; it must remain available even when
+    // the interactive user has disconnected or the active console moved.
+    // The caller still needs the elevated native coordinator identity,
+    // administrative commission lock and the exact owned-install receipt.
+    // No new grant, session selection or arbitrary service name is accepted.
     let _lock = CommissionLock::acquire()?;
     let pair = VerifiedPair::read()?;
     stop_owned(&pair)
@@ -376,6 +409,25 @@ pub fn stop_managed_session() -> Result<(), IdentityDenied> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn successful_begin_requires_both_owned_services_still_running() {
+        assert!(
+            begin_completion_services_live(ServiceState::Running, ServiceState::Running).is_ok()
+        );
+        for (launcher, host) in [
+            (ServiceState::Stopped, ServiceState::Stopped),
+            (ServiceState::Running, ServiceState::StopPending),
+            (ServiceState::StopPending, ServiceState::Running),
+            (ServiceState::StartPending, ServiceState::Running),
+            (ServiceState::Running, ServiceState::Stopped),
+        ] {
+            assert!(
+                begin_completion_services_live(launcher, host).is_err(),
+                "a late Begin must not report success on a retired owned service"
+            );
+        }
+    }
+
     #[test]
     fn managed_begin_mutex_excludes_second_begin_without_holding_stop_lock() {
         let name = format!(r"Global\RDC-Test-ManagedBegin-{}", std::process::id());

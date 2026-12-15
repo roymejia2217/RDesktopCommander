@@ -101,6 +101,43 @@ jobs:
               $counters.failed -ne '0') { throw 'E_EGUI_TEST_OUTCOME_INCOMPLETE' }
           Write-Output 'E_EGUI_REAL_WINDOW_NAVIGATION_PASS'
 
+      - name: Test cross-window issued desktop mode with MSTest and FlaUI UIA3
+        id: desktop_scope_uia3
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+            throw 'E_DESKTOP_SCOPE_INTERACTIVE_RUNNER_REQUIRED'
+          }
+          $project = 'companion/windows-ui/DesktopCommander.UiBridge.Tests/DesktopCommander.UiBridge.Tests.csproj'
+          dotnet restore $project --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_RESTORE_FAILED' }
+          dotnet test $project -c Release --no-restore --filter 'FullyQualifiedName~DesktopScopeOwnerTests' --logger 'trx;LogFileName=desktop-scope-uia3.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_REAL_UIA3_FAILED' }
+          $results = 'companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults'
+          $reports = @(Get-ChildItem -LiteralPath $results -Filter 'desktop-scope-uia3.trx' -File)
+          if ($reports.Count -ne 1) { throw 'E_DESKTOP_SCOPE_REPORT_MISSING' }
+          [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
+          $ns = [Xml.XmlNamespaceManager]::new($report.NameTable)
+          $ns.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+          $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
+          if ($null -eq $counters -or $counters.total -ne '2' -or
+              $counters.executed -ne '2' -or $counters.passed -ne '2' -or
+              $counters.failed -ne '0') { throw 'E_DESKTOP_SCOPE_INCOMPLETE_TEST_RUN' }
+          Write-Output 'RDC_DESKTOP_SCOPE_REAL_UIA3_PASS_NONRELEASE'
+
+      - name: Retain issued desktop UIA3 acceptance report
+        id: desktop_scope_uia3_evidence
+        if: always() && matrix.target == 'win32-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-scope-uia3-win32-x64
+          path: companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults/desktop-scope-uia3.trx
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
+
       - name: Retain Windows UIA3 acceptance evidence
         id: egui_source_uia3_evidence
         if: always() && matrix.target == 'win32-x64'

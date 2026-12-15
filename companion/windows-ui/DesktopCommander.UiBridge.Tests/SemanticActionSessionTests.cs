@@ -157,6 +157,41 @@ public sealed class SemanticActionSessionTests
     }
 
     [TestMethod]
+    public void DesktopGrantSurvivesWindowFocusChangeAfterSuccessfulProviderEntry()
+    {
+        bool originalWindowForeground = true;
+        bool issuedDesktopGrantCurrent = true;
+        var target = new Target { OnPerform = () => originalWindowForeground = false };
+        var owner = new SemanticActionSession(42, () => originalWindowForeground, new Clock(),
+            () => issuedDesktopGrantCurrent);
+        var snapshot = owner.Publish(new Dictionary<string, ISemanticActionTarget> { ["e1"] = target });
+        Assert.AreEqual(SemanticActionStatus.Applied,
+            owner.Execute(new(snapshot, "e1", SemanticActionKind.Invoke), CancellationToken.None));
+        Assert.AreEqual(1, target.Calls);
+        // A changed foreground never makes a stale element valid again.
+        Assert.AreEqual(SemanticActionStatus.Denied,
+            owner.Execute(new(snapshot, "e1", SemanticActionKind.Invoke), CancellationToken.None));
+        issuedDesktopGrantCurrent = false;
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            owner.Publish(new Dictionary<string, ISemanticActionTarget> { ["e1"] = target }));
+    }
+
+    [TestMethod]
+    public void DesktopGrantRevocationDuringProviderIsUnknownAndNeverReplays()
+    {
+        bool issuedDesktopGrantCurrent = true;
+        var target = new Target { OnPerform = () => issuedDesktopGrantCurrent = false };
+        var owner = new SemanticActionSession(42, () => true, new Clock(),
+            () => issuedDesktopGrantCurrent);
+        var snapshot = owner.Publish(new Dictionary<string, ISemanticActionTarget> { ["e1"] = target });
+        var action = new SemanticActionRequest(snapshot, "e1", SemanticActionKind.Invoke);
+        Assert.AreEqual(SemanticActionStatus.OutcomeUnknown, owner.Execute(action, CancellationToken.None));
+        issuedDesktopGrantCurrent = true;
+        Assert.AreEqual(SemanticActionStatus.OutcomeUnknown, owner.Execute(action, CancellationToken.None));
+        Assert.AreEqual(1, target.Calls);
+    }
+
+    [TestMethod]
     public void WireContractRejectsExtraFieldsDuplicatesAndMalformedReferences()
     {
         var target = new Target();
