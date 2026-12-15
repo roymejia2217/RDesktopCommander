@@ -625,7 +625,10 @@ impl CrossSessionInteractionWorker {
                 },
             )
             .map_err(|_| F::Handshake)?;
-        Ok(AdmittedInteractionWorker { owner, selected: Some(selected) })
+        Ok(AdmittedInteractionWorker {
+            owner,
+            selected: Some(selected),
+        })
     }
 
     /// Native desktop-wide transport, not an admission API. Only the
@@ -634,7 +637,7 @@ impl CrossSessionInteractionWorker {
     /// It deliberately has no selected window, ambient HWND or MCP option.
     /// A WTS lease alone is necessary for OS eligibility but is NOT owner
     /// authorization; callers must establish both before entering here.
-    pub fn start_desktop(
+    pub(crate) fn start_desktop(
         lease: crate::windows_interaction_session::SessionLease,
         channel_id: &str,
         _admission: &VerifiedDesktopOwnerAdmission,
@@ -994,12 +997,19 @@ impl AdmittedInteractionWorker {
         let mut pins = Vec::with_capacity(2);
         if let Some(selected) = &self.selected {
             pins.push(
-                selected.as_handle().try_clone_to_owned().map_err(|_| IdentityDenied)?,
+                selected
+                    .as_handle()
+                    .try_clone_to_owned()
+                    .map_err(|_| IdentityDenied)?,
             );
         }
         pins.push(
-            self.owner.peer.child.process_handle()
-                .try_clone_to_owned().map_err(|_| IdentityDenied)?,
+            self.owner
+                .peer
+                .child
+                .process_handle()
+                .try_clone_to_owned()
+                .map_err(|_| IdentityDenied)?,
         );
         Ok(pins)
     }
