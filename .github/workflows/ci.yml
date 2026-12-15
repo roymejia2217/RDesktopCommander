@@ -45,7 +45,7 @@ jobs:
 
   required-ci:
     name: Required CI
-    needs: [rustfmt, node-22-minimum, fuzzy-kernel]
+    needs: [rustfmt, node-22-minimum, windows-ui-bridge, fuzzy-kernel]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -56,10 +56,11 @@ jobs:
         env:
           FORMAT_RESULT: ${{ needs.rustfmt.result }}
           NODE_RESULT: ${{ needs['node-22-minimum'].result }}
+          UI_RESULT: ${{ needs['windows-ui-bridge'].result }}
           WASM_RESULT: ${{ needs['fuzzy-kernel'].result }}
         run: |
           set -euo pipefail
-          for result in "$FORMAT_RESULT" "$NODE_RESULT" "$WASM_RESULT"; do
+          for result in "$FORMAT_RESULT" "$NODE_RESULT" "$UI_RESULT" "$WASM_RESULT"; do
             if [ "$result" != success ]; then
               echo "::error::A required prerequisite failed, was cancelled or did not run."
               exit 1
