@@ -77,6 +77,8 @@ struct OperatorApp {
 
 impl OperatorApp {
     fn new(ctx: &egui::Context) -> Self {
+        #[cfg(windows)]
+        ctx.enable_accesskit();
         let appearance = Appearance::new(ctx);
         let layout = std::env::current_exe()
             .ok()
