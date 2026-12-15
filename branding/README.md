@@ -22,6 +22,7 @@ Keep the square icon aspect ratio and transparent outer margin. Do not stretch o
 - Edit the relevant `.vectorcraft` document in VectorCraft; regenerate SVG and PNG with the installed application's native export API from the 256-point artboard. PNG scale is target pixels divided by 256. Export 16, 24, 32, 48, 64, 128, 256, and 512 px.
 - Assemble the Windows ICO with Pillow from the 16, 24, 32, 48, 64, 128 and 256 px PNG frames; inspect the decoded frame sizes. No application icon is drawn in application code.
 - Refresh `manifest.json` with byte lengths, SHA-256 and Git blob IDs of the exact exported/source files. VectorCraft may add timestamp metadata; byte identity across separate exports is not asserted. Review rendered pixels and source geometry, not just filenames.
+- Run `node --test test/test-brand-assets.js` to verify the exact inventory and asset hashes before submitting changes. Preserve byte identity on checkout across operating systems.
 - Change colors through `tokens/rdc.tokens.json` and the original editable documents in the same reviewed change. Do not duplicate theme literals in application views.
 - Integration with the installer, executable resources, Linux desktop entry and egui theme is a separate acceptance gate; this asset package does not yet alter the shipped runtime.
 
