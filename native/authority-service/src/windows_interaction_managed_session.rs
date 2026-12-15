@@ -24,6 +24,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow, IsWindowVisible},
 };
 const PROPOSAL_WAIT_MS: u32 = 180_000;
+const MANAGED_BEGIN_MUTEX: &str = r"Global\RDC-InteractionManagedBegin-v1";
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
 }
@@ -317,6 +318,10 @@ pub fn begin_managed_session(
     choice: &crate::windows_interaction_lifecycle::OperatorWindowSelection,
 ) -> Result<(), IdentityDenied> {
     check_window(choice)?;
+    // Held across the entire bounded human-consent wait. STOP still uses the
+    // separate short administrative lock, but a second Begin cannot overtake
+    // the first Begin after STOP retires its services.
+    let _begin = CommissionLock::acquire_named(MANAGED_BEGIN_MUTEX)?;
     let lock = CommissionLock::acquire()?;
     let pair = VerifiedPair::read()?;
     pair.require_stopped()?;
@@ -340,10 +345,25 @@ pub fn begin_managed_session(
         pair.policy.operator_sid(),
         |name, password| spawn_proposal(&image, name, password, choice),
     );
+    // read_receipt() retains an exclusive file handle. Keep it only during
+    // trusted proposal creation, then release it before the user-consent
+    // wait so independently authorized STOP can open and verify the receipt.
+    // The separate Begin guard is still live until this function returns.
+    let instance = pair.instance.clone();
+    drop(pair);
     drop(lock);
     let outcome = result.and_then(|process| await_proposal(&process));
     if outcome.is_err() {
-        stop_owned(&pair)?;
+        // Another coordinator may have STOPped or decommissioned the owned
+        // services while the approved proposal was pending. Re-enter the
+        // administrative critical section and authenticate the same receipt
+        // before cleanup: never STOP an installation replaced in the interim.
+        let _cleanup = CommissionLock::acquire()?;
+        let current = VerifiedPair::read()?;
+        if current.instance != instance {
+            return Err(IdentityDenied);
+        }
+        stop_owned(&current)?;
     }
     outcome
 }
@@ -356,6 +376,26 @@ pub fn stop_managed_session() -> Result<(), IdentityDenied> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn managed_begin_mutex_excludes_second_begin_without_holding_stop_lock() {
+        let name = format!(r"Global\RDC-Test-ManagedBegin-{}", std::process::id());
+        let first = CommissionLock::acquire_named(&name).expect("first Begin guard");
+        let competing_name = name.clone();
+        let competing = std::thread::spawn(move || {
+            CommissionLock::acquire_named(&competing_name).is_err()
+        });
+        assert!(competing.join().expect("competing Begin thread"));
+        // An independent STOP/administrative lock remains available while
+        // the first consent flow retains its Begin guard.
+        let independent = CommissionLock::acquire_named(&format!("{name}-stop"))
+            .expect("separate short STOP lock");
+        drop(independent);
+        drop(first);
+        assert!(
+            CommissionLock::acquire_named(&name).is_ok(),
+            "completed Begin releases admission guard"
+        );
+    }
     #[test]
     fn reject_cross_session_and_console_zero_without_native_mutation() {
         assert!(!console_admitted(0, 0, 0));
@@ -388,7 +428,12 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(
             calls.borrow().as_slice(),
-            ["launcher-stop", "launcher-verify", "host-stop", "host-verify"]
+            [
+                "launcher-stop",
+                "launcher-verify",
+                "host-stop",
+                "host-verify"
+            ]
         );
     }
 
@@ -416,7 +461,12 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(
             calls.borrow().as_slice(),
-            ["launcher-stop", "launcher-verify", "host-stop", "host-verify"]
+            [
+                "launcher-stop",
+                "launcher-verify",
+                "host-stop",
+                "host-verify"
+            ]
         );
     }
     #[test]
