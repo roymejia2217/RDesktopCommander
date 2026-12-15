@@ -381,9 +381,8 @@ mod tests {
         let name = format!(r"Global\RDC-Test-ManagedBegin-{}", std::process::id());
         let first = CommissionLock::acquire_named(&name).expect("first Begin guard");
         let competing_name = name.clone();
-        let competing = std::thread::spawn(move || {
-            CommissionLock::acquire_named(&competing_name).is_err()
-        });
+        let competing =
+            std::thread::spawn(move || CommissionLock::acquire_named(&competing_name).is_err());
         assert!(competing.join().expect("competing Begin thread"));
         // An independent STOP/administrative lock remains available while
         // the first consent flow retains its Begin guard.
