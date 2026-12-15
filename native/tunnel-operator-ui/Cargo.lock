@@ -1384,11 +1384,13 @@ name = "jdc-tunnel-operator-ui"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "find-msvc-tools",
  "serde",
  "serde_json",
  "tempfile",
  "time",
  "wait-timeout",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

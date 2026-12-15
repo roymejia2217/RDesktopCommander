@@ -13,6 +13,12 @@ tempfile = "=3.27.0"
 wait-timeout = "0.2"
 time = { version = "0.3", features = ["parsing"] }
 
+[build-dependencies]
+find-msvc-tools = "=0.1.15"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 
