@@ -40,7 +40,7 @@ test('native acceptance cannot omit the clean-install TLS issuance and retiremen
   assert.match(build.run, /\$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'/);
 });
 
-test('only eight reviewed public uploads and one private source-only lab transfer are allowed', () => {
+test('only nine reviewed public uploads and one private source-only lab transfer are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
     Object.entries(data.jobs).flatMap(([job, config]) =>
@@ -52,6 +52,7 @@ test('only eight reviewed public uploads and one private source-only lab transfe
     'distribution-candidate.yml/portable-acceptance',
     'distribution-candidate.yml/portable-candidate',
     'linux-operator-ui-bundle.yml/native-gui',
+    'native-operator-ui.yml/operator-ui',
     'native-operator-ui.yml/operator-ui',
     't011-capability-feasibility.yml/native-probe',
     't011-composed-interaction-lab.yml/source',
@@ -91,6 +92,62 @@ mustReject('source egui evidence cannot run on Linux or skip failure gates', doc
 mustReject('source egui evidence cannot change the stable step identity', docs => {
   sourceUiEvidence(docs).id = 'arbitrary_output';
 });
+const desktopUiEvidence = docs => docs['native-operator-ui.yml'].jobs['operator-ui']
+  .steps.find(step => step.id === 'desktop_scope_uia3_evidence');
+
+test('desktop UIA3 evidence is a single one-day reviewed TRX produced after three actual tests', () => {
+  const job = originals['native-operator-ui.yml'].jobs['operator-ui'];
+  const testStep = job.steps.find(step => step.id === 'desktop_scope_uia3');
+  const item = desktopUiEvidence(originals);
+  assert.ok(testStep && item, 'real cross-process UIA3 evidence and test step are mandatory');
+  assert.ok(job.steps.indexOf(item) > job.steps.indexOf(testStep));
+  assert.match(testStep.run, /FullyQualifiedName~DesktopCrossProcessJourneyTests/);
+  assert.match(testStep.run, /\$counters\.passed -ne '3'/);
+  assert.equal(item.uses, 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02');
+  assert.equal(item.if, "always() && matrix.target == 'win32-x64'");
+  assert.deepEqual(item.with, {
+    name: 'desktop-scope-uia3-win32-x64',
+    path: 'companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults/desktop-scope-uia3.trx',
+    'if-no-files-found': 'warn',
+    'retention-days': 1,
+    'compression-level': 0,
+  });
+  assert.equal(validatePublicArtifactInventory(originals), true);
+});
+
+mustReject('desktop UIA3 report cannot export native worker outputs or credentials', docs => {
+  desktopUiEvidence(docs).with.path = 'native/authority-service/target/**';
+});
+mustReject('desktop UIA3 report cannot increase artifact retention', docs => {
+  desktopUiEvidence(docs).with['retention-days'] = 7;
+});
+mustReject('desktop UIA3 report cannot change the pinned upload action', docs => {
+  desktopUiEvidence(docs).uses = 'actions/upload-artifact@v4';
+});
+mustReject('desktop UIA3 report cannot be renamed as a privileged runtime artifact', docs => {
+  desktopUiEvidence(docs).with.name = 'native-payload';
+});
+mustReject('desktop UIA3 report cannot become an unconditional Linux upload', docs => {
+  desktopUiEvidence(docs).if = 'always()';
+});
+mustReject('desktop UIA3 report cannot change its stable identity', docs => {
+  desktopUiEvidence(docs).id = 'unreviewed_evidence';
+});
+mustReject('desktop UIA3 report cannot upload multiple files', docs => {
+  desktopUiEvidence(docs).with.path += '\n**/*.log';
+});
+mustReject('desktop UIA3 report cannot precede its real MSTest run', docs => {
+  const job = docs['native-operator-ui.yml'].jobs['operator-ui'];
+  const item = desktopUiEvidence(docs);
+  job.steps.splice(job.steps.indexOf(item), 1);
+  job.steps.unshift(item);
+});
+mustReject('desktop UIA3 report requires the exact three real cross-process tests', docs => {
+  docs['native-operator-ui.yml'].jobs['operator-ui'].steps.find(
+    step => step.id === 'desktop_scope_uia3').run =
+      'Write-Output fake-CI-test-PASS';
+});
+
 const uiEvidence = docs => acceptance(docs).steps.find(
   step => step.id === 'egui_installed_uia3_evidence');
 

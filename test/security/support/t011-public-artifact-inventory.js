@@ -435,16 +435,21 @@ export function validatePublicArtifactInventory(workflows) {
     entry.jobName === 'native-gui');
   const sourceUiUploads = uploads.filter(entry =>
     entry.workflowName === 'native-operator-ui.yml' &&
-    entry.jobName === 'operator-ui');
+    entry.jobName === 'operator-ui' &&
+    entry.step.id === 'egui_source_uia3_evidence');
+  const desktopUiUploads = uploads.filter(entry =>
+    entry.workflowName === 'native-operator-ui.yml' &&
+    entry.jobName === 'operator-ui' &&
+    entry.step.id === 'desktop_scope_uia3_evidence');
   const interactionUploads = uploads.filter(entry =>
     entry.workflowName === 'windows-interaction-payload.yml' && entry.jobName === 'payload');
   const privateLabUploads = uploads.filter(entry =>
     entry.workflowName === 't011-composed-interaction-lab.yml' && entry.jobName === 'source');
-  if (uploads.length !== 9 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
+  if (uploads.length !== 10 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
       portableProducerUploads.length !== 1 ||
       portableAcceptanceUploads.length !== 2 ||
       operatorUploads.length !== 1 || linuxUiUploads.length !== 1 ||
-      sourceUiUploads.length !== 1) {
+      sourceUiUploads.length !== 1 || desktopUiUploads.length !== 1) {
     reject('unreviewed upload action or wrong workflow/job');
   }
   validatePrivateLabSourceArtifactPolicy(workflows['t011-composed-interaction-lab.yml'], privateLabUploads[0]);
@@ -483,6 +488,44 @@ export function validatePublicArtifactInventory(workflows) {
       sourceUiJob.steps.indexOf(sourceUiReport) <= sourceUiJob.steps.indexOf(sourceUiTest)) {
     reject('source egui UIA3 artifact must be an immutable one-day nonrelease report after real MSTest');
   }
+  // One narrowly reviewed additional source-only artifact is permitted for
+  // real cross-process UI Automation. This is *evidence*, never a runtime,
+  // installer, native capability or export of protected Windows credentials.
+  // The inventory still rejects any unknown upload surface by exact count.
+  const desktopTest = sourceUiJob.steps.find(step => step.id === 'desktop_scope_uia3');
+  const desktopReport = desktopUiUploads[0].step;
+  const desktopStep = sourceUiJob.steps.indexOf(desktopTest);
+  const desktopReportStep = sourceUiJob.steps.indexOf(desktopReport);
+  if (!desktopTest || desktopStep < 0 || desktopReportStep <= desktopStep ||
+      desktopReportStep >= sourceUiJob.steps.indexOf(sourceUiReport) ||
+      desktopTest.if !== "matrix.target == 'win32-x64'" ||
+      desktopTest.shell !== 'pwsh' || desktopTest['continue-on-error'] !== undefined ||
+      !desktopTest.run?.includes("RDesktopCommander.InteractionFixture/RDesktopCommander.InteractionFixture.csproj") ||
+      !desktopTest.run.includes('dotnet publish $fixtureProject -c Release --no-restore') ||
+      !desktopTest.run.includes('FullyQualifiedName~DesktopCrossProcessJourneyTests') ||
+      !desktopTest.run.includes('FullyQualifiedName~DesktopScopeOwnerTests') ||
+      !desktopTest.run.includes("desktop-scope-uia3.trx") ||
+      !desktopTest.run.includes("$counters.total -ne '3'") ||
+      !desktopTest.run.includes("$counters.executed -ne '3'") ||
+      !desktopTest.run.includes("$counters.passed -ne '3'") ||
+      !desktopTest.run.includes("$counters.failed -ne '0'") ||
+      !desktopTest.run.includes('E_DESKTOP_SCOPE_REAL_UIA3_FAILED') ||
+      !desktopTest.run.includes('E_DESKTOP_SCOPE_INCOMPLETE_TEST_RUN') ||
+      desktopReport.uses !== PINNED_UPLOAD ||
+      desktopReport.if !== "always() && matrix.target == 'win32-x64'" ||
+      desktopReport.env !== undefined || desktopReport.run !== undefined ||
+      desktopReport['continue-on-error'] !== undefined ||
+      JSON.stringify(Object.keys(desktopReport.with ?? {}).sort()) !==
+        JSON.stringify(sourceUiFields) ||
+      desktopReport.with.name !== 'desktop-scope-uia3-win32-x64' ||
+      desktopReport.with.path !==
+        'companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults/desktop-scope-uia3.trx' ||
+      desktopReport.with['if-no-files-found'] !== 'warn' ||
+      desktopReport.with['retention-days'] !== 1 ||
+      desktopReport.with['compression-level'] !== 0) {
+    reject('desktop-wide source UIA3 report must be a single exact one-day nonrelease artifact after actual MSTest');
+  }
+
   const candidate = portableProducerUploads[0];
   const installer = portableAcceptanceUploads.find(entry =>
     entry.step.id === 'installer_artifact_upload');
