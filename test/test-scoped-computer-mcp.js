@@ -29,7 +29,10 @@ async function withClient(server, run) {
 
 test('only startup composition exposes scoped actions, and never ambient filesystem or shell access', async () => {
   await withClient(createJdcServer(), async client => {
-    assert.ok(!(await client.listTools()).tools.some(tool => tool.name === 'computer_interact'));
+    const ordinary = (await client.listTools()).tools;
+    assert.ok(!ordinary.some(tool => tool.name === 'computer_interact'));
+    assert.ok(!ordinary.some(tool => tool.name === 'computer_session_stop'),
+      'remote STOP belongs only to an authenticated protected main channel');
     const result = await call(client, 'computer_inspect', { action: 'click' });
     assert.equal(result.isError, true);
   });
@@ -237,6 +240,42 @@ test('main MCP preserves standard tools and admits semantic computer interaction
       'd'.repeat(32));
   });
   assert.equal(closed, 1, 'revocation releases exactly one native lease');
+});
+
+test('main-channel remote STOP awaits native closure, refuses forged args and keeps ordinary tools usable', async () => {
+  const gateway = createMainChannelComputerGateway();
+  const factory = createMainChannelJdcServerFactory(gateway);
+  let closed = 0, executed = 0;
+  let release;
+  const closing = new Promise(resolve => { release = resolve; });
+  await withClient(factory(), async client => {
+    const tools = (await client.listTools()).tools;
+    assert.equal(tools.filter(t => t.name === 'computer_session_stop').length, 1);
+    assert.equal((await call(client, 'computer_session_stop', {})).structuredContent.status, 'notActive');
+    gateway.admit({
+      execute: async () => { executed++; return { status: 'applied' }; },
+      signal: new AbortController().signal,
+      close: async () => { closed++; await closing; },
+    });
+    assert.equal((await call(client, 'computer_session_stop', { admin: true })).structuredContent.error.code,
+      'E_COMPUTER_INVALID_REQUEST');
+    assert.equal(closed, 0);
+    const stop = call(client, 'computer_session_stop', {});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, 1, 'one native close should start immediately');
+    assert.equal((await call(client, 'computer_interact', act)).structuredContent.error.code,
+      'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+    assert.throws(() => gateway.admit({
+      execute: async () => ({ status: 'applied' }), signal: new AbortController().signal,
+      close() {},
+    }), /E_COMPUTER_SHUTDOWN_IN_PROGRESS/);
+    release();
+    assert.equal((await stop).structuredContent.status, 'stopped');
+    assert.equal((await call(client, 'computer_session_stop', {})).structuredContent.status, 'notActive');
+    assert.equal(executed, 0, 'STOP never dispatches an ordinary native UIA action');
+    assert.equal((await call(client, 'tunnel_probe', { challenge: 'e'.repeat(32) })).structuredContent.challenge,
+      'e'.repeat(32));
+  });
 });
 
 test('main MCP native lease is single-owner, fails closed after uncertain outcome, and requires explicit fresh admission', async () => {

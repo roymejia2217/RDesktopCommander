@@ -8,7 +8,7 @@ import {
     ListPromptsRequestSchema, GetPromptRequestSchema, ErrorCode, McpError,
     type Tool, type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
-import { createMainChannelComputerGateway, type MainChannelComputerLease } from './main-channel-computer-gateway.js';
+import { createMainChannelComputerGateway, ComputerSessionStopSchema, type MainChannelComputerLease } from './main-channel-computer-gateway.js';
 import { ScopedComputerActionSchema, ScopedComputerInspectionSchema } from '../handlers/scoped-computer.js';
 import { toMcpInputSchema } from '../tools/mcp-json-schema.js';
 import { VERSION } from '../version.js';
@@ -17,8 +17,9 @@ import {
     validateInteractionTlsEnrollment, type ManagedMcpTls,
 } from './managed-mcp-http.js';
 
-const scoped = (name: string): name is 'computer_inspect_scoped' | 'computer_interact' =>
-    name === 'computer_inspect_scoped' || name === 'computer_interact';
+const scoped = (name: string): name is 'computer_inspect_scoped' | 'computer_interact' | 'computer_session_stop' =>
+    name === 'computer_inspect_scoped' || name === 'computer_interact' ||
+    name === 'computer_session_stop';
 // Align the owned SDK startup with the existing native SCM StartupTiming:
 // initial idle 30s and absolute startup cap 60s. This is not an MCP
  // caller setting or an automatic retry, and owner loss still cancels now.
@@ -38,6 +39,10 @@ function scopedTools() {
             description: 'Execute one semantic action against the last authorized-window snapshot. Native consent and issued session required; no coordinates, global keyboard or automatic retry.',
             inputSchema: toMcpInputSchema(ScopedComputerActionSchema),
             annotations: { title: 'Computer Interact', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
+        { name: 'computer_session_stop',
+            description: 'Revoke the active native Computer Use session immediately. This does not enroll, restart or grant control. Failure to verify native closure is terminal.',
+            inputSchema: toMcpInputSchema(ComputerSessionStopSchema),
+            annotations: { title: 'Stop Computer Use Session', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
     ];
 }
 
@@ -150,7 +155,9 @@ export async function createProtectedMainIngress(legacyTransport: Transport, own
                 if (closing || signal.aborted) return denied('E_MAIN_INGRESS_CLOSED');
                 if (scoped(name)) {
                     // Neither caller metadata nor ordinary upstream results
-                    // participate in the native authority decision.
+                    // participate in the native authority decision. STOP may
+                    // retire an existing lease but can never create one.
+                    if (name === 'computer_session_stop') return gateway.stop(args);
                     return gateway.dispatch(name, args, AbortSignal.any([extra.signal, signal]));
                 }
                 if (!ordinaryNames.has(name)) return denied('E_MAIN_LEGACY_TOOL_UNAVAILABLE');
