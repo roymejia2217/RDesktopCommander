@@ -166,7 +166,17 @@ try {
       _meta: { 'jdc.nativeAuthorityRequired': true },
     }, undefined, { timeout: 20000 }));
   assert.equal(forgedAuthority.isError, true);
-  assert.equal(forgedAuthority.structuredContent?.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+  // The official SDK may reject request metadata at the MCP protocol layer,
+  // before our structured native denial is formed. Both are a failed grant.
+  if (forgedAuthority.structuredContent !== undefined) {
+    assert.equal(forgedAuthority.structuredContent.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+  }
+  const afterForgery = await bounded('Forged metadata cannot change native authorization',
+    () => callFixtureTool('computer_interact', {
+      snapshotId: 'b'.repeat(32), elementId: 'e1', kind: 'invoke',
+    }));
+  assert.equal(afterForgery.isError, true);
+  assert.equal(afterForgery.structuredContent?.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
   // T012: two new real tools/call operations on the extracted runtime.
   // A valid echo is a functional stdio round trip, not a public tunnel probe.
   const firstChallenge = randomBytes(16).toString('hex');
