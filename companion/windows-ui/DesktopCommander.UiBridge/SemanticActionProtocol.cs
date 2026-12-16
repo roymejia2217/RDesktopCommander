@@ -3,6 +3,10 @@ using System.Text.Json.Serialization;
 
 namespace DesktopCommander.UiBridge;
 
+// Recoverable absence of an eligible interactive foreground surface. This
+// status never authorizes a new desktop lease and never exposes OS/user data.
+internal sealed class DesktopSurfaceUnavailableException : InvalidOperationException { }
+
 internal sealed record SemanticWireReply(string Status,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SnapshotDto? Snapshot = null);
 
@@ -76,6 +80,7 @@ internal sealed class SemanticActionProtocol(
                 return cancellation.IsCancellationRequested ? new("cancelled") : new("snapshot", result);
             }
             catch (OperationCanceledException) { return new("cancelled"); }
+            catch (DesktopSurfaceUnavailableException) { return new("desktopUnavailable"); }
             catch { return new("denied"); }
         }
         try

@@ -26,6 +26,28 @@ fn grant_wire_is_exact_and_rejects_invalid_bounds() {
 }
 
 #[test]
+fn native_desktop_grant_has_exact_distinct_worker_wire_and_no_selected_window() {
+    // RDI2 is not a permissive interpretation of a legacy RDI1 grant.
+    // The payload contains only version, reserved-zero process/window/time
+    // positions, and a finite native lease bounded by SessionLease.
+    let mut expected = [0u8; 28];
+    expected[..4].copy_from_slice(b"RDI2");
+    expected[24..].copy_from_slice(&600u32.to_be_bytes());
+    assert_eq!(desktop_grant_bytes(600).unwrap(), expected);
+    assert_ne!(
+        desktop_grant_bytes(600).unwrap(),
+        grant_bytes(42, 123, 256, 600).unwrap()
+    );
+    for seconds in [0, 3601, u32::MAX] {
+        assert!(
+            desktop_grant_bytes(seconds).is_err(),
+            "must reject unbounded desktop grant"
+        );
+    }
+    assert_eq!(&desktop_grant_bytes(1).unwrap()[4..24], &[0u8; 20]);
+}
+
+#[test]
 fn channel_ids_are_canonical_and_not_grants() {
     assert!(channel_name(&"a".repeat(32)).is_ok());
     for invalid in ["0".repeat(32), "A".repeat(32), "a".repeat(31), "../".into()] {
@@ -35,50 +57,55 @@ fn channel_ids_are_canonical_and_not_grants() {
 
 #[test]
 fn real_pipe_bootstrap_authenticates_before_grant_and_requires_exact_ack() {
-    for (ready, ack, authorized, succeeds) in [
-        (b'R', b'A', true, true),
-        (b'X', b'A', true, false),
-        (b'R', b'D', true, false),
-        (b'R', b'A', false, false),
+    for grant in [
+        grant_bytes(42, 123, 256, 60).unwrap(),
+        desktop_grant_bytes(60).unwrap(),
     ] {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let name = format!(r"\\.\pipe\RDC-410-bootstrap-{}-{stamp}", std::process::id());
-        let pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
-        let bytes = grant_bytes(42, 123, 256, 60).unwrap();
-        let child = thread::spawn(move || {
-            let mut client = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-                .open(name)
-                .unwrap();
-            client.write_all(&[ready]).unwrap();
-            let mut received = [0; 28];
-            if ready == b'R' && authorized {
-                client.read_exact(&mut received).unwrap();
-                assert_eq!(received, bytes);
-                client.write_all(&[ack]).unwrap();
-            } else {
-                assert!(matches!(client.read(&mut received), Ok(0) | Err(_)));
-            }
-        });
-        let result = pipe.exchange(
-            &bytes,
-            || {
-                if authorized {
-                    Ok(())
+        for (ready, ack, authorized, succeeds) in [
+            (b'R', b'A', true, true),
+            (b'X', b'A', true, false),
+            (b'R', b'D', true, false),
+            (b'R', b'A', false, false),
+        ] {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!(r"\\.\pipe\RDC-410-bootstrap-{}-{stamp}", std::process::id());
+            let pipe = InteractionPipe::create_raw(&name, ptr::null()).unwrap();
+            let bytes = grant;
+            let child = thread::spawn(move || {
+                let mut client = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+                    .open(name)
+                    .unwrap();
+                client.write_all(&[ready]).unwrap();
+                let mut received = [0; 28];
+                if ready == b'R' && authorized {
+                    client.read_exact(&mut received).unwrap();
+                    assert_eq!(received, bytes);
+                    client.write_all(&[ack]).unwrap();
                 } else {
-                    Err(IdentityDenied)
+                    assert!(matches!(client.read(&mut received), Ok(0) | Err(_)));
                 }
-            },
-            || Ok(()),
-        );
-        assert_eq!(result.is_ok(), succeeds);
-        drop(pipe);
-        child.join().unwrap();
+            });
+            let result = pipe.exchange(
+                &bytes,
+                || {
+                    if authorized {
+                        Ok(())
+                    } else {
+                        Err(IdentityDenied)
+                    }
+                },
+                || Ok(()),
+            );
+            assert_eq!(result.is_ok(), succeeds);
+            drop(pipe);
+            child.join().unwrap();
+        }
     }
 }
 

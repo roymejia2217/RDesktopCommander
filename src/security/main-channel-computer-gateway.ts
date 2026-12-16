@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events';
+import { z } from 'zod';
 import {
     getScopedComputerDispatcher, type ScopedComputerOperation,
 } from '../handlers/scoped-computer.js';
@@ -7,6 +8,8 @@ import type { ServerResult } from '../types.js';
 /** A native-issued, already authenticated and explicitly consented session.
  * No MCP argument, environment variable or tunnel profile can construct it.
  * Its OS owner must close the channel upon revocation or lost custody. */
+export const ComputerSessionStopSchema = z.object({}).strict();
+
 export type MainChannelComputerLease = Readonly<{
     execute: ScopedComputerOperation;
     signal: AbortSignal;
@@ -96,6 +99,40 @@ export function createMainChannelComputerGateway() {
         return reply;
     };
 
-    return Object.freeze({ admit, revoke, dispatch });
+    const stop = async (args: unknown): Promise<ServerResult> => {
+        // Remote STOP can only retire an existing native owner. It never
+        // creates a grant, chooses an OS service, or invokes UIA input.
+        if (!ComputerSessionStopSchema.safeParse(args === undefined ? {} : args).success) {
+            return denied('E_COMPUTER_INVALID_REQUEST');
+        }
+        if (shutdownUnverified) return denied('E_COMPUTER_SHUTDOWN_UNVERIFIED');
+        const active = current !== undefined || stopping !== undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            // A native owner can stall during shutdown. Never leave the MCP
+            // caller waiting without a terminal verdict. Timeout permanently
+            // fences fresh native admissions until OS reconciliation.
+            const deadline = new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                    shutdownUnverified = true;
+                    reject(new Error('E_COMPUTER_SHUTDOWN_UNVERIFIED'));
+                }, 15_000);
+                timer.unref();
+            });
+            await Promise.race([revoke(), deadline]);
+        } catch {
+            // Neither a failed nor a timed-out native close proves STOP.
+            return denied('E_COMPUTER_SHUTDOWN_UNVERIFIED');
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+        const structuredContent = { status: active ? 'stopped' : 'notActive' };
+        return {
+            content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+            structuredContent,
+        };
+    };
+
+    return Object.freeze({ admit, revoke, dispatch, stop });
 }
 export type MainChannelComputerGateway = ReturnType<typeof createMainChannelComputerGateway>;

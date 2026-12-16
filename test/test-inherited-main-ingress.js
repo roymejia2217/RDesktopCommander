@@ -65,6 +65,33 @@ test('native lease waits for owner release and revocation preserves the same ord
     });
 });
 
+test('official MCP remote STOP closes the authenticated issued native byte stream and preserves ordinary tools',{timeout:5000},async()=>{
+    await withIngress(async({ingress,client,owner,nativeIn,nativeOut})=>{
+        const ready=once(nativeOut,'data');
+        const lease=attachIssuedNativeLease(ingress,nativeIn,nativeOut,owner.signal);
+        assert.deepEqual((await ready)[0],Buffer.from('R'));
+        const ack=once(nativeOut,'data');
+        nativeIn.write(Buffer.from('G'));
+        assert.equal(await lease.admission,'admitted');
+        assert.deepEqual((await ack)[0],Buffer.from('A'));
+        // No UIA frame is emitted by STOP; native shutdown must be confirmed
+        // by the exact pinned stream owner, not a simulated callback.
+        const stopped=await client.callTool({name:'computer_session_stop',arguments:{}});
+        assert.equal(stopped.isError,undefined);
+        assert.equal(stopped.structuredContent.status,'stopped');
+        await lease.closed;
+        assert.equal(nativeIn.destroyed,true,'the issued native read handle must be retired');
+        assert.equal(nativeOut.destroyed,true,'the issued native write handle must be retired');
+        assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,
+            'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+        assert.equal((await client.callTool({name:'computer_session_stop'})).structuredContent.status,'notActive');
+        assert.equal((await call(client,'tunnel_probe',{challenge:'d'.repeat(32)})).structuredContent.challenge,
+            'd'.repeat(32),'the independently issued ordinary MCP stream remains live');
+        assert.throws(()=>attachIssuedNativeLease(ingress,nativeIn,nativeOut,owner.signal),
+            /E_MAIN_NATIVE_CHANNEL/,'the retired native stream can never be replayed');
+    });
+});
+
 test('bad native admission bytes and idle native disconnect deny without retiring ordinary tools',{timeout:5000},async()=>{
     for(const payload of ['X','GG','Ggarbage',null]){
         await withIngress(async({ingress,client,owner,nativeIn,nativeOut})=>{
@@ -172,7 +199,17 @@ test('persistent native owner control requires fresh authenticated channels and 
                     peer.write(Buffer.concat([header,reply]));
                     assert.deepEqual((await action).structuredContent,{status:'applied'});
                     const retired=once(nativeOut,'data');
-                    peer.destroy();
+                    if (i === 0) {
+                        // Remote STOP must retire precisely this independently
+                        // issued channel, not the ordinary MCP child or the
+                        // persistent native owner control. A subsequent offer
+                        // is therefore eligible only after the native T receipt.
+                        const stop=await call(client,'computer_session_stop',{});
+                        assert.equal(stop.structuredContent.status,'stopped');
+                    } else {
+                        // The independent native peer may also end a session.
+                        peer.destroy();
+                    }
                     assert.deepEqual((await retired)[0],Buffer.concat([Buffer.from('T'),id]));
                     assert.equal((await call(client,'computer_interact',act)).structuredContent.error.code,'E_COMPUTER_AUTHORITY_UNAVAILABLE');
                     assert.equal((await call(client,'tunnel_probe',{challenge:'c'.repeat(32)})).structuredContent.challenge,'c'.repeat(32));

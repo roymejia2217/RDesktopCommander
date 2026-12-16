@@ -44,8 +44,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Ubuntu 24.04's official deb822 archive is the only package source
+          # required here. Do not let unrelated runner-provided third-party
+          # repositories block or influence native UI dependency resolution.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libwayland-dev libssl-dev
 
@@ -62,6 +68,145 @@ jobs:
 
       - name: Build native read-only frontend without publishing
         run: cargo +1.95.0 build --locked --manifest-path native/tunnel-operator-ui/Cargo.toml
+
+      - name: Install pinned .NET SDK for Windows UI Automation
+        if: matrix.target == 'win32-x64'
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: companion/windows-ui/global.json
+
+      - name: Verify appearance across actual Windows process restarts
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        env:
+          RDC_EGUI_ACCEPTANCE_MODE: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+            throw 'E_EGUI_INTERACTIVE_DESKTOP_REQUIRED'
+          }
+          $env:RDC_EGUI_ACCEPTANCE_EXE = Join-Path $env:GITHUB_WORKSPACE 'native/tunnel-operator-ui/target/debug/jdc-tunnel-operator-ui.exe'
+          Push-Location 'companion/windows-ui'
+          try {
+            $project = 'RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj'
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_APPEARANCE_RESTORE_FAILED' }
+            dotnet test $project -c Release --no-restore --filter TestCategory=SourceAppearance --logger 'trx;LogFileName=egui-appearance-uia3.trx'
+            if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_APPEARANCE_JOURNEY_FAILED' }
+            $reportPath = 'RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-appearance-uia3.trx'
+            [xml]$report = Get-Content -LiteralPath $reportPath -Raw
+            $ns = [Xml.XmlNamespaceManager]::new($report.NameTable)
+            $ns.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+            $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
+            if ($null -eq $counters -or $counters.total -ne '1' -or
+                $counters.executed -ne '1' -or $counters.passed -ne '1' -or
+                $counters.failed -ne '0') { throw 'E_EGUI_APPEARANCE_OUTCOME_INCOMPLETE' }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Execute real egui settings navigation with Microsoft UI Automation
+        id: egui_source_navigation
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        env:
+          RDC_EGUI_ACCEPTANCE_MODE: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+            throw 'E_EGUI_INTERACTIVE_DESKTOP_REQUIRED'
+          }
+          $env:RDC_EGUI_ACCEPTANCE_EXE = Join-Path $env:GITHUB_WORKSPACE 'native/tunnel-operator-ui/target/debug/jdc-tunnel-operator-ui.exe'
+          if (!(Test-Path -LiteralPath $env:RDC_EGUI_ACCEPTANCE_EXE -PathType Leaf)) {
+            throw 'E_EGUI_REVIEWED_BINARY_MISSING'
+          }
+          $project = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj'
+          dotnet restore $project --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_TEST_RESTORE_FAILED' }
+          dotnet test $project -c Release --no-restore --filter TestCategory=SourceNavigation --logger 'trx;LogFileName=egui-settings-uia3.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_REAL_WINDOW_NAVIGATION_FAILED' }
+          $directory = 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults'
+          $files = @(Get-ChildItem -LiteralPath $directory -Filter 'egui-settings-uia3.trx' -File)
+          if ($files.Count -ne 1) { throw 'E_EGUI_TEST_REPORT_MISSING' }
+          [xml]$report = Get-Content -LiteralPath $files[0].FullName -Raw
+          $ns = [Xml.XmlNamespaceManager]::new($report.NameTable)
+          $ns.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+          $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
+          if ($null -eq $counters -or $counters.total -ne '2' -or
+              $counters.executed -ne '2' -or $counters.passed -ne '2' -or
+              $counters.failed -ne '0') { throw 'E_EGUI_TEST_OUTCOME_INCOMPLETE' }
+          Write-Output 'E_EGUI_REAL_WINDOW_NAVIGATION_PASS'
+
+      - name: Test cross-window issued desktop mode with MSTest and FlaUI UIA3
+        id: desktop_scope_uia3
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+            throw 'E_DESKTOP_SCOPE_INTERACTIVE_RUNNER_REQUIRED'
+          }
+          # Run the .NET SDK from the reviewed global.json directory.
+          # setup-dotnet installs it, but SDK selection is based on cwd, not the
+          # project path; a root-cwd restore can drift implicit ILLink.Tasks.
+          Push-Location 'companion/windows-ui'
+          try {
+            $fixtureProject = 'RDesktopCommander.InteractionFixture/RDesktopCommander.InteractionFixture.csproj'
+            $fixtureOutput = Join-Path (Join-Path $env:RUNNER_TEMP 'rdc-desktop-cross-process') 'bin'
+            # The independent WinForms fixture emits a real native foreground
+            # witness to its parent/results directory. Prepare only this isolated
+            # CI-owned directory; a missing witness must never become a PASS.
+            $fixtureWitness = Join-Path (Split-Path $fixtureOutput -Parent) 'results'
+            New-Item -Path $fixtureWitness -ItemType Directory -Force | Out-Null
+            dotnet restore $fixtureProject --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_FIXTURE_RESTORE_FAILED' }
+            dotnet publish $fixtureProject -c Release --no-restore -o $fixtureOutput
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_FIXTURE_PUBLISH_FAILED' }
+            $env:RDC_DESKTOP_CROSS_PROCESS_FIXTURE_EXE = Join-Path $fixtureOutput 'RDesktopCommander.InteractionFixture.exe'
+            if (!(Test-Path -LiteralPath $env:RDC_DESKTOP_CROSS_PROCESS_FIXTURE_EXE -PathType Leaf)) {
+              throw 'E_DESKTOP_FIXTURE_EXECUTABLE_MISSING'
+            }
+            $project = 'DesktopCommander.UiBridge.Tests/DesktopCommander.UiBridge.Tests.csproj'
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_RESTORE_FAILED' }
+            dotnet test $project -c Release --no-restore --filter 'FullyQualifiedName~DesktopScopeOwnerTests|FullyQualifiedName~DesktopCrossProcessJourneyTests' --logger 'trx;LogFileName=desktop-scope-uia3.trx'
+            if ($LASTEXITCODE -ne 0) { throw 'E_DESKTOP_SCOPE_REAL_UIA3_FAILED' }
+          } finally {
+            Pop-Location
+          }
+          $results = 'companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults'
+          $reports = @(Get-ChildItem -LiteralPath $results -Filter 'desktop-scope-uia3.trx' -File)
+          if ($reports.Count -ne 1) { throw 'E_DESKTOP_SCOPE_REPORT_MISSING' }
+          [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
+          $ns = [Xml.XmlNamespaceManager]::new($report.NameTable)
+          $ns.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+          $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
+          if ($null -eq $counters -or $counters.total -ne '3' -or
+              $counters.executed -ne '3' -or $counters.passed -ne '3' -or
+              $counters.failed -ne '0') { throw 'E_DESKTOP_SCOPE_INCOMPLETE_TEST_RUN' }
+          Write-Output 'RDC_DESKTOP_SCOPE_REAL_UIA3_PASS_NONRELEASE'
+
+      - name: Retain issued desktop UIA3 acceptance report
+        id: desktop_scope_uia3_evidence
+        if: always() && matrix.target == 'win32-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-scope-uia3-win32-x64
+          path: companion/windows-ui/DesktopCommander.UiBridge.Tests/TestResults/desktop-scope-uia3.trx
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
+
+      - name: Retain Windows UIA3 acceptance evidence
+        id: egui_source_uia3_evidence
+        if: always() && matrix.target == 'win32-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: egui-source-uia3-win32-x64
+          path: companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-settings-uia3.trx
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
 
       - name: Install pinned cargo-deny with checksum verification
         uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27

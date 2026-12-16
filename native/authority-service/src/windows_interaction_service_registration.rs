@@ -78,6 +78,9 @@ mod operator_account;
 mod private_root;
 pub use installer_activation::{activate_installed_local, activate_installed_local_detailed};
 pub use operator_account::{provision_installed_operator, retire_installed_operator};
+#[path = "windows_interaction_managed_session.rs"]
+mod managed_session;
+pub use managed_session::{begin_managed_session, stop_managed_session};
 #[path = "windows_interaction_decommission.rs"]
 mod decommission;
 pub use credential_vault::{LocalOperatorVault, OperatorSecret, OperatorSecretKey};
@@ -832,6 +835,12 @@ const COMMISSION_MUTEX: &str = r"Global\RDC-InteractionCommission-v1";
 struct CommissionLock(std::os::windows::io::OwnedHandle);
 impl CommissionLock {
     fn acquire() -> Result<Self, IdentityDenied> {
+        Self::acquire_named(COMMISSION_MUTEX)
+    }
+
+    /// A separate administrative mutex can fence long-running admission
+    /// without blocking the emergency STOP path on the short commission lock.
+    fn acquire_named(name: &str) -> Result<Self, IdentityDenied> {
         use windows_sys::Win32::{
             Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
             System::Threading::CreateMutexW,
@@ -842,7 +851,7 @@ impl CommissionLock {
             lpSecurityDescriptor: descriptor.0,
             bInheritHandle: 0,
         };
-        let raw = unsafe { CreateMutexW(&attributes, 1, wide(COMMISSION_MUTEX).as_ptr()) };
+        let raw = unsafe { CreateMutexW(&attributes, 1, wide(name).as_ptr()) };
         let code = unsafe { GetLastError() };
         if raw.is_null() {
             return Err(IdentityDenied);
@@ -1567,7 +1576,15 @@ pub(super) fn test_receipt_lifecycle(root: &Path) -> Result<(), IdentityDenied> 
     if recorded != id || read_receipt(root).is_ok() {
         return Err(IdentityDenied);
     }
-    delete_receipt(receipt)?;
+    // An exclusive Begin receipt must be released while awaiting consent:
+    // the independent authorized STOP must be able to pin the same receipt
+    // again, and its identity must remain unchanged.
+    drop(receipt);
+    let (stop_receipt, stop_recorded) = read_receipt(root)?;
+    if stop_recorded != id {
+        return Err(IdentityDenied);
+    }
+    delete_receipt(stop_receipt)?;
     if root.join(RECEIPT).exists() {
         return Err(IdentityDenied);
     }

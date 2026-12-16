@@ -44,19 +44,29 @@ pub(super) fn grant_bytes(
     created: i64,
     seconds: u32,
 ) -> Result<[u8; 28], IdentityDenied> {
-    if pid == 0
-        || pid > i32::MAX as u32
-        || hwnd == 0
-        || created <= 0
-        || !(1..=3600).contains(&seconds)
-    {
+    if pid == 0 || pid > i32::MAX as u32 || hwnd == 0 || created <= 0 {
         return Err(IdentityDenied);
     }
-    let mut bytes = [0; 28];
+    // Both signed-by-issuer wire variants share an exact 28-byte framing
+    // and one finite TTL. Never infer desktop authority from zeroed fields:
+    // only the explicit RDI2 encoder can return that distinct version.
+    let mut bytes = desktop_grant_bytes(seconds)?;
     bytes[..4].copy_from_slice(b"RDI1");
     bytes[4..8].copy_from_slice(&pid.to_be_bytes());
     bytes[8..16].copy_from_slice(&hwnd.to_be_bytes());
     bytes[16..24].copy_from_slice(&created.to_be_bytes());
+    Ok(bytes)
+}
+
+/// A desktop-wide grant is a distinct native-issued contract. The selected
+/// process, window and creation-time fields MUST all be zero; neither the
+/// managed MCP tool nor the ordinary pipe may reinterpret RDI1 as RDI2.
+pub(super) fn desktop_grant_bytes(seconds: u32) -> Result<[u8; 28], IdentityDenied> {
+    if !(1..=3600).contains(&seconds) {
+        return Err(IdentityDenied);
+    }
+    let mut bytes = [0u8; 28];
+    bytes[..4].copy_from_slice(b"RDI2");
     bytes[24..].copy_from_slice(&seconds.to_be_bytes());
     Ok(bytes)
 }

@@ -10,7 +10,9 @@ param(
   [Parameter(Mandatory)][string]$NodeExecutable,
   [Parameter(Mandatory)][string]$FirewallSignalEvent,
   [Parameter(Mandatory)][string]$FirewallResumeEvent,
-  [string]$ProtectedInstallRoot = ''
+  [string]$ProtectedInstallRoot = '',
+  [string]$EguiEvidenceDirectory = '',
+  [switch]$ManagedUiAcceptance
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -101,8 +103,123 @@ if (!(Test-Path -LiteralPath $InstallerPath -PathType Leaf) -or
 }
 Set-Alias -Name node -Value $NodeExecutable -Scope Script
 $env:JDC_CANDIDATE_SOURCE_SHA = $ExpectedCommit
+# Bind the real MSTest process to the independently verified disposable SID.
+$env:RDC_EGUI_ACCEPTANCE_EXPECTED_SID = $ExpectedSid
 $version = $ExpectedVersion
-if ($ProtectedInstallRoot) {
+function Assert-InstalledBrandIcon {
+  param(
+    [Parameter(Mandatory)][string]$InstallRoot,
+    [Parameter(Mandatory)][string[]]$ShortcutPaths
+  )
+  $source = Join-Path $PSScriptRoot '../../branding/exports/windows/rdc-app-icon.ico'
+  $icon = Join-Path $InstallRoot 'rdc-app-icon.ico'
+  foreach ($path in @($source, $icon)) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or
+        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'E_INSTALLER_BRAND_ICON_MISSING'
+    }
+  }
+  if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne
+      (Get-FileHash -LiteralPath $icon -Algorithm SHA256).Hash) {
+    throw 'E_INSTALLER_BRAND_ICON_DIGEST_MISMATCH'
+  }
+  $shell = New-Object -ComObject WScript.Shell
+  try {
+    foreach ($path in $ShortcutPaths) {
+      if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw 'E_INSTALLER_BRAND_SHORTCUT_MISSING'
+      }
+      $shortcut = $shell.CreateShortcut($path)
+      try {
+        $location = [Environment]::ExpandEnvironmentVariables([string]$shortcut.IconLocation)
+        if ($location -notmatch '^(.*),\s*0$' -or
+            [IO.Path]::GetFullPath($Matches[1].Trim('"')) -ine [IO.Path]::GetFullPath($icon)) {
+          throw 'E_INSTALLER_BRAND_SHORTCUT_ICON_MISMATCH'
+        }
+      } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+    }
+  } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+  Write-Output 'WINDOWS_INSTALLED_BRAND_ICON=PASS'
+}
+
+if ($ManagedUiAcceptance) {
+  $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'
+  $installedRoot = Join-Path ([Environment]::GetFolderPath(
+    [Environment+SpecialFolder]::ProgramFiles)) 'RDesktopCommander Managed Candidate'
+  $evidenceRoot = Join-Path (Get-Location).Path 'egui-uia3-evidence'
+  if (!$ProtectedInstallRoot -or $ProtectedInstallRoot -ine $installedRoot -or
+      !(Test-Path -LiteralPath $installedRoot -PathType Container) -or
+      !$EguiEvidenceDirectory -or
+      [IO.Path]::GetFullPath($EguiEvidenceDirectory).TrimEnd('\') -ine
+        [IO.Path]::GetFullPath($evidenceRoot).TrimEnd('\')) {
+    throw 'E_PROTECTED_MANAGED_UIA3_SCOPE_INVALID'
+  }
+  $evidenceInfo = Get-Item -LiteralPath $EguiEvidenceDirectory -Force
+  $exe = Join-Path $installedRoot 'jdc-tunnel-operator-ui.exe'
+  $exeInfo = Get-Item -LiteralPath $exe -Force -ErrorAction Stop
+  if (!$evidenceInfo.PSIsContainer -or
+      ($evidenceInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      !(Get-Acl -LiteralPath $EguiEvidenceDirectory).AreAccessRulesProtected -or
+      $exeInfo.PSIsContainer -or
+      ($exeInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'E_PROTECTED_MANAGED_UIA3_SOURCE_INVALID'
+  }
+  $temporaryProject = Join-Path $env:TEMP ('rdc-managed-uia3-' + [guid]::NewGuid().ToString('N'))
+  if (Test-Path -LiteralPath $temporaryProject) { throw 'E_PROTECTED_MANAGED_UIA3_PROJECT_COLLISION' }
+  New-Item -ItemType Directory -Path $temporaryProject -ErrorAction Stop | Out-Null
+  $managedFailure = $null
+  try {
+    $source = Join-Path (Get-Location).Path 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests'
+    foreach ($file in @('RDesktopCommander.Settings.Acceptance.Tests.csproj',
+        'SettingsJourneyTests.cs','SettingsShortcutJourneyTests.cs',
+        'NativeUiNavigation.cs','packages.lock.json')) {
+      $original = Join-Path $source $file
+      $copy = Join-Path $temporaryProject $file
+      $fileInfo = Get-Item -LiteralPath $original -Force -ErrorAction Stop
+      if ($fileInfo.PSIsContainer -or ($fileInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'E_PROTECTED_MANAGED_UIA3_SOURCE_INVALID'
+      }
+      Copy-Item -LiteralPath $original -Destination $copy -ErrorAction Stop
+      if ((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash -cne
+          (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash) {
+        throw 'E_PROTECTED_MANAGED_UIA3_SOURCE_DIGEST'
+      }
+    }
+    $env:RDC_EGUI_ACCEPTANCE_MODE = 'managed'
+    $env:RDC_EGUI_ACCEPTANCE_EXE = $exe
+    $env:DOTNET_CLI_HOME = $profile
+    $env:NUGET_PACKAGES = Join-Path $expectedLocal 'NuGet\packages'
+    $project = Join-Path $temporaryProject 'RDesktopCommander.Settings.Acceptance.Tests.csproj'
+    dotnet restore $project --locked-mode --disable-build-servers
+    if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_MANAGED_UIA3_RESTORE_FAILED' }
+    dotnet test $project -c Release --no-restore --disable-build-servers --filter 'TestCategory=InstalledShortcut' --results-directory $EguiEvidenceDirectory --logger 'trx;LogFileName=egui-managed-uia3.trx'
+    if ($LASTEXITCODE -ne 0) { throw 'E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED' }
+    $trxPath = Join-Path $EguiEvidenceDirectory 'egui-managed-uia3.trx'
+    if (!(Test-Path -LiteralPath $trxPath -PathType Leaf)) {
+      throw 'E_PROTECTED_MANAGED_UIA3_REPORT_MISSING'
+    }
+    [xml]$trx = Get-Content -LiteralPath $trxPath -Raw -ErrorAction Stop
+    $ns = [Xml.XmlNamespaceManager]::new($trx.NameTable)
+    $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+    $counters = $trx.SelectSingleNode('//t:ResultSummary/t:Counters', $ns)
+    if ($null -eq $counters -or $counters.total -ne '5' -or
+        $counters.executed -ne '5' -or $counters.passed -ne '5' -or
+        $counters.failed -ne '0' -or $counters.notExecuted -ne '0') {
+      throw 'E_PROTECTED_MANAGED_UIA3_REPORT_INCOMPLETE'
+    }
+  } catch {
+    $managedFailure = $_
+  } finally {
+    dotnet build-server shutdown | Out-Null
+    if ($LASTEXITCODE -ne 0 -and $null -eq $managedFailure) {
+      $managedFailure = 'E_PROTECTED_MANAGED_UIA3_BUILD_SERVER_SHUTDOWN_FAILED'
+    }
+    Remove-Item -LiteralPath $temporaryProject -Recurse -Force -ErrorAction Stop
+  }
+  if ($null -ne $managedFailure) { throw 'E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED' }
+  Write-Output 'WINDOWS_PROTECTED_MANAGED_EGUI_UIA3=PASS'
+  exit 0
+}if ($ProtectedInstallRoot) {
   # The host supplies only the fixed machine-wide candidate root. The caller
   # has already been bound to a real, separate non-administrator token.
   $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_INSTALLED_ASSERTIONS'
@@ -112,6 +229,9 @@ if ($ProtectedInstallRoot) {
       !(Test-Path -LiteralPath $expectedRoot -PathType Container)) {
     throw 'E_PROTECTED_INSTALL_ROOT_INVALID'
   }
+  $managedShortcut = Join-Path ([Environment]::GetFolderPath(
+    [Environment+SpecialFolder]::CommonPrograms)) 'RDesktopCommander Managed Candidate - Settings.lnk'
+  Assert-InstalledBrandIcon -InstallRoot $expectedRoot -ShortcutPaths @($managedShortcut)
   function Assert-AccessDenied([scriptblock]$Attempt, [string]$Code) {
     try { & $Attempt }
     catch {
@@ -342,7 +462,7 @@ public static class JdcInstallerAccessProbe {
       'interaction-operator','interaction-operator\RDesktopCommander.InteractionOperator.exe',
       'interaction-operator\RDesktopCommander.IssuedInteractionOperator.exe',
       'interaction-commission','interaction-commission\RDesktopCommander.InteractionCommission.exe',
-      'tools\tunnel-client\tunnel-client.exe','operator-ui-manifest.json','unins000.exe','unins000.dat')) {
+      'tools\tunnel-client\tunnel-client.exe','operator-ui-manifest.json','rdc-app-icon.ico','unins000.exe','unins000.dat')) {
     $item = Get-Item -LiteralPath (Join-Path $expectedRoot $relative) -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
       throw 'E_PROTECTED_INSTALL_REPARSE_COMPONENT'
@@ -460,7 +580,7 @@ $setup = $InstallerPath
 $target = Join-Path $env:LOCALAPPDATA 'JDC-isolated-installer-acceptance'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{C812A487-AF99-4640-9F77-31DD4A9A7F12}_is1'
 $launcher = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RDesktopCommander (MCP console).lnk'
-$operatorShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RDesktopCommander - Tunnel Operator.lnk'
+$operatorShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RDesktopCommander - Settings.lnk'
 # Installation must not add autoruns, environment entries or firewall exceptions.
 # Observe complete native registry/firewall state, but never print their values.
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_BASELINE'
@@ -575,6 +695,7 @@ if ([IO.Path]::GetFullPath($registered.InstallLocation).TrimEnd('\') -ine [IO.Pa
 if (!(Test-Path $launcher) -or !(Test-Path $operatorShortcut)) {
   throw 'Installed Windows launcher shortcuts missing'
 }
+Assert-InstalledBrandIcon -InstallRoot $target -ShortcutPaths @($launcher, $operatorShortcut)
 $tasksAfterInstall = @(Get-ScheduledTask | Where-Object { $_.TaskName -match 'RDesktop|Desktop Commander' } |
   Sort-Object TaskName | ForEach-Object { $_.TaskName + '|' + $_.Actions[0].Execute })
 if (($tasksAfterInstall -join '|') -ne ($taskNamesBefore -join '|')) {
@@ -609,6 +730,83 @@ node scripts/operator-ui-bundle.mjs verify-installed $target $env:JDC_CANDIDATE_
 if ($LASTEXITCODE -ne 0) { throw 'Installed GUI or font notices differ from source candidate' }
 $uiCheck = Start-Process -FilePath $gui -ArgumentList '--check-installation' -WorkingDirectory $target -Wait -PassThru
 if ($uiCheck.ExitCode -ne 0) { throw "Native operator read-only contract rejected: $($uiCheck.ExitCode)" }
+$script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_EGUI_UIA3'
+$eguiAcceptanceFailure = $null
+try {
+  if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+    throw 'E_EGUI_INSTALLER_INTERACTIVE_DESKTOP_REQUIRED'
+  }
+  # The limited account may read the stage, but must not compile in it.
+  # Only this one report directory has scoped child Modify access.
+  $expectedEvidence = Join-Path (Get-Location).Path 'egui-uia3-evidence'
+  if (!$EguiEvidenceDirectory -or
+      [IO.Path]::GetFullPath($EguiEvidenceDirectory).TrimEnd('\') -ine
+        [IO.Path]::GetFullPath($expectedEvidence).TrimEnd('\') -or
+      !(Test-Path -LiteralPath $EguiEvidenceDirectory -PathType Container)) {
+    throw 'E_EGUI_INSTALLED_EVIDENCE_SCOPE_INVALID'
+  }
+  $evidenceInfo = Get-Item -LiteralPath $EguiEvidenceDirectory -Force
+  if (($evidenceInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      !(Get-Acl -LiteralPath $EguiEvidenceDirectory).AreAccessRulesProtected) {
+    throw 'E_EGUI_INSTALLED_EVIDENCE_ACL_INVALID'
+  }
+  $testRoot = Join-Path $env:TEMP ('rdc-settings-uia3-' + [guid]::NewGuid().ToString('N'))
+  if (Test-Path -LiteralPath $testRoot) { throw 'E_EGUI_INSTALLED_TEST_ROOT_COLLISION' }
+  New-Item -ItemType Directory -Path $testRoot -ErrorAction Stop | Out-Null
+  try {
+    $sourceRoot = Join-Path (Get-Location).Path 'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests'
+    foreach ($file in @('RDesktopCommander.Settings.Acceptance.Tests.csproj',
+        'SettingsJourneyTests.cs','SettingsShortcutJourneyTests.cs',
+        'NativeUiNavigation.cs','packages.lock.json')) {
+      $source = Join-Path $sourceRoot $file
+      $destination = Join-Path $testRoot $file
+      $info = Get-Item -LiteralPath $source -Force -ErrorAction Stop
+      if (!$info.PSIsContainer -and
+          !($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+      } else {
+        throw 'E_EGUI_INSTALLED_TEST_SOURCE_UNTRUSTED'
+      }
+      if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne
+          (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash) {
+        throw 'E_EGUI_INSTALLED_TEST_SOURCE_HASH_CHANGED'
+      }
+    }
+    $env:RDC_EGUI_ACCEPTANCE_MODE = 'standard'
+    $env:RDC_EGUI_ACCEPTANCE_EXE = $gui
+    # A credentialed process must not inherit the admin runner's NuGet home.
+    $env:DOTNET_CLI_HOME = $profile
+    $env:NUGET_PACKAGES = Join-Path $expectedLocal 'NuGet\packages'
+    $project = Join-Path $testRoot 'RDesktopCommander.Settings.Acceptance.Tests.csproj'
+    dotnet restore $project --locked-mode --disable-build-servers
+    if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_TEST_RESTORE_FAILED' }
+    dotnet test $project -c Release --no-restore --disable-build-servers --filter 'TestCategory=InstalledShortcut' --results-directory $EguiEvidenceDirectory --logger 'trx;LogFileName=egui-installed-uia3.trx'
+    if ($LASTEXITCODE -ne 0) { throw 'E_EGUI_INSTALLED_SHORTCUT_TEST_FAILED' }
+  } finally {
+    # The official SDK command retires any compiler servers owned by this
+    # disposable principal before Windows unloads and deletes its profile.
+    dotnet build-server shutdown
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning 'E_EGUI_BUILD_SERVER_SHUTDOWN_UNVERIFIED'
+    }
+    # Only the random, newly created user-profile project is eligible.
+    Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction Stop
+  }
+  $reports = @(Get-ChildItem -LiteralPath $EguiEvidenceDirectory -Filter 'egui-installed-uia3.trx' -File)
+  if ($reports.Count -ne 1) { throw 'E_EGUI_INSTALLED_TEST_REPORT_MISSING' }
+  [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
+  $namespace = [Xml.XmlNamespaceManager]::new($report.NameTable)
+  $namespace.AddNamespace('t', 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+  $counters = $report.SelectSingleNode('//t:ResultSummary/t:Counters', $namespace)
+  if ($null -eq $counters -or $counters.total -ne '5' -or
+      $counters.executed -ne '5' -or $counters.passed -ne '5' -or
+      $counters.failed -ne '0' -or $counters.notExecuted -ne '0') {
+    throw 'E_EGUI_INSTALLED_TEST_REPORT_INCOMPLETE'
+  }
+} catch {
+  $eguiAcceptanceFailure = $_.Exception.Message
+  Write-Warning 'E_EGUI_INSTALLED_ACCEPTANCE_FAILED; continuing to the owned uninstaller'
+}
 $uninstall = Get-ChildItem -LiteralPath $target -Filter 'unins*.exe' -File | Select-Object -First 1
 if (!$uninstall) { throw 'Expected Inno uninstall executable missing' }
 $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_UNINSTALL'
@@ -652,6 +850,12 @@ if ($ownedProcesses.Count -ne 0) { throw 'JDC process remains after uninstall' }
 Remove-Item -LiteralPath $profileSentinel -Force
 if (Test-Path -LiteralPath $gui) { throw 'GUI remains after uninstall' }
 if (Test-Path -LiteralPath $uiManifest) { throw 'GUI manifest remains after uninstall' }
+if (Test-Path -LiteralPath (Join-Path $target 'rdc-app-icon.ico')) {
+  throw 'E_INSTALLER_BRAND_ICON_REMAINS'
+}
 if (Test-Path -LiteralPath (Join-Path $target 'licenses/operator-ui')) { throw 'Native UI license notices remain after uninstall' }
 
+if ($eguiAcceptanceFailure) {
+  throw ('E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL: ' + $eguiAcceptanceFailure)
+}
 Write-Output 'WINDOWS_ISOLATED_PRINCIPAL_INSTALL_UNINSTALL=PASS'

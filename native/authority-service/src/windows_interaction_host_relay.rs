@@ -236,15 +236,27 @@ impl<'a> HostPeer<'a> {
     }
 }
 
-fn watch_liveness(revocation: &SessionRevocation, pins: &[OwnedHandle; 2], seconds: u32) {
-    let handles = [
-        revocation.event().as_raw_handle(),
-        pins[0].as_raw_handle(),
-        pins[1].as_raw_handle(),
-    ];
+fn watch_liveness(revocation: &SessionRevocation, pins: &[OwnedHandle], seconds: u32) {
+    // One pin is the independent desktop worker; selected-window grants keep
+    // an additional process pin. Revocation is always waited on first.
+    // This never trusts the currently focused process as an owner identity.
+    let mut handles = Vec::with_capacity(pins.len() + 1);
+    handles.push(revocation.event().as_raw_handle());
+    handles.extend(pins.iter().map(|pin| pin.as_raw_handle()));
+    if !(2..=3).contains(&handles.len()) {
+        revocation.revoke();
+        return;
+    }
     // Watch from before SCM startup, including while connecting or verifying
     // payload. Host death closes the owned pipe/job; no periodic status query.
-    unsafe { WaitForMultipleObjects(3, handles.as_ptr(), 0, seconds.saturating_mul(1000)) };
+    unsafe {
+        WaitForMultipleObjects(
+            handles.len() as u32,
+            handles.as_ptr(),
+            0,
+            seconds.saturating_mul(1000),
+        )
+    };
     revocation.revoke();
 }
 
