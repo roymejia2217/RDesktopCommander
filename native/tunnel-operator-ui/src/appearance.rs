@@ -158,8 +158,13 @@ impl Appearance {
         ui.label("Choose a theme for this application.");
         ui.add_space(8.0);
         let mut next = self.choice;
+        // Use the same keyboard/AccessKit-selectable control as the tested
+        // navigation. egui's radio_value currently exposes an MS UIA MenuItem
+        // with only ExpandCollapsePattern, which cannot select the theme.
         for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
-            ui.radio_value(&mut next, choice, choice.label());
+            if ui.selectable_label(self.choice == choice, choice.label()).clicked() {
+                next = choice;
+            }
         }
         if next != self.choice {
             self.choice = next;
