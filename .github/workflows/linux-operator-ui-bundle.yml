@@ -32,8 +32,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"
           rustup toolchain install 1.95.0 --profile minimal
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Ubuntu 24.04's official deb822 archive is the only package source
+          # required here. Do not let unrelated runner-provided third-party
+          # repositories block or influence native UI dependency resolution.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             jq libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libwayland-dev libssl-dev
           cargo +1.95.0 build --release --locked \
