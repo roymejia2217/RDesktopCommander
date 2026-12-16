@@ -408,13 +408,10 @@ fn issued_operator_exit_failure(
 /// with an installed admin-owned payload and a precreated, protected IPC
 /// endpoint. This type never accepts a command, executable, account, token
 /// or desktop name from an MCP request. There is no CLI activation path.
-/// Native permission token with a private constructor. Ordinary MCP
-/// requests and other safe Rust modules cannot construct this value. The
-/// independently authenticated owner-enrollment verifier must be the sole
-/// future constructor; no issuer path currently provides one.
-pub struct VerifiedDesktopOwnerAdmission {
-    _issuer_only: (),
-}
+// Desktop-wide worker issuance is deliberately unavailable until the
+// installed owner-enrollment verifier and authenticated remote principal
+// establish an independent, revocable authorization boundary.
+// A WTS lease or a discoverable MCP tool does not authorize desktop access.
 
 pub struct CrossSessionInteractionWorker {
     // Job closes first on Drop, before the process and image leases.
@@ -628,50 +625,6 @@ impl CrossSessionInteractionWorker {
         Ok(AdmittedInteractionWorker {
             owner,
             selected: Some(selected),
-        })
-    }
-
-    /// Native desktop-wide transport, not an admission API. Only the
-    /// independently authenticated installed issuer may call this after
-    /// verifying durable owner enrollment and the paired remote principal.
-    /// It deliberately has no selected window, ambient HWND or MCP option.
-    /// A WTS lease alone is necessary for OS eligibility but is NOT owner
-    /// authorization; callers must establish both before entering here.
-    pub(crate) fn start_desktop(
-        lease: crate::windows_interaction_session::SessionLease,
-        channel_id: &str,
-        _admission: &VerifiedDesktopOwnerAdmission,
-    ) -> Result<AdmittedInteractionWorker, WorkerStartupFailure> {
-        use crate::windows_interaction_pipe::desktop_grant_bytes;
-        use WorkerStartupFailure as F;
-        lease.check().map_err(|_| F::Selection)?;
-        desktop_grant_bytes(1).map_err(|_| F::Selection)?;
-        let mut owner = Self::launch(lease, channel_id)?;
-        owner.resume().map_err(|_| F::Resume)?;
-        let seconds = owner
-            .peer
-            .lease
-            .remaining_seconds()
-            .map_err(|_| F::Handshake)?
-            .checked_sub(5)
-            .ok_or(F::Handshake)?;
-        let grant = desktop_grant_bytes(seconds).map_err(|_| F::Handshake)?;
-        owner
-            .pipe
-            .exchange(
-                &grant,
-                || owner.verify_after_read(owner.pipe.handle()),
-                || {
-                    // No selected PID: the real interactive logon incarnation
-                    // and independently issued worker are the custody pins.
-                    owner.peer.lease.check()?;
-                    owner.check_live()
-                },
-            )
-            .map_err(|_| F::Handshake)?;
-        Ok(AdmittedInteractionWorker {
-            owner,
-            selected: None,
         })
     }
 
