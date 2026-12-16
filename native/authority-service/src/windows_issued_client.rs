@@ -403,11 +403,11 @@ fn issued_operator_exit_failure(
     }
 }
 
-/// A fixed interactive worker launch is separate from the storage authority.
-/// The caller MUST be the independently authenticated protected launcher,
-/// with an installed admin-owned payload and a precreated, protected IPC
-/// endpoint. This type never accepts a command, executable, account, token
-/// or desktop name from an MCP request. There is no CLI activation path.
+// A fixed interactive worker launch is separate from the storage authority.
+// The caller MUST be the independently authenticated protected launcher,
+// with an installed admin-owned payload and a precreated, protected IPC
+// endpoint. This type never accepts a command, executable, account, token
+// or desktop name from an MCP request. There is no CLI activation path.
 // Desktop-wide worker issuance is deliberately unavailable until the
 // installed owner-enrollment verifier and authenticated remote principal
 // establish an independent, revocable authorization boundary.
