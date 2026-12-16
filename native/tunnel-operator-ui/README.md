@@ -57,6 +57,10 @@ The present settings work does **not** implement native session request
 bootstrap or prove an interactive SDK action through ChatGPT. The full signed
 install, WTS consent, native action, revoke, uninstall and zero-residue gate
 remains mandatory before release.
+## Local appearance
+
+Appearance supports system, light and dark themes using the versioned RDC design tokens. Preferences are visual only, saved atomically in the current user's LocalAppData or XDG configuration directory under `RDesktopCommander/appearance-v1.json`. Reset removes only the preference file and cannot revoke a remote session. An invalid or unavailable preference falls back to the system theme with an explicit notice. Closing the egui window is not a runtime shutdown or revocation. Per-user preference cleanup during uninstall remains a separately governed acceptance item.
+
 ## Acceptance remaining before a distributable user UI
 
 - Bind GUI executable to verified install provenance and integrated package
