@@ -2,6 +2,9 @@
 // Interactive desktop acceptance uses the real registered user session.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod appearance;
+
+use appearance::Appearance;
 use eframe::egui;
 use jdc_tunnel_operator_ui::backend::{BackendError, read_installed_overview};
 use jdc_tunnel_operator_ui::computer_use::{
@@ -21,6 +24,7 @@ enum Screen {
     Overview,
     ComputerUse,
     Diagnose,
+    Appearance,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +98,7 @@ fn snapshot_status_label(
 }
 
 struct OperatorApp {
+    appearance: Appearance,
     layout: Option<InstalledLayout>,
     screen: Screen,
     presentation: Presentation,
@@ -115,11 +120,12 @@ impl OperatorApp {
         // Build accessibility semantics before the first Windows UIA request.
         #[cfg(windows)]
         ctx.enable_accesskit();
-        ctx.set_visuals(egui::Visuals::dark());
+        let appearance = Appearance::new(ctx);
         let layout = std::env::current_exe()
             .ok()
             .and_then(|path| installed_layout(&path).ok());
         let mut app = Self {
+            appearance,
             layout,
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
@@ -557,13 +563,19 @@ impl OperatorApp {
             {
                 self.screen = Screen::Diagnose;
             }
+            if ui
+                .selectable_label(self.screen == Screen::Appearance, "Appearance")
+                .clicked()
+            {
+                self.screen = Screen::Appearance;
+            }
             ui.separator();
             let busy = self.receiver.is_some()
                 || self.computer_observation.is_some()
                 || self.computer_operation.is_some()
                 || self.computer_emergency_stop.is_some();
             if ui
-                .add_enabled(!busy, egui::Button::new("Refresh"))
+                .add_enabled(!busy && self.screen != Screen::Appearance, egui::Button::new("Refresh"))
                 .clicked()
             {
                 if self.screen == Screen::ComputerUse {
@@ -589,9 +601,9 @@ impl OperatorApp {
         let status_label = snapshot_status_label(value, age, now);
         let stale = status_label == "STALE DATA";
         let verdict_color = if stale || value.verdict.state == "degraded" {
-            egui::Color32::from_rgb(250, 180, 90)
+            ui.visuals().warn_fg_color
         } else {
-            egui::Color32::from_rgb(175, 195, 215)
+            ui.visuals().text_color()
         };
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Status").strong());
@@ -686,7 +698,9 @@ impl eframe::App for OperatorApp {
         ui.add_space(14.0);
         self.show_navigation(ui, &context);
         ui.add_space(6.0);
-        if self.screen == Screen::ComputerUse {
+        if self.screen == Screen::Appearance {
+            self.appearance.show(ui);
+        } else if self.screen == Screen::ComputerUse {
             self.show_computer(ui, &context);
         } else {
             match &self.presentation {
@@ -699,7 +713,8 @@ impl eframe::App for OperatorApp {
                 }
                 Presentation::Failed(reason) => {
                     ui.label(
-                        egui::RichText::new("Status unavailable").color(egui::Color32::YELLOW),
+                        egui::RichText::new("Status unavailable")
+                            .color(ui.visuals().warn_fg_color),
                     );
                     ui.label(reason.display());
                 }
@@ -710,6 +725,13 @@ impl eframe::App for OperatorApp {
         }
     }
 }
+fn application_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../../branding/exports/png/rdc-app-icon-64.png"
+    ))
+    .expect("validated embedded RDC application icon")
+}
+
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match startup_mode(&args) {
@@ -746,7 +768,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("RDesktopCommander - Settings")
             .with_inner_size([930.0, 640.0])
-            .with_min_inner_size([650.0, 460.0]),
+            .with_min_inner_size([650.0, 460.0])
+            .with_icon(application_icon()),
         ..Default::default()
     };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = options.wgpu_options.wgpu_setup
@@ -781,6 +804,15 @@ mod tests {
             emitted_tree,
             "Windows Settings must generate an AccessKit tree on its first frame"
         );
+    }
+
+    #[test]
+    fn embedded_application_icon_decodes_to_expected_rgba_dimensions() {
+        let icon = application_icon();
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 0));
+        assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 255));
     }
 
     fn sample() -> Overview {
@@ -885,6 +917,7 @@ mod tests {
     #[test]
     fn visible_snapshot_requests_periodic_repaint_without_polling_backend() {
         let app = OperatorApp {
+            appearance: Appearance::with_path(&egui::Context::default(), None),
             layout: None,
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
@@ -968,6 +1001,7 @@ mod tests {
     fn unknown_native_outcome_blocks_second_management_attempt() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let mut app = OperatorApp {
+            appearance: Appearance::with_path(&egui::Context::default(), None),
             layout: None,
             screen: Screen::ComputerUse,
             presentation: Presentation::NoInstallation,
@@ -999,6 +1033,7 @@ mod tests {
     fn cancelled_windows_approval_is_not_reported_as_a_native_grant() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let mut app = OperatorApp {
+            appearance: Appearance::with_path(&egui::Context::default(), None),
             layout: None,
             screen: Screen::ComputerUse,
             presentation: Presentation::NoInstallation,
