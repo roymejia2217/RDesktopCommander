@@ -716,8 +716,7 @@ impl eframe::App for OperatorApp {
                 }
                 Presentation::Failed(reason) => {
                     ui.label(
-                        egui::RichText::new("Status unavailable")
-                            .color(ui.visuals().warn_fg_color),
+                        egui::RichText::new("Status unavailable").color(ui.visuals().warn_fg_color),
                     );
                     ui.label(reason.display());
                 }
