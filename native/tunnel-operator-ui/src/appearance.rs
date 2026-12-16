@@ -162,7 +162,10 @@ impl Appearance {
         // navigation. egui's radio_value currently exposes an MS UIA MenuItem
         // with only ExpandCollapsePattern, which cannot select the theme.
         for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
-            if ui.selectable_label(self.choice == choice, choice.label()).clicked() {
+            if ui
+                .selectable_label(self.choice == choice, choice.label())
+                .clicked()
+            {
                 next = choice;
             }
         }
