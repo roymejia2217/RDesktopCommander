@@ -575,7 +575,10 @@ impl OperatorApp {
                 || self.computer_operation.is_some()
                 || self.computer_emergency_stop.is_some();
             if ui
-                .add_enabled(!busy && self.screen != Screen::Appearance, egui::Button::new("Refresh"))
+                .add_enabled(
+                    !busy && self.screen != Screen::Appearance,
+                    egui::Button::new("Refresh"),
+                )
                 .clicked()
             {
                 if self.screen == Screen::ComputerUse {
