@@ -231,6 +231,7 @@ try {
   foreach ($relative in @(
     'scripts/windows-registry-snapshot.ps1',
     'scripts/operator-ui-bundle.mjs',
+    'branding/exports/windows/rdc-app-icon.ico',
     'scripts/interaction-payload.mjs',
     'test/security/windows-installer-acceptance.ps1',
     'test/security/test-windows-installer-registry-snapshot.ps1',
