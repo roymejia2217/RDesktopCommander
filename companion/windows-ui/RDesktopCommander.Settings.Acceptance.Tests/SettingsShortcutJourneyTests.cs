@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Principal;
+using System.Text.Json;
 using FlaUI.Core;
 using FlaUI.Core.Tools;
 using FlaUI.UIA3;
@@ -401,4 +402,87 @@ public sealed class SettingsShortcutJourneyTests
         _controls.Activate("Tunnel");
         // TestCleanup closes this second native HWND and verifies process exit.
     }
+    [TestMethod]
+    [TestCategory("InstalledShortcut")]
+    public void InstalledThemePersistsAcrossNativeWindowRelaunchAndReset()
+    {
+        Assert.IsNotNull(_controls);
+        Assert.IsNotNull(_process);
+        Assert.IsNotNull(_automation);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var configuredLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(localAppData), "E_UI_THEME_OS_PROFILE_MISSING");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(configuredLocalAppData), "E_UI_THEME_ENV_PROFILE_MISSING");
+        Assert.IsTrue(string.Equals(Path.GetFullPath(localAppData),
+            Path.GetFullPath(configuredLocalAppData), StringComparison.OrdinalIgnoreCase),
+            "E_UI_THEME_OS_PROFILE_MISMATCH");
+        var preference = Path.Combine(localAppData, "RDesktopCommander", "appearance-v1.json");
+        Assert.IsFalse(File.Exists(preference), "E_UI_THEME_PREEXISTING_PREFERENCE_REFUSED");
+
+        void ExpectSavedTheme(string label, string value)
+        {
+            Assert.IsNotNull(_controls);
+            var result = Retry.WhileNull(() =>
+            {
+                if (_controls.Find("Selected theme: " + label) is null ||
+                    !File.Exists(preference))
+                {
+                    return null;
+                }
+                return JsonSerializer.Deserialize<string>(File.ReadAllText(preference)) == value
+                    ? "observed" : null;
+            }, timeout: TimeSpan.FromSeconds(10), interval: TimeSpan.FromMilliseconds(150));
+            Assert.IsTrue(result.Success, "E_UI_THEME_PERSISTENCE_MISMATCH_" + label);
+        }
+
+        _controls.Activate("Appearance");
+        _controls.Required("Selected theme: System");
+        _controls.Activate("Light");
+        ExpectSavedTheme("Light", "light");
+        _controls.Activate("Diagnostics");
+        _controls.Activate("Appearance");
+        ExpectSavedTheme("Light", "light");
+        _controls.Activate("Close window");
+        Assert.IsTrue(_process.WaitForExit(10000), "E_UI_THEME_NATIVE_CLOSE_DID_NOT_EXIT");
+        _process.Dispose();
+        _process = null;
+        _nativeWindowVerified = false;
+
+        var menu = Environment.GetFolderPath(_mode == "managed"
+            ? Environment.SpecialFolder.CommonPrograms
+            : Environment.SpecialFolder.Programs);
+        var shortcut = Path.Combine(menu, _mode == "managed"
+            ? "RDesktopCommander Managed Candidate - Settings.lnk"
+            : "RDesktopCommander - Settings.lnk");
+        Assert.IsTrue(File.Exists(shortcut), "E_UI_THEME_INSTALLED_SHORTCUT_MISSING");
+        _process = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
+        Assert.IsNotNull(_process, "E_UI_THEME_SHORTCUT_RELAUNCH_FAILED");
+        var restarted = Application.Attach(_process.Id);
+        Assert.IsNotNull(restarted.GetMainWindow(_automation, TimeSpan.FromSeconds(20)),
+            "E_UI_THEME_RELAUNCH_NATIVE_WINDOW_MISSING");
+        _nativeWindowVerified = true;
+        _process.Refresh();
+        var expectedExecutable = Environment.GetEnvironmentVariable("RDC_EGUI_ACCEPTANCE_EXE");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(expectedExecutable));
+        Assert.IsTrue(string.Equals(Path.GetFullPath(expectedExecutable),
+            Path.GetFullPath(_process.MainModule?.FileName ?? string.Empty),
+            StringComparison.OrdinalIgnoreCase), "E_UI_THEME_RELAUNCH_IMAGE_MISMATCH");
+        _controls = new NativeUiNavigation(_process.Id);
+        _controls.Activate("Appearance");
+        ExpectSavedTheme("Light", "light");
+        _controls.Activate("Dark");
+        ExpectSavedTheme("Dark", "dark");
+        _controls.Activate("System");
+        ExpectSavedTheme("System", "system");
+        _controls.Activate("Reset appearance");
+        _controls.Required("Selected theme: System");
+        var reset = Retry.WhileNull(() =>
+            !File.Exists(preference) ? "removed" : null,
+            timeout: TimeSpan.FromSeconds(10),
+            interval: TimeSpan.FromMilliseconds(150));
+        Assert.IsTrue(reset.Success, "E_UI_THEME_RESET_LEFT_PREFERENCE");
+        _controls.Activate("Close window");
+        Assert.IsTrue(_process.WaitForExit(10000), "E_UI_THEME_FINAL_CLOSE_DID_NOT_EXIT");
+    }
+
 }
