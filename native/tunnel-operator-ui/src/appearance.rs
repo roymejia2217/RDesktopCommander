@@ -158,16 +158,19 @@ impl Appearance {
         ui.label("Choose a theme for this application.");
         ui.add_space(8.0);
         let mut next = self.choice;
-        // Use the same keyboard/AccessKit-selectable control as the tested
-        // navigation. egui's radio_value currently exposes an MS UIA MenuItem
-        // with only ExpandCollapsePattern, which cannot select the theme.
+        // Real buttons expose a stable UIA InvokePattern for all three
+        // choices. A selected selectable_label/radio_value can instead become
+        // a MenuItem with only ExpandCollapsePattern on Windows AccessKit.
+        // Do not emulate clicks through coordinates or test-only input.
         for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
-            if ui
-                .selectable_label(self.choice == choice, choice.label())
-                .clicked()
-            {
-                next = choice;
-            }
+            ui.horizontal(|ui| {
+                if ui.button(choice.label()).clicked() {
+                    next = choice;
+                }
+                if self.choice == choice {
+                    ui.weak("Current theme");
+                }
+            });
         }
         if next != self.choice {
             self.choice = next;
