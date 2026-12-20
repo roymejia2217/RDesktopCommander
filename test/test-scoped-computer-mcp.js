@@ -526,3 +526,63 @@ test('main MCP cannot replay an in-flight native action after operator cancellat
     await Promise.allSettled([client1.close(), client2.close(), first.close(), second.close()]);
   }
 });
+
+test('native shutdown fences reentrant revocation and admission before invoking owner cleanup', async () => {
+  const gateway = createMainChannelComputerGateway();
+  let release;
+  const cleanup = new Promise(resolve => { release = resolve; });
+  let nested, admissionError, closes = 0;
+  const replacement = {
+    execute: async () => { throw Error('unexpected dispatch'); },
+    signal: new AbortController().signal,
+    close() {},
+  };
+  gateway.admit({
+    execute: async () => { throw Error('unexpected dispatch'); },
+    signal: new AbortController().signal,
+    close() {
+      closes++;
+      nested = gateway.revoke();
+      try { gateway.admit(replacement); } catch (error) { admissionError = error; }
+      return cleanup;
+    },
+  });
+  const outer = gateway.revoke();
+  try {
+    assert.match(admissionError?.message ?? '', /E_COMPUTER_SHUTDOWN_IN_PROGRESS/);
+    assert.equal(nested, outer, 'all revocations must await the same native cleanup');
+    assert.equal(closes, 1);
+    let completed = false;
+    void nested.then(() => { completed = true; });
+    await Promise.resolve();
+    assert.equal(completed, false, 'no revocation can confirm retirement before native cleanup');
+  } finally {
+    release();
+    await outer;
+    await gateway.revoke();
+  }
+  gateway.admit(replacement);
+  await gateway.revoke();
+});
+
+test('synchronous native cleanup failure remains terminal for a reentrant revocation', async () => {
+  const gateway = createMainChannelComputerGateway();
+  let nested;
+  gateway.admit({
+    execute: async () => { throw Error('unexpected dispatch'); },
+    signal: new AbortController().signal,
+    close() {
+      nested = gateway.revoke();
+      throw Error('native cleanup failed');
+    },
+  });
+  const outer = gateway.revoke();
+  assert.equal(nested, outer);
+  await assert.rejects(outer, /E_COMPUTER_SHUTDOWN_UNVERIFIED/);
+  await assert.rejects(nested, /E_COMPUTER_SHUTDOWN_UNVERIFIED/);
+  assert.throws(() => gateway.admit({
+    execute: async () => { throw Error('unexpected dispatch'); },
+    signal: new AbortController().signal,
+    close() {},
+  }), /E_COMPUTER_SHUTDOWN_UNVERIFIED/);
+});

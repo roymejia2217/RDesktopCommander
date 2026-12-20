@@ -41,9 +41,14 @@ export function createMainChannelComputerGateway() {
         current = undefined; // deny new calls before any async resource cleanup
         notification?.[Symbol.dispose]();
         notification = undefined;
-        let completion: Promise<void>;
-        try { completion = Promise.resolve(retiring.close()); }
-        catch { completion = Promise.reject(new Error('E_COMPUTER_SHUTDOWN_UNVERIFIED')); }
+        // Install the retirement fence before entering owner cleanup: close()
+        // can synchronously reenter revoke() or attempt a fresh admission.
+        let resolveClose!: (value: void | PromiseLike<void>) => void;
+        let rejectClose!: (reason?: unknown) => void;
+        const completion = new Promise<void>((resolve, reject) => {
+            resolveClose = resolve;
+            rejectClose = reject;
+        });
         // A second session must not start until the previous native owner's
         // close has actually completed. If retirement fails, recovery requires
         // independent OS reconciliation; another MCP request cannot reset it.
@@ -56,6 +61,8 @@ export function createMainChannelComputerGateway() {
         );
         stopping = fence;
         void fence.catch(() => {}); // event-driven revocation may be unobserved
+        try { resolveClose(retiring.close()); }
+        catch { rejectClose(new Error('E_COMPUTER_SHUTDOWN_UNVERIFIED')); }
         return fence;
     };
 
