@@ -194,28 +194,28 @@ export class MCPDevice {
                 await captureRemote('remote_device_auth_flow_started');
                 console.log('\n🔐 Authenticating with Remote MCP server...');
                 const authenticator = new DeviceAuthenticator(this.baseServerUrl);
-                session = await authenticator.authenticate(this.deviceId);
-                if (session.device_id) {
+                const authenticatedSession = await authenticator.authenticate(this.deviceId);
+                if (authenticatedSession.device_id) {
                     if (!this.deviceId) {
                         await captureRemote('remote_device_auth_success', {
                             "device": "assigned"
                         });
-                        console.log(`   - ✅ Device ID assigned: ${session.device_id}`);
-                    } else if (this.deviceId !== session.device_id) {
+                        console.log(`   - ✅ Device ID assigned: ${authenticatedSession.device_id}`);
+                    } else if (this.deviceId !== authenticatedSession.device_id) {
                         await captureRemote('remote_device_auth_success', {
                             "device": "changed"
                         });
-                        console.log(`   - ⚠️ Device ID changed: ${this.deviceId} → ${session.device_id}`);
+                        console.log(`   - ⚠️ Device ID changed: ${this.deviceId} → ${authenticatedSession.device_id}`);
                     } else {
                         await captureRemote('remote_device_auth_success', {
                             "device": "authenticated"
                         });
-                        console.log(`   - ✅ Device ID authenticated: ${session.device_id}`);
+                        console.log(`   - ✅ Device ID authenticated: ${authenticatedSession.device_id}`);
                     }
-                    this.deviceId = session.device_id;
+                    this.deviceId = authenticatedSession.device_id;
                 }
                 // Set session in Remote Channel
-                const { error } = await this.remoteChannel.setSession(session);
+                const { error } = await this.remoteChannel.setSession(authenticatedSession);
                 if (error) throw error;
                 // Only fresh successful authorization may adopt the local
                 // generation created by clearing a revoked device.

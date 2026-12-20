@@ -1,4 +1,4 @@
-name: T011 issue 124 Cargo lock evidence (nonrelease)
+name: T011 issue 124 receiver acceptance evidence (nonrelease)
 
 on:
   push:
@@ -8,32 +8,159 @@ on:
 permissions:
   contents: read
 
+env:
+  FIXTURE: test/security/napi-receiver-ffi
+  MODEL: test/security/napi-receiver-anchor-miri
+
 jobs:
-  cargo-lock-evidence:
+  fixture-lock:
+    name: Generate one fixture lock using Cargo
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    outputs:
+      lock_b64: ${{ steps.lock.outputs.lock_b64 }}
+      lock_sha256: ${{ steps.lock.outputs.lock_sha256 }}
     steps:
-      - name: Check out immutable evidence commit
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.91.1 --profile minimal
-      - name: Generate lock with Cargo
-        run: cargo +1.91.1 update --manifest-path native/capability-probe/Cargo.toml -p napi -p napi-derive -p napi-build
-      - name: Validate and emit public lock evidence
+      - run: rustup toolchain install 1.91.1 --profile minimal --component clippy
+      - name: Resolve fixture from exact candidate dependency graph
         shell: bash
         run: |
-          cargo +1.91.1 metadata --locked --no-deps --format-version 1 --manifest-path native/capability-probe/Cargo.toml
-          printf 'RDC_NAPI124_LOCK_SHA256='
-          sha256sum native/capability-probe/Cargo.lock | cut -d ' ' -f1
-          printf 'RDC_NAPI124_LOCK_BYTES='
-          wc -c < native/capability-probe/Cargo.lock
-          printf '%s\n' 'RDC_NAPI124_LOCK_BASE64_BEGIN'
-          base64 -w 76 native/capability-probe/Cargo.lock
-          printf '%s\n' 'RDC_NAPI124_LOCK_BASE64_END'
-      - name: Check locked probe
-        run: cargo +1.91.1 check --locked --manifest-path native/capability-probe/Cargo.toml
-      - name: Verify resolved macro backend
-        run: cargo +1.91.1 tree --locked --manifest-path native/capability-probe/Cargo.toml -i napi-derive-backend
+          cargo +1.91.1 fetch --locked --manifest-path native/capability-probe/Cargo.toml
+          cp native/capability-probe/Cargo.lock "$FIXTURE/Cargo.lock"
+          cargo +1.91.1 check --offline --manifest-path "$FIXTURE/Cargo.toml"
+          cargo +1.91.1 update --offline --manifest-path "$FIXTURE/Cargo.toml" -p napi-derive-backend --precise 9.0.0
+          cargo +1.91.1 update --offline --manifest-path "$FIXTURE/Cargo.toml" -p napi-sys --precise 3.4.1
+          cargo +1.91.1 tree --offline --locked --manifest-path "$FIXTURE/Cargo.toml" -p napi-derive-backend@9.0.0
+          cargo +1.91.1 tree --offline --locked --manifest-path "$FIXTURE/Cargo.toml" -p napi-sys@3.4.1
+          cargo +1.91.1 clippy --offline --locked --manifest-path "$FIXTURE/Cargo.toml" --all-targets -- -D warnings
+      - name: Attest generated lock and supply it read-only to all fixture jobs
+        id: lock
+        shell: bash
+        run: |
+          lock="$FIXTURE/Cargo.lock"
+          hash="$(sha256sum "$lock" | cut -d ' ' -f1)"
+          printf 'lock_b64=%s\n' "$(base64 -w 0 "$lock")" >> "$GITHUB_OUTPUT"
+          printf 'lock_sha256=%s\n' "$hash" >> "$GITHUB_OUTPUT"
+          printf 'RDC_NAPI124_FIXTURE_LOCK_SHA256=%s\n' "$hash"
+          printf 'RDC_NAPI124_FIXTURE_LOCK_BYTES='
+          wc -c < "$lock"
+          printf '%s\n' 'RDC_NAPI124_FIXTURE_LOCK_BASE64_BEGIN'
+          base64 -w 76 "$lock"
+          printf '%s\n' 'RDC_NAPI124_FIXTURE_LOCK_BASE64_END'
+
+  macro-expansion:
+    name: Inspect actual locked generated receiver expansion
+    needs: fixture-lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact Cargo lock input
+        shell: bash
+        env:
+          LOCK_B64: ${{ needs.fixture-lock.outputs.lock_b64 }}
+          LOCK_SHA256: ${{ needs.fixture-lock.outputs.lock_sha256 }}
+        run: |
+          printf '%s' "$LOCK_B64" | base64 --decode > "$FIXTURE/Cargo.lock"
+          printf '%s  %s\n' "$LOCK_SHA256" "$FIXTURE/Cargo.lock" | sha256sum --check -
+      - run: rustup toolchain install nightly-2026-06-29 --profile minimal
+      - name: Expand and inspect nonshipping receiver fixture
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/jdc-napi-124-expanded.rs"
+          cargo +nightly-2026-06-29 rustc --locked --manifest-path "$FIXTURE/Cargo.toml" --lib -- -Zunpretty=expanded > "$output"
+          test -s "$output"
+          grep -Fq 'struct ReceiverFixture' "$output"
+          grep -Fq 'fn read_after_callback' "$output"
+          grep -Fq 'fn write_after_callback' "$output"
+          grep -Fq '__napi_receiver_anchor' "$output"
+          grep -Fq '__napi_reborrow_ref' "$output"
+          grep -Fq '__napi_reborrow_mut' "$output"
+          grep -Fq 'register_native_borrow_with_value' "$output"
+          if grep -Fn 'Box::leak(Box::from_raw(this_ptr))' "$output"; then
+            echo 'The historical receiver ownership expression remains' >&2
+            exit 1
+          fi
+          sha256sum "$output"
+          grep -nE '(__napi_receiver_anchor|__napi_reborrow_ref|__napi_reborrow_mut|register_native_borrow_with_value|unwrap_raw)' "$output"
+
+  miri:
+    name: Anchored receiver model (${{ matrix.borrow_model.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        borrow_model:
+          - name: stacked
+            flags: ''
+          - name: tree
+            flags: '-Zmiri-tree-borrows'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install nightly-2026-06-29 --profile minimal --component miri
+      - name: Generate zero-dependency model lock
+        run: cargo +nightly-2026-06-29 generate-lockfile --manifest-path "$MODEL/Cargo.toml"
+      - name: Execute all anchored models without suppression
+        env:
+          MIRIFLAGS: ${{ matrix.borrow_model.flags }}
+        run: cargo +nightly-2026-06-29 miri test --locked --manifest-path "$MODEL/Cargo.toml"
+
+  node-ffi:
+    name: Real receiver fixture (${{ matrix.runner }}, Node ${{ matrix.node }})
+    needs: fixture-lock
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+        node: ['22.19.0', '24.23.0']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Restore and verify exact generated fixture lock
+        shell: bash
+        env:
+          LOCK_B64: ${{ needs.fixture-lock.outputs.lock_b64 }}
+          LOCK_SHA256: ${{ needs.fixture-lock.outputs.lock_sha256 }}
+        run: |
+          printf '%s' "$LOCK_B64" | base64 --decode > "$FIXTURE/Cargo.lock"
+          printf '%s  %s\n' "$LOCK_SHA256" "$FIXTURE/Cargo.lock" | sha256sum --check -
+      - name: Compile the real locked native fixture
+        shell: bash
+        run: cargo +1.91.1 build --release --locked --manifest-path "$FIXTURE/Cargo.toml"
+      - name: Run real Node receiver tests with explicit GC
+        shell: bash
+        run: node --expose-gc --test "$FIXTURE/receiver.test.cjs"
+
+  candidate-tsc:
+    name: Typecheck exact product candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.23.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install tsc --noEmit

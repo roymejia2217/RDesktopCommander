@@ -117,11 +117,12 @@ function makeFakeClient() {
 }
 
 /** A device wired to a fake client and a throwaway config file. */
-async function makeDevice(configPath) {
+async function makeDevice(configPath, deviceId = DEVICE_ID) {
     const device = new MCPDevice();
-    device.deviceId = DEVICE_ID;
     device.configPath = configPath;
     await device.loadPersistedConfig();
+    // Simulate the device ID returned by a successful authorization after loading.
+    device.deviceId = deviceId;
 
     const client = makeFakeClient();
     const rc = device.remoteChannel;
@@ -212,6 +213,7 @@ await test('a restart loads the rotated token, not the one the process started w
     const loaded = await restarted.loadPersistedConfig();
 
     assert.ok(loaded, 'the restart must find a persisted session');
+    assert.equal(restarted.deviceId, DEVICE_ID, 'the restart must restore the same authenticated device');
     assert.strictEqual(
         loaded.refresh_token, 'refresh-2',
         'the restart replays a spent refresh token, so GoTrue refuses it and the device demands browser authorization'
@@ -339,15 +341,23 @@ await test('a newly authorized process may persist after logout but an old proce
     const tombstone = readPersisted(configPath);
     assert.equal(tombstone.session, null);
     assert.equal(tombstone.deviceId, undefined);
-    const fresh = await makeDevice(configPath);
+    const freshDeviceId = 'device-fresh-after-logout';
+    const fresh = await makeDevice(configPath, freshDeviceId);
     fresh.client.rotate('fresh-access', 'fresh-refresh');
     await fresh.device.configWriteChain;
     // The old process did not observe a new generation; it cannot retire it.
     await stale.device.clearPersistedConfig();
     stale.client.rotate('stale-access', 'stale-refresh');
     await stale.device.configWriteChain;
-    assert.equal(readPersisted(configPath).session.refresh_token, 'fresh-refresh');
-    assert.equal(readPersisted(configPath).generation, tombstone.generation);
+    const saved = readPersisted(configPath);
+    assert.equal(saved.session.refresh_token, 'fresh-refresh');
+    assert.equal(saved.deviceId, freshDeviceId, 'a stale process must not restore its previous device ID');
+    assert.equal(saved.generation, tombstone.generation);
+    const restarted = new MCPDevice();
+    restarted.configPath = configPath;
+    const restored = await restarted.loadPersistedConfig();
+    assert.equal(restarted.deviceId, freshDeviceId);
+    assert.equal(restored?.refresh_token, 'fresh-refresh');
 });
 
 await test('a token refresh first delivered after logout cannot recreate credentials', async (configPath) => {
