@@ -164,7 +164,12 @@ impl Appearance {
         // Do not emulate clicks through coordinates or test-only input.
         for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
             ui.horizontal(|ui| {
-                if ui.button(choice.label()).clicked() {
+                let label = if choice == ThemeChoice::System {
+                    "Use system theme"
+                } else {
+                    choice.label()
+                };
+                if ui.button(label).clicked() {
                     next = choice;
                 }
                 if self.choice == choice {

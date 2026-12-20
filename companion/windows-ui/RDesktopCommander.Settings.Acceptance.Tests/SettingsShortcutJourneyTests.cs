@@ -472,7 +472,7 @@ public sealed class SettingsShortcutJourneyTests
         ExpectSavedTheme("Light", "light");
         _controls.Activate("Dark");
         ExpectSavedTheme("Dark", "dark");
-        _controls.Activate("System");
+        _controls.Activate("Use system theme");
         ExpectSavedTheme("System", "system");
         _controls.Activate("Reset appearance");
         _controls.Required("Selected theme: System");

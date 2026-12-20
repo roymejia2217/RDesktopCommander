@@ -93,7 +93,7 @@ public sealed class AppearanceJourneyTests
 
         controls = OpenAppearance();
         RequireSavedTheme(controls, "Dark", "dark");
-        controls.Activate("System");
+        controls.Activate("Use system theme");
         RequireSavedTheme(controls, "System", "system");
         CloseUsingApplicationControl(controls);
 
