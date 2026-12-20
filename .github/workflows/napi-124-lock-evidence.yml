@@ -1,0 +1,39 @@
+name: T011 issue 124 Cargo lock evidence (nonrelease)
+
+on:
+  push:
+    branches:
+      - ci/napi-124-lock-evidence-20261220
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-lock-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out immutable evidence commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Generate lock with Cargo
+        run: cargo +1.91.1 update --manifest-path native/capability-probe/Cargo.toml -p napi -p napi-derive -p napi-build
+      - name: Validate and emit public lock evidence
+        shell: bash
+        run: |
+          cargo +1.91.1 metadata --locked --no-deps --format-version 1 --manifest-path native/capability-probe/Cargo.toml
+          printf 'RDC_NAPI124_LOCK_SHA256='
+          sha256sum native/capability-probe/Cargo.lock | cut -d ' ' -f1
+          printf 'RDC_NAPI124_LOCK_BYTES='
+          wc -c < native/capability-probe/Cargo.lock
+          printf '%s\n' 'RDC_NAPI124_LOCK_BASE64_BEGIN'
+          base64 -w 76 native/capability-probe/Cargo.lock
+          printf '%s\n' 'RDC_NAPI124_LOCK_BASE64_END'
+      - name: Check locked probe
+        run: cargo +1.91.1 check --locked --manifest-path native/capability-probe/Cargo.toml
+      - name: Verify resolved macro backend
+        run: cargo +1.91.1 tree --locked --manifest-path native/capability-probe/Cargo.toml -i napi-derive-backend
