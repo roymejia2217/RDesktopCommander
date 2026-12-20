@@ -1,0 +1,121 @@
+name: N-API receiver regression tests
+
+on:
+  pull_request:
+    paths:
+      - 'native/capability-probe/**'
+      - 'test/security/napi-receiver-*/**'
+      - '.github/workflows/napi-receiver.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native/capability-probe/**'
+      - 'test/security/napi-receiver-*/**'
+      - '.github/workflows/napi-receiver.yml'
+
+permissions:
+  contents: read
+
+env:
+  FIXTURE: test/security/napi-receiver-ffi
+  MODEL: test/security/napi-receiver-anchor-miri
+
+jobs:
+  dependency-contract:
+    name: Check receiver fixture against the product dependency graph
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal --component clippy
+      - name: Require identical N-API versions in both locked graphs
+        shell: bash
+        run: |
+          for manifest in native/capability-probe/Cargo.toml "$FIXTURE/Cargo.toml"; do
+            cargo +1.91.1 tree --locked --manifest-path "$manifest" --prefix none --format '{p}' |
+              grep -E '^napi(-build|-derive|-derive-backend|-sys)? v' | cut -d ' ' -f 1,2 | sort -u > "$RUNNER_TEMP/$(basename "$(dirname "$manifest")").txt"
+          done
+          diff -u "$RUNNER_TEMP/capability-probe.txt" "$RUNNER_TEMP/napi-receiver-ffi.txt"
+          cargo +1.91.1 clippy --locked --manifest-path "$FIXTURE/Cargo.toml" --all-targets -- -D warnings
+
+  macro-expansion:
+    name: Inspect actual locked generated receiver expansion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install nightly-2026-06-29 --profile minimal
+      - name: Expand and inspect nonshipping receiver fixture
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/jdc-napi-124-expanded.rs"
+          cargo +nightly-2026-06-29 rustc --locked --manifest-path "$FIXTURE/Cargo.toml" --lib -- -Zunpretty=expanded > "$output"
+          test -s "$output"
+          grep -Fq 'struct ReceiverFixture' "$output"
+          grep -Fq 'fn read_after_callback' "$output"
+          grep -Fq 'fn write_after_callback' "$output"
+          grep -Fq '__napi_receiver_anchor' "$output"
+          grep -Fq '__napi_reborrow_ref' "$output"
+          grep -Fq '__napi_reborrow_mut' "$output"
+          grep -Fq 'register_native_borrow_with_value' "$output"
+          if grep -Fn 'Box::leak(Box::from_raw(this_ptr))' "$output"; then
+            echo 'The historical receiver ownership expression remains' >&2
+            exit 1
+          fi
+          sha256sum "$output"
+          grep -nE '(__napi_receiver_anchor|__napi_reborrow_ref|__napi_reborrow_mut|register_native_borrow_with_value|unwrap_raw)' "$output"
+
+  miri:
+    name: Anchored receiver model (${{ matrix.borrow_model.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        borrow_model:
+          - name: stacked
+            flags: ''
+          - name: tree
+            flags: '-Zmiri-tree-borrows'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install nightly-2026-06-29 --profile minimal --component miri
+      - name: Generate zero-dependency model lock
+        run: cargo +nightly-2026-06-29 generate-lockfile --manifest-path "$MODEL/Cargo.toml"
+      - name: Execute all anchored models without suppression
+        env:
+          MIRIFLAGS: ${{ matrix.borrow_model.flags }}
+        run: cargo +nightly-2026-06-29 miri test --locked --manifest-path "$MODEL/Cargo.toml"
+
+  node-ffi:
+    name: Real receiver fixture (${{ matrix.runner }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+        node: ['22.19.0', '24.23.0']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Compile the real locked native fixture
+        shell: bash
+        run: cargo +1.91.1 build --release --locked --manifest-path "$FIXTURE/Cargo.toml"
+      - name: Run real Node receiver tests with explicit GC
+        shell: bash
+        run: node --expose-gc --test "$FIXTURE/receiver.test.cjs"
