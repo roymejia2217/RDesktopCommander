@@ -30,6 +30,14 @@ interface McpConfig {
     env?: Record<string, string>;
 }
 
+/** Only thrown before submitting a remote call to the local SDK client. */
+export class RemoteCallAdmissionRevokedError extends Error {
+    constructor() {
+        super('Remote call admission was revoked before local submission.');
+        this.name = 'RemoteCallAdmissionRevokedError';
+    }
+}
+
 export class DesktopCommanderIntegration {
     private mcpClient: Client | null = null;
     private mcpTransport: StdioClientTransport | null = null;
@@ -258,11 +266,18 @@ export class DesktopCommanderIntegration {
         }
     }
 
-    async callClientTool(toolName: string, args: any, metadata?: any) {
-        // Restart the child if it died since the last call, so a one-off crash
-        // costs one failed call instead of wedging the device until a human
-        // restarts `desktop-commander remote`.
-        await this.ensureReady();
+    async callClientTool(toolName: string, args: any, metadata: any, canSubmit: () => boolean) {
+        // Readiness can await a restart. Both sides of that wait must remain
+        // within the same authenticated host-call lifetime. A denial here
+        // establishes that no SDK tool request was submitted.
+        if (typeof canSubmit !== 'function' || !canSubmit()) throw new RemoteCallAdmissionRevokedError();
+        try {
+            await this.ensureReady();
+        } catch (error) {
+            if (!canSubmit()) throw new RemoteCallAdmissionRevokedError();
+            throw error;
+        }
+        if (!canSubmit()) throw new RemoteCallAdmissionRevokedError();
 
         // Proxy other tools to MCP server
         try {

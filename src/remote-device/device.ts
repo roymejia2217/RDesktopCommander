@@ -2,7 +2,7 @@
 
 import { ChannelUnreachableError, RemoteChannel, observeServerDate, type AuthSession } from './remote-channel.js';
 import { DeviceAuthenticator } from './device-authenticator.js';
-import { DesktopCommanderIntegration } from './desktop-commander-integration.js';
+import { DesktopCommanderIntegration, RemoteCallAdmissionRevokedError } from './desktop-commander-integration.js';
 import { fileURLToPath } from 'url';
 import os from 'os';
 import fs from 'fs/promises';
@@ -516,6 +516,12 @@ export class MCPDevice {
         const receipt = createRemoteCallReceipt();
         let localCompleted = false;
         console.info(receipt('received'));
+        const admission = this.remoteChannel.captureCallAdmission(payload);
+        const canSubmit = () => !this.isShuttingDown && admission?.() === true;
+        if (!canSubmit()) {
+            console.info(receipt('claim_rejected'));
+            return;
+        }
 
         // Process-local dedupe is defense in depth, NOT distributed ownership.
         // Only the acknowledged DB compare-and-set or a verified doorbell claim
@@ -548,6 +554,12 @@ export class MCPDevice {
                 console.info(receipt('claim_rejected'));
                 return;
             }
+            if (!canSubmit()) {
+                // The DB may already have committed the claim. Do not retry
+                // or publish an operation result that was never submitted.
+                console.info(receipt('claim_rejected'));
+                return;
+            }
             console.info(receipt('claimed'));
 
             let result;
@@ -576,7 +588,7 @@ export class MCPDevice {
                 }, 1000);
             } else {
                 // Execute other tools using desktop integration
-                result = await this.desktop.callClientTool(tool_name, tool_args, metadata);
+                result = await this.desktop.callClientTool(tool_name, tool_args, metadata, canSubmit);
             }
 
             localCompleted = true;
@@ -596,6 +608,10 @@ export class MCPDevice {
             }
 
         } catch (error: any) {
+            if (error instanceof RemoteCallAdmissionRevokedError) {
+                console.info(receipt('claim_rejected'));
+                return;
+            }
             if (localCompleted) {
                 // Unknown database ACK does not prove failure. Do not replace
                 // a possibly committed success with an unconditional failure.

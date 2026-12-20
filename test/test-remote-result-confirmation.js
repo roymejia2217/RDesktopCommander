@@ -171,6 +171,7 @@ async function withDeviceCapture(publication, action) {
   device.deviceId = 'test-device';
   device.desktop = { callClientTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }) };
   device.remoteChannel = {
+    captureCallAdmission: () => () => true,
     markCallExecuting: async () => true,
     updateCallResult: async (...args) => {
       writes.push(args[1]);
