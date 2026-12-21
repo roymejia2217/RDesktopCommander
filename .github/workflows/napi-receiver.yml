@@ -109,9 +109,23 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - name: Set up Node 22.19.0
+        if: matrix.node == '22.19.0'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '22.19.0'
+          package-manager-cache: false
+      - name: Set up Node 24.23.0
+        if: matrix.node == '24.23.0'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Verify the selected runtime
+        shell: bash
+        env:
+          EXPECTED_NODE: ${{ matrix.node }}
+        run: test "$(node -p process.versions.node)" = "$EXPECTED_NODE"
       - run: rustup toolchain install 1.91.1 --profile minimal
       - name: Compile the real locked native fixture
         shell: bash
