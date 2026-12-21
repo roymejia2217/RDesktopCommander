@@ -1,4 +1,4 @@
-import { createClient, SupabaseClient, Session, UserResponse, User, RealtimeChannel } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type Session, type UserResponse, type User, type RealtimeChannel } from '@supabase/supabase-js';
 import { captureRemote } from '../utils/capture.js';
 import { VERSION } from '../version.js';
 import {
@@ -208,8 +208,14 @@ export class RemoteChannel {
     private deviceId: string | null = null;
     private deviceName: string | null = null;
     private onToolCall: ((payload: any) => void) | null = null;
-    /** Only objects dispatched after this channel's acknowledged DB claim are trusted. */
-    private readonly acknowledgedDeliveries = new WeakSet<object>();
+    /** A local denial fence, not evidence of remote caller identity. */
+    private callAdmissionEpoch: object = {};
+    /** A delivered object belongs to one authentication epoch. Its DB ACK is single-use. */
+    private readonly acknowledgedDeliveries = new WeakMap<object, {
+        guard: () => boolean;
+        preclaimed: boolean;
+        consumed: boolean;
+    }>();
     // Guard so setSession being called twice can't stack auth listeners.
     private authListenerRegistered = false;
     /** False when presence publishing failed on an otherwise healthy channel;
@@ -374,6 +380,8 @@ export class RemoteChannel {
     private async handleSignedOut(): Promise<void> {
         if (this.handlingSignedOut || this.sessionLost || this.shuttingDown) return;
         this.handlingSignedOut = true;
+        this.callAdmissionEpoch = {};
+        let restored = false;
         try {
             const cached = this.lastKnownSession;
             if (cached?.refresh_token && this.client) {
@@ -395,15 +403,20 @@ export class RemoteChannel {
                         restoreError = refreshError ?? null;
                         if (!restoreError) {
                             const renewed = data?.session;
-                            if (renewed?.access_token) {
+                            if (renewed?.access_token && renewed.refresh_token &&
+                                this._user?.id && data?.user?.id === this._user.id) {
                                 this.lastKnownSession = {
                                     access_token: renewed.access_token,
-                                    refresh_token: renewed.refresh_token ?? cached.refresh_token,
+                                    refresh_token: renewed.refresh_token,
                                 };
+                                restored = true;
+                                console.log('   - ✅ Remote session restored after a transient sign-out');
+                                // Do not yield after verifying restoration while
+                                // a second SIGNED_OUT would still be suppressed.
+                                void captureRemote('remote_channel_signed_out_recovered', {}).catch(() => {});
+                                return;
                             }
-                            console.log('   - ✅ Remote session restored after a transient sign-out');
-                            await captureRemote('remote_channel_signed_out_recovered', {});
-                            return;
+                            restoreError = new Error('Remote session restore did not verify the existing user');
                         }
                     }
                 } catch (thrown: any) {
@@ -451,6 +464,8 @@ export class RemoteChannel {
         } catch (error: any) {
             console.debug(`[DEBUG] handleSignedOut() failed: ${error?.message}`);
         } finally {
+            // Even a failed telemetry or teardown step cannot reopen admission.
+            if (!restored) this.sessionLost = true;
             this.handlingSignedOut = false;
         }
     }
@@ -838,7 +853,8 @@ export class RemoteChannel {
      * which makes this safe against a doorbell arriving at the same time.
      */
     private async recoverPendingCalls(): Promise<void> {
-        if (!this.client || !this.deviceId || !this.isReachable()) return;
+        const guard = this.newCallAdmissionGuard();
+        if (!this.client || !this.deviceId || !guard || !this.isReachable()) return;
 
         // Date.now() is deliberately used here: this process may patch it from
         // Supabase's Date header to correct a badly skewed device clock.
@@ -852,6 +868,7 @@ export class RemoteChannel {
             .order('created_at', { ascending: true })
             .limit(PENDING_RECOVERY_BATCH_SIZE);
 
+        if (!guard()) return;
         if (error) {
             console.error('[DEBUG] Failed to query pending calls after reconnect:', error.message);
             await captureRemote('remote_channel_pending_recovery_error', { error });
@@ -869,7 +886,7 @@ export class RemoteChannel {
         // Claim quickly; dispatchToolCall() does not await tool execution, so
         // this loop serializes only the small REST claim operations.
         for (const row of pending) {
-            if (!this.isReachable()) break;
+            if (!guard() || !this.isReachable()) break;
             await this.onDoorbell({
                 call_id: row.id,
                 device_id: row.device_id,
@@ -877,12 +894,35 @@ export class RemoteChannel {
         }
     }
 
+    /** Capture the current host-authentication lifetime. Restoring credentials
+     * creates a new lifetime; a request from the old one cannot be revived.
+     * This guard only denies calls: the database must still acknowledge a claim. */
+    private newCallAdmissionGuard(): (() => boolean) | undefined {
+        const epoch = this.callAdmissionEpoch;
+        const client = this.client;
+        const device = this.deviceId;
+        const user = this._user;
+        const current = () => !this.handlingSignedOut && !this.sessionLost &&
+            !this.shuttingDown && this.callAdmissionEpoch === epoch &&
+            this.client === client && this.deviceId === device && this._user === user;
+        return client && device && current() ? current : undefined;
+    }
+
+    /** Capture a delivery guard before starting the claim; the same guard is
+     * checked immediately before submitting a tool to the local MCP child. */
+    captureCallAdmission(payload: unknown): (() => boolean) | undefined {
+        const delivered = payload && typeof payload === 'object'
+            ? this.acknowledgedDeliveries.get(payload) : undefined;
+        const guard = delivered?.guard ?? this.newCallAdmissionGuard();
+        return guard?.() ? guard : undefined;
+    }
+
     /** Hand a call to device.ts, observing the rejection — the handler is async
      * and an unhandled rejection terminates the process. */
-    private dispatchToolCall(payload: any, alreadyClaimed = false): void {
-        if (alreadyClaimed && payload && typeof payload === 'object') {
-            this.acknowledgedDeliveries.add(payload);
-        }
+    private dispatchToolCall(payload: any, alreadyClaimed = false,
+        guard = this.newCallAdmissionGuard()): void {
+        if (!guard?.() || !payload || typeof payload !== 'object') return;
+        this.acknowledgedDeliveries.set(payload, { guard, preclaimed: alreadyClaimed, consumed: false });
         try {
             const maybePromise = this.onToolCall?.(payload) as unknown;
             if (maybePromise instanceof Promise) {
@@ -898,9 +938,12 @@ export class RemoteChannel {
     /** A caller-controlled `claimed: true` is never proof of a DB claim. */
     isVerifiedPreclaim(payload: unknown): boolean {
         if (!payload || typeof payload !== 'object') return false;
-        // A verified delivery is a single-use capability: a callback cannot
-        // replay the same object after the process-local dedupe cache evicts it.
-        return this.acknowledgedDeliveries.delete(payload);
+        const delivery = this.acknowledgedDeliveries.get(payload);
+        if (!delivery || !delivery.preclaimed || delivery.consumed) return false;
+        // Retain the epoch on the weak entry even after consumption so a stale
+        // delivered object can never become a fresh unclaimed delivery.
+        delivery.consumed = true;
+        return delivery.guard();
     }
 
     /**
@@ -910,7 +953,10 @@ export class RemoteChannel {
      */
     private async onDoorbell(payload: any): Promise<void> {
         const callId = payload?.call_id;
-        if (!callId) return;
+        const guard = this.newCallAdmissionGuard();
+        const client = this.client;
+        const device = this.deviceId;
+        if (!guard || !client || !device || typeof callId !== 'string' || !callId) return;
         if (payload?.device_id !== this.deviceId) {
             console.debug('[DEBUG] Ignoring doorbell for different device');
             return;
@@ -920,8 +966,6 @@ export class RemoteChannel {
         // is already segmentable server-side via metadata.transport.
         console.debug('[DEBUG] Doorbell received for call:', callId);
 
-        if (!this.client) return;
-
         // Retry on transient failures (a REST blip while the socket stays
         // healthy). This claim is the only way we learn about a call,
         // so a hiccup must not cost a 5-minute timeout.
@@ -929,18 +973,23 @@ export class RemoteChannel {
         let claimError: any = null;
         for (const delayMs of [0, 500, 1500]) {
             if (delayMs > 0) await this.sleep(delayMs);
-            const { data, error } = await this.client
+            if (!guard()) return;
+            const { data, error } = await client
                 .from('mcp_remote_calls')
                 .update({ status: 'executing' })
                 .eq('id', callId)
-                .eq('device_id', this.deviceId)
+                .eq('device_id', device)
                 .eq('status', 'pending')
                 .gt('timeout_at', new Date(Date.now()).toISOString())
                 .select('*');
-            if (!error) {
-                row = data?.[0] ?? null;
+            if (!guard()) return;
+            if (error === null) {
+                if (!Array.isArray(data) || data.length > 1 ||
+                    (data.length === 1 && (!data[0] || typeof data[0] !== 'object'))) return;
+                row = data[0] ?? null;
                 break;
             }
+            if (!error) return; // malformed response cannot establish a claim
             // Left set on purpose: a later clean empty result may still mean our
             // own attempt committed, so the read-back below must run.
             claimError = error;
@@ -948,13 +997,12 @@ export class RemoteChannel {
         }
 
         if (row) {
-            if (row.id !== callId || row.device_id !== this.deviceId ||
-                row.status !== 'executing' || !row.timeout_at ||
-                new Date(row.timeout_at).getTime() <= Date.now()) {
+            if (row.id !== callId || row.device_id !== device ||
+                row.status !== 'executing' || !this.isLiveCallDeadline(row.timeout_at)) {
                 console.error('[DEBUG] Doorbell claim returned unverified row; refusing execution');
                 return;
             }
-            this.dispatchToolCall({ new: row }, true);
+            this.dispatchToolCall({ new: row }, true, guard);
             return;
         }
         if (!claimError) {
@@ -965,15 +1013,17 @@ export class RemoteChannel {
         }
 
         await captureRemote('remote_channel_mark_call_executing_error', { error: claimError });
+        if (!guard()) return;
 
         // A failed claim may never have reached the database, so read the row
         // back: still 'pending' means nobody holds it and it can be delivered.
-        const { data: current, error } = await this.client
+        const { data: current, error } = await client
             .from('mcp_remote_calls')
             .select('*')
             .eq('id', callId)
-            .eq('device_id', this.deviceId)
+            .eq('device_id', device)
             .maybeSingle();
+        if (!guard()) return;
         if (error) {
             console.error(`[DEBUG] Doorbell row fetch failed for ${callId} after claim errors:`, error.message);
             await captureRemote('remote_channel_doorbell_fetch_error', { error });
@@ -981,12 +1031,12 @@ export class RemoteChannel {
         }
         if (
             current?.status === 'pending'
-            && current.timeout_at
-            && new Date(current.timeout_at).getTime() > Date.now()
+            && current.id === callId && current.device_id === device
+            && this.isLiveCallDeadline(current.timeout_at)
         ) {
             // No claim landed; device.ts claims it. Do not hand an expired
             // side-effecting call to the executor while it races the reaper.
-            this.dispatchToolCall({ new: current });
+            this.dispatchToolCall({ new: current }, false, guard);
         } else {
             // 'executing' reads the same whether our own claim committed with its
             // response lost or another process holding this device_id won it, and
@@ -999,6 +1049,12 @@ export class RemoteChannel {
                 status: current?.status ?? null,
             });
         }
+    }
+
+    private isLiveCallDeadline(value: unknown): boolean {
+        if (typeof value !== 'string') return false;
+        const deadline = Date.parse(value);
+        return Number.isFinite(deadline) && deadline > Date.now();
     }
 
     /**
@@ -1234,7 +1290,8 @@ export class RemoteChannel {
      * neither a local dedupe set nor a read-back of 'executing' proves ownership.
      */
     async markCallExecuting(callId: string): Promise<boolean> {
-        if (!this.client || !this.deviceId || typeof callId !== 'string' || !callId) {
+        const guard = this.newCallAdmissionGuard();
+        if (!guard || !this.client || !this.deviceId || typeof callId !== 'string' || !callId) {
             return false;
         }
         let response;
@@ -1251,10 +1308,11 @@ export class RemoteChannel {
             console.error('[DEBUG] Remote call claim transport failed');
             return false;
         }
-        if (response.error) {
+        if (!guard()) return false;
+        if (response?.error !== null) {
             console.error('[DEBUG] Remote call claim was not acknowledged');
             captureRemote('remote_channel_mark_call_executing_error', {
-                code: response.error.code ?? 'unknown',
+                code: response?.error?.code ?? 'unknown',
             }).catch(() => { });
             return false;
         }
@@ -1630,6 +1688,7 @@ export class RemoteChannel {
         // SIGINT during recreateChannel()'s backoff, where the later join's
         // SUBSCRIBED would queue 'online' after the durable write.
         this.shuttingDown = true;
+        this.callAdmissionEpoch = {};
         // Budget against device.ts's 5s force-exit, worst case:
         //   250 drain + 2x300 leave + 500 session + 3000 spawnSync = 4350ms.
         // In practice only the untrack bound binds — removeChannel/unsubscribe

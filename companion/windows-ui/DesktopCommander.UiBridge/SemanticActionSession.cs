@@ -23,7 +23,8 @@ internal interface ISemanticActionTarget
 /// UIA lifetime and live operator grant. Never construct this owner from pipe input.
 /// Applied means UIA returned, not that a downstream application effect succeeded.
 /// </summary>
-internal sealed class SemanticActionSession(int processId, Func<bool> scopeCurrent, TimeProvider clock)
+internal sealed class SemanticActionSession(int processId, Func<bool> scopeCurrent, TimeProvider clock,
+    Func<bool>? postProviderAuthorityCurrent = null)
 {
     private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromSeconds(30);
     private readonly object _gate = new();
@@ -112,7 +113,8 @@ internal sealed class SemanticActionSession(int processId, Func<bool> scopeCurre
             try
             {
                 entry.Target.Perform(request.Kind, request.Value);
-                if (!cancellation.IsCancellationRequested && CheckScope())
+                if (!cancellation.IsCancellationRequested &&
+                    (postProviderAuthorityCurrent is null ? CheckScope() : CheckPostProviderAuthority()))
                     return SemanticActionStatus.Applied;
             }
             catch
@@ -122,6 +124,17 @@ internal sealed class SemanticActionSession(int processId, Func<bool> scopeCurre
             _uncertain = true;
             return SemanticActionStatus.OutcomeUnknown;
         }
+    }
+
+    // An explicitly issued desktop-wide grant may remain valid when a successful
+    // UIA action opens or focuses another window. Only the original target's
+    // pre-action identity is used to admit provider entry. Never use this
+    // broader post-action check for the legacy selected-window mode.
+    private bool CheckPostProviderAuthority()
+    {
+        if (Volatile.Read(ref _revoked) != 0) return false;
+        try { return postProviderAuthorityCurrent!() && Volatile.Read(ref _revoked) == 0; }
+        catch { return false; }
     }
 
     private bool CheckScope()

@@ -125,6 +125,67 @@ test('upstream cannot impersonate native scoped tools, and duplicate catalog ent
   }finally{await ingress?.close();await server.close()}
 });
 
+test('remote Computer Use STOP retires only native lease, rejects forged arguments and preserves ordinary SDK',async()=>{
+  const seen=[];
+  const server=upstream(['tunnel_probe','computer_session_stop'].map(definition),request=>seen.push(request.params.name));
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  let ingress;
+  let closes=0,submissions=0;
+  try{
+    await server.connect(a);
+    ingress=await createProtectedMainIngress(b,new AbortController().signal);
+    await withClient(ingress.createServer,async client=>{
+      const tools=(await client.listTools()).tools;
+      assert.equal(tools.filter(t=>t.name==='computer_session_stop').length,1);
+      assert.equal(tools.find(t=>t.name==='computer_session_stop').annotations.readOnlyHint,false);
+      const idle=await client.callTool({name:'computer_session_stop'});
+      assert.equal(idle.structuredContent.status,'notActive',
+        'MCP permits omitting arguments for the empty STOP request schema');
+      ingress.admit({signal:new AbortController().signal,
+        execute:async()=>{submissions++;return {status:'applied'}},
+        close(){closes++}});
+      assert.equal((await tool(client,'computer_session_stop',{window:'forged'})).structuredContent.error.code,
+        'E_COMPUTER_INVALID_REQUEST');
+      assert.equal(closes,0,'unsupported input must not retire the current lease');
+      const stopped=await tool(client,'computer_session_stop',{});
+      assert.equal(stopped.structuredContent.status,'stopped');
+      assert.equal(closes,1,'one remote STOP closes exactly one native lease');
+      assert.equal(submissions,0,'STOP must not dispatch a Computer Use action');
+      assert.equal((await tool(client,'computer_interact',act)).structuredContent.error.code,
+        'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+      assert.equal((await tool(client,'computer_session_stop',{})).structuredContent.status,'notActive');
+      assert.equal(closes,1,'repeated STOP must not rerun native closure');
+      const ordinary=await tool(client,'tunnel_probe',{});
+      assert.equal(ordinary.content[0].text,'ordinary');
+      assert.deepEqual(seen,['tunnel_probe'],'ordinary MCP does not receive reserved STOP');
+    });
+  }finally{await ingress?.close();await server.close()}
+});
+
+test('failed native closure makes remote STOP terminal and forbids subsequent admission',async()=>{
+  const server=upstream([definition('tunnel_probe')],()=>assert.fail('not an upstream action'));
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  let ingress;
+  let tries=0;
+  try{
+    await server.connect(a);
+    ingress=await createProtectedMainIngress(b,new AbortController().signal);
+    ingress.admit({signal:new AbortController().signal,execute:async()=>({status:'applied'}),
+      close(){tries++;return Promise.reject(Error('sensitive native diagnostic'))}});
+    await withClient(ingress.createServer,async client=>{
+      const stop=await tool(client,'computer_session_stop',{});
+      assert.equal(stop.isError,true);
+      assert.equal(stop.structuredContent.error.code,'E_COMPUTER_SHUTDOWN_UNVERIFIED');
+      assert.ok(!JSON.stringify(stop).includes('sensitive native diagnostic'));
+      assert.equal(tries,1);
+      const retry=await tool(client,'computer_session_stop',{});
+      assert.equal(retry.structuredContent.error.code,'E_COMPUTER_SHUTDOWN_UNVERIFIED');
+    });
+    assert.throws(()=>ingress.admit({signal:new AbortController().signal,execute:async()=>({status:'applied'}),close(){}}),
+      /E_COMPUTER_SHUTDOWN_UNVERIFIED/);
+  }finally{await ingress?.close().catch(()=>{});await server.close()}
+});
+
 test('loss of ordinary upstream revokes native lease and prevents reuse',async()=>{
   const server=upstream([definition('tunnel_probe')],()=>assert.fail('unexpected legacy dispatch'));
   const [a,b]=InMemoryTransport.createLinkedPair();

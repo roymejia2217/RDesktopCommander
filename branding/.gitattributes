@@ -1,0 +1,4 @@
+source/*.vectorcraft binary
+exports/png/*.png binary
+exports/windows/*.ico binary
+exports/svg/*.svg -text

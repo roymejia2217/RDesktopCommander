@@ -42,6 +42,10 @@ contents:
     dst: /opt/r-desktop-commander/licenses/operator-ui
     type: tree
     expand: true
+  - src: ./branding/exports/svg/rdc-app-icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg
+    file_info:
+      mode: 0644
   - src: ./packaging/linux/jdc-tunnel-operator.desktop
     dst: /usr/share/applications/jdc-tunnel-operator.desktop
     file_info:

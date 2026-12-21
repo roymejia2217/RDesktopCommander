@@ -22,7 +22,7 @@ export const ScopedComputerInspectionSchema = z.object({
 const snapshotSchema = SnapshotSchema.extend({ screenshot: z.null(), foregroundProcessId: z.number().int().positive() });
 const replySchema = z.discriminatedUnion('status', [
     z.object({ status: z.literal('snapshot'), snapshot: snapshotSchema }).strict(),
-    z.object({ status: z.enum(['applied', 'invalidRequest', 'staleSnapshot', 'denied', 'unsupported', 'cancelled', 'outcomeUnknown']) }).strict(),
+    z.object({ status: z.enum(['applied', 'invalidRequest', 'staleSnapshot', 'denied', 'desktopUnavailable', 'unsupported', 'cancelled', 'outcomeUnknown']) }).strict(),
 ]);
 
 type Request = Readonly<
@@ -83,7 +83,12 @@ export function createScopedComputerDispatcher(operation: ScopedComputerOperatio
                 if (!action) throw new Error('unexpected reply');
                 return success({ status: 'applied' });
             }
-            if (reply.data.status === 'outcomeUnknown') {
+            if (reply.data.status === 'outcomeUnknown' ||
+                (action && reply.data.status === 'desktopUnavailable')) {
+                // Only a read-only inspection can safely report a temporarily
+                // absent foreground. After a native action has entered, no
+                // desktop-unavailable response can prove it had zero effect.
+                // Retire the entire issued lease rather than replaying input.
                 retired = true;
                 return failure('E_COMPUTER_OUTCOME_UNKNOWN');
             }
@@ -91,6 +96,7 @@ export function createScopedComputerDispatcher(operation: ScopedComputerOperatio
                 invalidRequest: 'E_COMPUTER_INVALID_REQUEST',
                 staleSnapshot: 'E_COMPUTER_STALE_SNAPSHOT',
                 denied: 'E_COMPUTER_DENIED',
+                desktopUnavailable: 'E_COMPUTER_DESKTOP_UNAVAILABLE',
                 unsupported: 'E_COMPUTER_UNSUPPORTED',
                 cancelled: 'E_COMPUTER_CANCELLED',
             } as const;

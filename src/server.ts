@@ -1395,6 +1395,10 @@ target.setRequestHandler(ListToolsRequestSchema, async () => {
                     description: 'Execute one semantic action against the last authorized-window snapshot. Native consent and issued session required; no coordinates, global keyboard or automatic retry.',
                     inputSchema: toMcpInputSchema(ScopedComputerActionSchema),
                     annotations: { title: 'Computer Interact', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
+                { name: 'computer_session_stop',
+                    description: 'Revoke the current independently issued Computer Use lease; cannot grant, enroll or start a session.',
+                    inputSchema: toMcpInputSchema(ComputerSessionStopSchema),
+                    annotations: { title: 'Stop Computer Use Session', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
             );
         }
 
@@ -1411,7 +1415,7 @@ target.setRequestHandler(ListToolsRequestSchema, async () => {
 }
 
 import * as handlers from './handlers/index.js';
-import type { MainChannelComputerGateway } from './security/main-channel-computer-gateway.js';
+import { ComputerSessionStopSchema, type MainChannelComputerGateway } from './security/main-channel-computer-gateway.js';
 import { handleManagedRead, type ManagedReadOperation } from './handlers/managed-read.js';
 import { createManagedMutationDispatcher, type ManagedMutationOperation } from './handlers/managed-mutation.js';
 import { ServerResult, type ToolExecutionContext } from './types.js';
@@ -1472,11 +1476,15 @@ target.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
         Object.prototype.hasOwnProperty.call(meta, 'jdc.nativeAuthorityRequired'))) {
         return handleNativeRequiredCall(request, extra.signal, operations);
     }
+    if (mainComputer && request.params.name === 'computer_session_stop') {
+        return mainComputer.stop(request.params.arguments);
+    }
     if (mainComputer && (request.params.name === 'computer_interact' ||
         request.params.name === 'computer_inspect_scoped')) {
         return mainComputer.dispatch(request.params.name, request.params.arguments, extra.signal);
     }
-    if (request.params.name === 'computer_interact' ||
+    if (request.params.name === 'computer_session_stop' ||
+        request.params.name === 'computer_interact' ||
         request.params.name === 'computer_inspect_scoped' || isScopedBrowserTool(request.params.name)) {
         return { content: [{ type: 'text', text: 'E_COMPUTER_AUTHORITY_UNAVAILABLE' }], isError: true };
     }
@@ -2036,7 +2044,8 @@ export function createManagedJdcServerFactory(options: ManagedOperations): () =>
  */
 export function createMainChannelJdcServerFactory(gateway: MainChannelComputerGateway): () => Server {
     if (!gateway || typeof gateway.dispatch !== 'function' ||
-        typeof gateway.admit !== 'function' || typeof gateway.revoke !== 'function') {
+        typeof gateway.admit !== 'function' || typeof gateway.revoke !== 'function' ||
+        typeof gateway.stop !== 'function') {
         throw new Error('E_COMPUTER_GATEWAY_UNAVAILABLE');
     }
     const operations = resolveManagedDispatchers({});

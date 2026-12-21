@@ -35,6 +35,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
           cargo +1.95.0 build --release --locked --manifest-path native/tunnel-operator-ui/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Native UI source build failed' }
+          cargo +1.95.0 test --release --locked --manifest-path native/tunnel-operator-ui/Cargo.toml --test windows_icon
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI executable icon resources failed verification' }
           $binary = Join-Path $env:GITHUB_WORKSPACE 'native/tunnel-operator-ui/target/release/jdc-tunnel-operator-ui.exe'
           if (!(Test-Path -LiteralPath $binary)) { throw 'Compiled GUI executable missing' }
           $stage = $env:JDC_OPERATOR_UI_SOURCE

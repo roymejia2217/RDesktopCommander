@@ -25,13 +25,48 @@ env:
   PUPPETEER_SKIP_DOWNLOAD: '1'
 
 jobs:
+  rustfmt:
+    name: Native Rust Formatting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Enforce rustfmt on every native crate
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r manifest; do
+            cargo fmt --manifest-path "$manifest" --all -- --check
+          done < <(git ls-files 'native/**/Cargo.toml')
+
   required-ci:
     name: Required CI
-    needs: [node-22-minimum, fuzzy-kernel]
+    needs: [rustfmt, node-22-minimum, windows-ui-bridge, fuzzy-kernel]
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
 
     steps:
+      - name: Require successful early formatting and compatibility checks
+        shell: bash
+        env:
+          FORMAT_RESULT: ${{ needs.rustfmt.result }}
+          NODE_RESULT: ${{ needs['node-22-minimum'].result }}
+          UI_RESULT: ${{ needs['windows-ui-bridge'].result }}
+          WASM_RESULT: ${{ needs['fuzzy-kernel'].result }}
+        run: |
+          set -euo pipefail
+          for result in "$FORMAT_RESULT" "$NODE_RESULT" "$UI_RESULT" "$WASM_RESULT"; do
+            if [ "$result" != success ]; then
+              echo "::error::A required prerequisite failed, was cancelled or did not run."
+              exit 1
+            fi
+          done
+
       - name: Check out complete history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -144,13 +179,6 @@ jobs:
           git ls-files -z -- '*.js' '*.mjs' '*.cjs' |
             xargs -0 -r -n 1 -P 4 node --check
 
-      - name: Enforce rustfmt on every native crate
-        run: |
-          set -euo pipefail
-          while IFS= read -r manifest; do
-            cargo fmt --manifest-path "$manifest" --all -- --check
-          done < <(git ls-files 'native/**/Cargo.toml')
-
       - name: Parse every tracked PowerShell script with the native parser
         shell: pwsh
         run: |
@@ -229,6 +257,7 @@ jobs:
 
   node-22-minimum:
     name: Node 22.19 Compatibility
+    needs: rustfmt
     runs-on: ubuntu-24.04
     timeout-minutes: 25
 
@@ -257,6 +286,7 @@ jobs:
 
   windows-ui-bridge:
     name: Windows UI Bridge
+    needs: rustfmt
     runs-on: windows-2025
     timeout-minutes: 15
 
@@ -324,6 +354,7 @@ jobs:
 
   fuzzy-kernel:
     name: Rust WASM kernel (${{ matrix.os }})
+    needs: rustfmt
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

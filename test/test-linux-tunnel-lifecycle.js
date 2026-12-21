@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   LINUX_TUNNEL_UNIT, buildLinuxTunnelUnit, runLinuxTunnelCommand,
 } from '../dist/platform/linux/tunnel-lifecycle.js';
+
+const stoppedUnit = 'ActiveState=inactive\nUnitFileState=disabled\nJob=\n';
+const runningUnit = 'ActiveState=active\nUnitFileState=enabled\nJob=\n';
 
 test('Linux preserves official unhealthy exit-2 reports without granting readiness or disclosing private output', async () => {
   const { observeLinuxTunnelHealth } = await import('../dist/platform/linux/tunnel-lifecycle.js');
@@ -60,6 +63,7 @@ test('Linux tunnel denies untrusted executable custody before doctor or activati
   const calls = [];
   const run = async (bin, args) => {
     calls.push([bin, ...args]);
+    if (args.includes('--property=Job')) return stoppedUnit;
     if (bin === 'systemctl' && args[1] === 'show' && args.includes('--property=FragmentPath')) {
       return 'FragmentPath=' + unit + '\nDropInPaths=\nLoadState=loaded\nNeedDaemonReload=no\n';
     }
@@ -229,6 +233,12 @@ test('Linux systemd user lifecycle and actual health are fail-closed and preserv
   const run = async (bin, args) => {
     calls.push([bin, ...args]);
     if (bin === 'systemctl') {
+      if (args[1] === 'disable') alive = false;
+      if (args[1] === 'enable') alive = true;
+      if (args.includes('--property=Job')) {
+        if (!args.includes('--property=ActiveState')) return 'Job=\n';
+        return alive ? runningUnit : stoppedUnit;
+      }
       if (args[1] === 'show' && args.includes('--property=FragmentPath')) {
         return [
           'FragmentPath=' + injectedFragment,
@@ -372,7 +382,8 @@ test('Linux systemd user lifecycle and actual health are fail-closed and preserv
     assert.equal((await stat(file)).isFile(), true);
     await chmod(unitParent, 0o700);
     await runLinuxTunnelCommand(['start'], deps);
-    assert.ok(calls.some(c => c[0] === 'systemctl' && c[2] === 'enable' && c[3] === '--now'));
+    assert.ok(calls.some(c => c[0] === 'systemctl' && c[2] === 'enable' && c[3] === '--now' &&
+      c[4] === '--job-mode=fail' && c[5] === LINUX_TUNNEL_UNIT));
     // A manager response containing conflicting activation properties must
     // not authorize status or trigger a restart, even if the first value is
     // the desired active/enabled pair.
@@ -598,11 +609,13 @@ test('Linux systemd user lifecycle and actual health are fail-closed and preserv
     const beforeRestart = calls.length;
     assert.equal((await runLinuxTunnelCommand(['restart'], deps)).action, 'restart');
     assert.ok(calls.slice(beforeRestart).some(c =>
-      c[0] === 'systemctl' && c[2] === 'try-restart' && c[3] === LINUX_TUNNEL_UNIT),
+      c[0] === 'systemctl' && c[2] === 'try-restart' && c[3] === '--job-mode=fail' &&
+      c[4] === LINUX_TUNNEL_UNIT),
       'Use systemd try-restart to preserve STOP under interleaving');
     stopBetweenCheckAndRestart = true;
     const beforeInterleaved = calls.length;
-    assert.equal((await runLinuxTunnelCommand(['restart'], deps)).action, 'restart');
+    await assert.rejects(runLinuxTunnelCommand(['restart'], deps), { code: 'E_TUNNEL_OUTCOME_UNVERIFIED' },
+      'A concurrent stop must not be reported as a completed restart');
     assert.ok(calls.slice(beforeInterleaved).some(c => c[2] === 'try-restart'),
       'Interleaved STOP must reach conditional restart only');
     assert.equal(unintendedStarts, 0, 'Interleaved STOP may not revive the tunnel');
@@ -659,6 +672,7 @@ test('Linux rejects mutable ancestors above HOME before install or activation', 
   const calls = [];
   const deps = { platform: 'linux', home, run: async (bin, args) => {
     calls.push([bin, ...args]);
+    if (args.includes('--property=Job')) return stoppedUnit;
     return '';
   } };
   try {
@@ -700,6 +714,7 @@ test('Linux recovery disables and removes an owned altered JDC unit without runn
   const calls = [];
   const run = async (bin, args) => {
     calls.push([bin, ...args]);
+    if (args.includes('--property=Job')) return stoppedUnit;
     return '';
   };
   const deps = { home, platform: 'linux', run };
@@ -747,6 +762,7 @@ test('Linux profile directory custody denies foreign writes before doctor, activ
   const calls = [];
   const run = async (bin, args) => {
     calls.push([bin, ...args]);
+    if (args.includes('--property=Job')) return stoppedUnit;
     if (bin === 'systemctl' && args[1] === 'show' &&
         args.includes('--property=FragmentPath')) {
       return 'FragmentPath=' + file + '\nDropInPaths=\nLoadState=loaded\nNeedDaemonReload=no\n';
@@ -820,4 +836,155 @@ test('Linux no user systemd session must fail before writing a service', {
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('Linux refuses a substituted unit across manager observations and preserves replacement files', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'rdc-unit-fence-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
+  const replacement = path.join(home, 'replacement.service');
+  const client = path.join(home, 'tunnel-client');
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(client, 'fixture only', { mode: 0o700 });
+  const content = buildLinuxTunnelUnit(client, home, 'ci');
+  for (const [action, change] of [
+    ['start', 'redirect'], ['start', 'replace'], ['restart', 'modify'], ['uninstall', 'replace'],
+  ]) {
+    await rm(file, { force: true });
+    await writeFile(file, content, { mode: 0o600 });
+    await writeFile(replacement, content, { mode: 0o600 });
+    const mutations = [];
+    let changed = false;
+    const run = async (bin, args) => {
+      assert.equal(bin, 'systemctl');
+      if (args[1] === 'show-environment') return '';
+      if (args.includes('--property=Job')) return action === 'uninstall' ? stoppedUnit : 'Job=\n';
+      const metadata = args.includes('--property=FragmentPath');
+      if (args[1] !== 'show') mutations.push(args[1]);
+      if ((action === 'start' && metadata) || (action === 'restart' && !metadata) ||
+          (action === 'uninstall' && args[1] === 'disable')) {
+        if (change === 'modify') {
+          await writeFile(file, content.replace('RestartSec=10s', 'RestartSec=20s'));
+        } else if (change === 'redirect') {
+          await rm(file);
+          await symlink(replacement, file);
+        } else {
+          await rename(replacement, file);
+        }
+        changed = true;
+      }
+      if (metadata) return 'FragmentPath=' + (change === 'redirect' ? replacement : file) +
+        '\nDropInPaths=\nLoadState=loaded\nNeedDaemonReload=no\n';
+      return 'ActiveState=active\nUnitFileState=enabled\n';
+    };
+    await assert.rejects(runLinuxTunnelCommand([action], { home, run }), error => {
+      assert.equal(error.code, 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED');
+      assert.ok(!error.message.includes(home));
+      return true;
+    }, action + '/' + change);
+    assert.ok(changed, 'must reach the planned substitution');
+    assert.deepEqual(mutations, action === 'uninstall' ? ['disable'] : []);
+    if (action === 'uninstall') assert.equal(await readFile(file, 'utf8'), content);
+  }
+});
+
+test('Linux recovery rejects aliases and excessive managed unit input before dispatch', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'rdc-unit-read-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const other = path.join(home, 'other.service');
+  const clean = buildLinuxTunnelUnit('/usr/bin/tunnel-client', home, 'ci');
+  await writeFile(other, clean, { mode: 0o600 });
+  const calls = [];
+  const run = async (_bin, args) => { calls.push(args[1]); return ''; };
+  for (const place of [
+    () => link(other, file),
+    () => symlink(other, file),
+    () => writeFile(file, clean + 'x'.repeat(65536), { mode: 0o600 }),
+  ]) {
+    await place();
+    for (const action of ['stop', 'uninstall']) {
+      await assert.rejects(runLinuxTunnelCommand([action], { home, run }), error => {
+        assert.equal(error.code, 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED');
+        assert.ok(!error.message.includes(home));
+        return true;
+      });
+    }
+    await rm(file);
+  }
+  assert.deepEqual(calls, Array(6).fill('show-environment'));
+  assert.equal(await readFile(other, 'utf8'), clean);
+});
+
+test('Linux checks the manager job before activation and verifies completion before reporting success', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'rdc-job-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const client = path.join(home, 'client');
+  await writeFile(client, 'fixture', { mode: 0o700 });
+  const content = buildLinuxTunnelUnit(client, home, 'ci');
+  await writeFile(file, content, { mode: 0o600 });
+  const stopped = 'UnitFileState=disabled\nJob=\nActiveState=inactive\n';
+  const running = 'Job=\nActiveState=active\nUnitFileState=enabled\n';
+  const calls = [];
+  let prior = 'Job=42\n';
+  let after = stopped;
+  const run = async (_bin, args) => {
+    if (args[1] === 'show-environment') return '';
+    if (args[1] === 'show') {
+      if (args.includes('--property=FragmentPath')) {
+        return 'FragmentPath=' + file + '\nDropInPaths=\nLoadState=loaded\nNeedDaemonReload=no\n';
+      }
+      if (args.includes('--property=Job')) {
+        assert.ok(args.includes('--all'));
+        if (!args.includes('--property=ActiveState')) return prior;
+        if (after === null) throw Error('PRIVATE_MANAGER_OUTPUT');
+        return after;
+      }
+      return 'ActiveState=active\nUnitFileState=enabled\n';
+    }
+    calls.push(args[1]);
+    return '';
+  };
+  const invoke = action => runLinuxTunnelCommand([action], { home, run });
+  for (prior of ['Job=42\n', '', 'Job=\nJob=42\n', 'Job=unknown\n']) {
+    for (const action of ['start', 'restart']) {
+      await assert.rejects(invoke(action), { code: 'E_TUNNEL_JOB_UNVERIFIED' });
+    }
+  }
+  assert.deepEqual(calls, []);
+  for (after of [running, stopped.replace('inactive', 'failed'), stopped.replace('disabled', 'masked'),
+    stopped.replace('inactive', 'deactivating'), stopped.replace('Job=', 'Job=101'),
+    stopped.replace('Job=\n', ''), stopped + 'Job=\n', stopped + 'ActiveState=active\n', null]) {
+    for (const action of ['stop', 'uninstall']) {
+      calls.length = 0;
+      await assert.rejects(invoke(action), error => {
+        assert.equal(error.code, 'E_TUNNEL_OUTCOME_UNVERIFIED');
+        assert.ok(!error.message.includes('PRIVATE_MANAGER_OUTPUT'));
+        return true;
+      });
+      assert.deepEqual(calls, ['disable']);
+      assert.equal(await readFile(file, 'utf8'), content);
+    }
+  }
+  prior = 'Job=\n';
+  after = stopped;
+  for (const [action, command] of [['start', 'enable'], ['restart', 'try-restart']]) {
+    calls.length = 0;
+    await assert.rejects(invoke(action), { code: 'E_TUNNEL_OUTCOME_UNVERIFIED' });
+    assert.deepEqual(calls, [command]);
+  }
+  after = running;
+  assert.equal((await invoke('start')).action, 'start');
+  after = stopped;
+  assert.equal((await invoke('uninstall')).action, 'uninstall');
+  await assert.rejects(stat(file), { code: 'ENOENT' });
 });

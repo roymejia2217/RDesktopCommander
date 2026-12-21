@@ -68,7 +68,13 @@ export function validateInteractionTlsEnrollment(pki: ManagedMcpTls): ManagedMcp
  * separately. Never accept a certificate or TLS option from an MCP request.
  */
 export function createPinnedMcpHttpsServer(pki: ManagedMcpTls, handler: RequestListener): HttpsServer {
-    const pin = new X509Certificate(pki.host.cert).fingerprint256;
+    const host = new X509Certificate(pki.host.cert);
+    const pin = host.fingerprint256;
+    const notBefore = Date.parse(host.validFrom);
+    const notAfter = Date.parse(host.validTo);
+    if (!Number.isFinite(notBefore) || !Number.isFinite(notAfter) || notBefore >= notAfter) {
+        throw new Error('E_INTERACTION_ENROLLMENT');
+    }
     const server = createServer({
         cert: pki.server.cert,
         key: pki.server.key,
@@ -81,7 +87,12 @@ export function createPinnedMcpHttpsServer(pki: ManagedMcpTls, handler: RequestL
         requestTimeout: 10000,
     }, (req, res) => {
         const peer = req.socket;
-        if (!(peer instanceof TLSSocket) || peer.remoteAddress !== '127.0.0.1' ||
+        // TLS authenticates the peer at handshake time. A persistent or
+        // resumed connection does not extend the pinned identity's validity.
+        // Deny before MCP creates a session or dispatches another request.
+        const now = Date.now();
+        if (!Number.isFinite(now) || now < notBefore || now >= notAfter ||
+            !(peer instanceof TLSSocket) || peer.remoteAddress !== '127.0.0.1' ||
             !peer.authorized || peer.getPeerCertificate().fingerprint256 !== pin) {
             res.writeHead(403, { Connection: 'close' }).end();
             return;

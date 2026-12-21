@@ -101,7 +101,7 @@ function withWatchdog(promise, ms) {
 async function callAndMeasure(integration, toolName) {
     const started = Date.now();
     try {
-        const result = await withWatchdog(integration.callClientTool(toolName, {}), WATCHDOG_MS);
+        const result = await withWatchdog(integration.callClientTool(toolName, {}, undefined, () => true), WATCHDOG_MS);
         return { rejected: false, result, elapsedMs: Date.now() - started };
     } catch (error) {
         if (error === STILL_PENDING) {

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { constants } from 'node:fs';
-import { access, lstat, mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants, type BigIntStats } from 'node:fs';
+import { access, lstat, mkdir, open, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
@@ -19,6 +19,7 @@ import {
 
 export const LINUX_TUNNEL_UNIT = 'r-desktop-commander-tunnel.service';
 const marker = '# Managed by RDesktopCommander Linux tunnel lifecycle v1';
+const maxUnitBytes = 65_536;
 const namePattern = /^[A-Za-z0-9._-]+$/;
 const unitExec = /^ExecStart="([^"]+)" run --profile-dir "([^"]+)" --profile "([A-Za-z0-9._-]+)"$/m;
 
@@ -110,7 +111,7 @@ function requireLinux(deps: LinuxTunnelDependencies): void {
   }
 }
 
-function parseOptions(args: readonly string[]): { executable: string; profileDir: string; profile: string } {
+export function parseLinuxTunnelOptions(args: readonly string[]): { executable: string; profileDir: string; profile: string } {
   let executable: string | undefined;
   let profileDir: string | undefined;
   let profile: string | undefined;
@@ -133,7 +134,7 @@ export function buildLinuxTunnelUnit(executable: string, profileDir: string, pro
   const bin = safePath(executable);
   const directory = safePath(profileDir);
   if (!namePattern.test(profile)) throw new Error('Invalid Linux tunnel profile name.');
-  return [
+  const content = [
     marker, '[Unit]', 'Description=RDesktopCommander authenticated user tunnel',
     'After=network-online.target', 'Wants=network-online.target', '',
     '[Service]', 'Type=exec',
@@ -143,6 +144,8 @@ export function buildLinuxTunnelUnit(executable: string, profileDir: string, pro
     'StandardOutput=journal', 'StandardError=journal', '',
     '[Install]', 'WantedBy=default.target', '',
   ].join('\n');
+  if (Buffer.byteLength(content) > maxUnitBytes) throw new Error('Linux tunnel unit exceeds allowed size.');
+  return content;
 }
 
 /**
@@ -294,22 +297,61 @@ function unitPath(home: string): string {
   return path.join(safePath(home), '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
 }
 
-// Recovery is authorized by a JDC marker and protected user-owned file.
-// It does NOT grant permission to execute altered service content.
-async function readOwnedManagedUnit(home: string): Promise<string> {
-  const file = unitPath(home);
-  const metadata = await lstat(file);
-  if (!metadata.isFile() || metadata.isSymbolicLink() ||
-      metadata.uid !== (process.getuid?.() ?? -1) || (metadata.mode & 0o022)) {
-    throw new Error('Linux tunnel unit has unsafe ownership, file type or permissions.');
-  }
-  const content = await readFile(file, 'utf8');
-  if (!content.startsWith(marker + '\n')) throw new Error('Linux tunnel unit is not JDC-managed.');
-  return content;
+interface ManagedUnitSnapshot {
+  identity: BigIntStats;
+  content: string;
 }
 
-async function unitRegistration(home: string): Promise<{ executable: string; profileDir: string; profile: string }> {
-  const content = await readOwnedManagedUnit(home);
+function assertUnitIdentity(current: BigIntStats, prior?: BigIntStats): void {
+  const uid = process.getuid?.();
+  if (uid === undefined || !current.isFile() || current.uid !== BigInt(uid) ||
+      current.nlink !== 1n || (current.mode & 0o022n) !== 0n ||
+      current.size < 1n || current.size > BigInt(maxUnitBytes) ||
+      (prior && (prior.dev !== current.dev || prior.ino !== current.ino ||
+        prior.ctimeNs !== current.ctimeNs || prior.size !== current.size))) {
+    throw new UntrustedEffectiveSystemdUnitError('definition');
+  }
+}
+
+// Check the opened object as well as its directory entry. A replacement
+// between observations must never become the basis for a trusted fragment.
+// This is a point-in-time check, not an atomic systemd transaction.
+async function readOwnedManagedUnit(home: string, prior?: ManagedUnitSnapshot): Promise<ManagedUnitSnapshot> {
+  const file = unitPath(home);
+  let snapshot: ManagedUnitSnapshot;
+  try {
+    if (await realpath(path.dirname(file)) !== path.dirname(file)) {
+      throw new UntrustedEffectiveSystemdUnitError('definition');
+    }
+    const identity = await lstat(file, { bigint: true });
+    assertUnitIdentity(identity, prior?.identity);
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      assertUnitIdentity(await handle.stat({ bigint: true }), identity);
+      const bytes = Buffer.alloc(Number(identity.size) + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== Number(identity.size)) throw new UntrustedEffectiveSystemdUnitError('definition');
+      assertUnitIdentity(await handle.stat({ bigint: true }), identity);
+      const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, offset));
+      if (prior && prior.content !== content) throw new UntrustedEffectiveSystemdUnitError('definition');
+      snapshot = { identity, content };
+    } finally {
+      await handle.close();
+    }
+    assertUnitIdentity(await lstat(file, { bigint: true }), identity);
+  } catch {
+    throw new UntrustedEffectiveSystemdUnitError('definition');
+  }
+  if (!snapshot.content.startsWith(marker + '\n')) throw new Error('Linux tunnel unit is not JDC-managed.');
+  return snapshot;
+}
+
+async function unitRegistration(content: string): Promise<{ executable: string; profileDir: string; profile: string }> {
   const match = unitExec.exec(content);
   if (!match || content.match(/^ExecStart=/gm)?.length !== 1) {
     throw new Error('Linux tunnel unit has an invalid execution contract.');
@@ -383,7 +425,7 @@ async function assertTrustedLoadedUnit(
     }
     props.set(key, line.slice(idx + 1));
   }
-  const fragment = await realpath(unitPath(home));
+  const fragment = unitPath(home);
   // Fail closed if configuration is stale or another fragment/drop-in is
   // loaded. No untrusted manager paths are copied to logs or CLI errors.
   if (props.size !== expectedKeys.size ||
@@ -435,6 +477,37 @@ async function ensureUserDirectory(home: string, create = true): Promise<void> {
       throw new Error('Linux tunnel configuration directory is writable by another principal.');
     }
   }
+}
+
+// Request empty properties explicitly. systemd prints Job= for no job and
+// Job=<id> for pending work. Missing evidence must not authorize activation.
+async function requireIdleManagerUnit(systemctl: (args: readonly string[]) => Promise<string>) {
+  const job = await systemctl(['show', LINUX_TUNNEL_UNIT, '--property=Job', '--all', '--no-pager']);
+  if (job !== 'Job=\n' && job !== 'Job=') {
+    throw Object.assign(new Error('Linux tunnel manager job is pending or unverified.'),
+      { code: 'E_TUNNEL_JOB_UNVERIFIED' });
+  }
+}
+
+// One observation after dispatch. Do not replay an uncertain mutation or
+// remove a registration while its stop may still be in progress.
+async function verifyLocalTransition(
+  systemctl: (args: readonly string[]) => Promise<string>,
+  target: 'running' | 'stopped',
+): Promise<void> {
+  const expected = target === 'running'
+    ? ['ActiveState=active', 'UnitFileState=enabled', 'Job=']
+    : ['ActiveState=inactive', 'UnitFileState=disabled', 'Job='];
+  try {
+    const result = await systemctl(['show', LINUX_TUNNEL_UNIT, '--property=ActiveState',
+      '--property=UnitFileState', '--property=Job', '--all', '--no-pager']);
+    const lines = (result.endsWith('\n') ? result.slice(0, -1) : result).split('\n');
+    if (lines.length === expected.length && expected.every(value => lines.includes(value))) return;
+  } catch {
+    // The command may already have taken effect. Never forward provider output.
+  }
+  throw Object.assign(new Error('Linux tunnel operation outcome could not be verified.'),
+    { code: 'E_TUNNEL_OUTCOME_UNVERIFIED' });
 }
 
 // Parse the manager's exact two-property response once. A regex presence
@@ -715,7 +788,7 @@ export async function runLinuxTunnelCommand(
   const managerEnvironment = await systemctl(['show-environment']);
   const unit = LINUX_TUNNEL_UNIT;
   if (action === 'install' || action === 'doctor') {
-    const parsed = parseOptions(options);
+    const parsed = parseLinuxTunnelOptions(options);
     // Preserve the existing HOME-ancestor denial before validating a
     // profile nested below it. This preflight does not create any unit.
     if (action === 'install') await assertTrustedHomeAncestors(home);
@@ -745,9 +818,14 @@ export async function runLinuxTunnelCommand(
     // STOP/UNINSTALL must be available for an altered but still user-owned
     // JDC-marked unit. START/RESTART/STATUS require the exact executable
     // template and reject it if modified.
-    const registration = recovery
-      ? (await readOwnedManagedUnit(home), null)
-      : await unitRegistration(home);
+    const snapshot = await readOwnedManagedUnit(home);
+    const registration = recovery ? null : await unitRegistration(snapshot.content);
+    // Used after an intervening manager observation or disable. Emergency
+    // STOP has no such intervening step and retains its parent-mode exception.
+    const recheckUnit = async () => {
+      await ensureUserDirectory(home, false);
+      await readOwnedManagedUnit(home, snapshot);
+    };
     // Never activate, conditionally restart, or claim health for a unit whose
     // manager-loaded definition differs from the sole JDC-owned fragment.
     // STOP and UNINSTALL remain available to recover a compromised service.
@@ -756,7 +834,12 @@ export async function runLinuxTunnelCommand(
       await assertTrustedLoadedUnit(home, systemctl);
     }
     if (action === 'start') {
-      await systemctl(['enable', '--now', unit]);
+      await requireIdleManagerUnit(systemctl);
+      await recheckUnit();
+      // A conflicting stop can arrive after preflight. Ask the manager to
+      // reject a conflicting job instead of replacing it at dispatch.
+      await systemctl(['enable', '--now', '--job-mode=fail', unit]);
+      await verifyLocalTransition(systemctl, 'running');
     } else if (action === 'restart') {
       // First reject an inactive/disabled unit; also use try-restart so
       // the systemd manager cannot revive a unit stopped after this check.
@@ -766,15 +849,21 @@ export async function runLinuxTunnelCommand(
         throw new RejectedLinuxTunnelLifecycleError('E_TUNNEL_RESTART_NOT_ACTIVE');
       }
       // A successful restart does not establish remote control-plane readiness.
-      await systemctl(['try-restart', unit]);
+      await requireIdleManagerUnit(systemctl);
+      await recheckUnit();
+      await systemctl(['try-restart', '--job-mode=fail', unit]);
+      await verifyLocalTransition(systemctl, 'running');
     } else if (action === 'stop' || action === 'uninstall') {
       await systemctl(['disable', '--now', unit]);
+      await verifyLocalTransition(systemctl, 'stopped');
       if (action === 'uninstall') {
+        await recheckUnit();
         await unlink(unitPath(home));
         await systemctl(['daemon-reload']);
       }
     } else if (action === 'credential-check') {
       if (!registration) throw new Error('Linux tunnel registration unavailable.');
+      await recheckUnit();
       const observed = await selectedRegisteredHealthUrlFile(registration, run);
       if (observed.credentialSource === 'file_reference') {
         if (inspectLinuxManagerRuntimeKeyEnvironment(managerEnvironment) !==
@@ -802,6 +891,7 @@ export async function runLinuxTunnelCommand(
       const { active, enabled } = parseActivationState(
         await systemctl(['show', unit, '--property=ActiveState', '--property=UnitFileState', '--no-pager']),
       );
+      await recheckUnit();
       let health = { healthy: false, controlPlanePoll: false };
       let credentialSource: TunnelCredentialSource = 'unverified';
       if (active) {
@@ -821,6 +911,7 @@ export async function runLinuxTunnelCommand(
       if (!active) {
         throw new Error('Linux tunnel local diagnostics unavailable: user service is inactive.');
       }
+      await recheckUnit();
       if (!registration) throw new Error('Linux tunnel registration unavailable.');
       const observed = await selectedRegisteredHealthUrlFile(registration, run);
       const baseUrl = await readTrustedHealthUrlFile(observed.urlFile);

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { Agent, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeFixturePki } from './support/t011-pinned-mcp-https.mjs';
@@ -9,7 +11,8 @@ import { resolveInteractionAcceptanceRuntime } from './support/interaction-accep
 
 const runtime = await resolveInteractionAcceptanceRuntime();
 const { startScopedComputerMcpHttpsEndpoint } = await import(runtime.module('dist/security/scoped-computer-host.js'));
-const { startScopedInteractionMcpHttpsEndpoint } = await import(runtime.module('dist/server.js'));
+const { startScopedInteractionMcpHttpsEndpoint, createPinnedMcpHttpsServer, startManagedMcpListener } =
+  await import(runtime.module('dist/server.js'));
 
 async function fixture(run) {
   const dir = await mkdtemp(join(tmpdir(), 'rdc-interaction-enroll-'));
@@ -96,3 +99,46 @@ test('distinct certificates that reuse one private key cannot enroll independent
     }
   });
 });
+
+for (const [name, clock] of [
+  ['expired', cert => Date.parse(cert.validTo)],
+  ['not yet valid', cert => Date.parse(cert.validFrom) - 1],
+]) {
+  test(`an already authenticated keep-alive connection cannot dispatch when the pinned host certificate is ${name}`, async t => {
+    await fixture(async pki => {
+      let dispatched = 0;
+      const server = createPinnedMcpHttpsServer(pki, (_req, res) => {
+        dispatched++;
+        res.writeHead(200).end();
+      });
+      const owner = await startManagedMcpListener(server, 0);
+      const agent = new Agent({ keepAlive: true, maxSockets: 1, ca: pki.ca, ...pki.host });
+      const call = () => new Promise((resolve, reject) => {
+        const req = request({ hostname: '127.0.0.1', port: owner.port, path: '/mcp',
+          method: 'POST', agent, timeout: 5000 }, res => {
+          res.resume();
+          res.once('end', () => resolve({ status: res.statusCode, reused: req.reusedSocket }));
+          res.once('error', reject);
+        });
+        req.once('timeout', () => req.destroy(Error('E_FIXTURE_TLS_TIMEOUT')));
+        req.once('error', reject);
+        req.end();
+      });
+      try {
+        assert.deepEqual(await call(), { status: 200, reused: false });
+        assert.equal(dispatched, 1);
+        // Advance only the application clock, not the actual TLS handshake.
+        // The second request must reuse the real already-authorized socket.
+        const invalidTime = clock(new X509Certificate(pki.host.cert));
+        const now = t.mock.method(Date, 'now', () => invalidTime);
+        try {
+          assert.deepEqual(await call(), { status: 403, reused: true });
+          assert.equal(dispatched, 1, 'invalid authority must not reach MCP dispatch');
+        } finally { now.mock.restore(); }
+      } finally {
+        agent.destroy();
+        await owner.close();
+      }
+    });
+  });
+}

@@ -26,7 +26,8 @@ internal sealed partial class SemanticWindowActionOwner : IDisposable
     private int _revoked;
 
     internal SemanticWindowActionOwner(Process selectedProcess, nint selectedWindow,
-        Func<bool> grantCurrent, TimeProvider clock)
+        Func<bool> grantCurrent, TimeProvider clock,
+        Func<bool>? postProviderAuthorityCurrent = null)
     {
         _process = selectedProcess;
         _window = selectedWindow;
@@ -47,7 +48,7 @@ internal sealed partial class SemanticWindowActionOwner : IDisposable
                 _rootIdentity = (int[])_root.Properties.RuntimeId.Value.Clone();
                 if (_rootIdentity.Length is < 1 or > 64 || !ScopeCurrent())
                     throw new InvalidOperationException("Selected root identity changed.");
-                _actions = new SemanticActionSession(_process.Id, ScopeCurrent, clock);
+                _actions = new SemanticActionSession(_process.Id, ScopeCurrent, clock, postProviderAuthorityCurrent);
             }
             catch
             {

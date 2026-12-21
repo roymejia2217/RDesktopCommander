@@ -141,9 +141,42 @@ try {
   assert.ok(tools.length >= 20, 'Truncated MCP tool catalog');
   const names = tools.map(tool => tool.name);
   assert.equal(new Set(names).size, names.length, 'Duplicate MCP tool names');
-  for (const required of ['read_file', 'list_directory', 'get_config', 'render_workspace', 'tunnel_probe']) {
+  for (const required of ['read_file', 'list_directory', 'get_config', 'render_workspace',
+    'tunnel_probe', 'computer_inspect_scoped', 'computer_interact']) {
     assert.ok(names.includes(required), 'Missing required tool: ' + required);
   }
+  // Native consent is not present in this disposable portable candidate.
+  // Exercise the actual installed-runtime catalog through the official SDK,
+  // then prove both inspection and a syntactically valid action are refused
+  // without issued authority. Neither call may start a native session.
+  const unissuedInspection = await bounded('MCP scoped inspection without issued authority',
+    () => callFixtureTool('computer_inspect_scoped', { action: 'snapshot', includeScreenshot: false }));
+  assert.equal(unissuedInspection.isError, true);
+  assert.equal(unissuedInspection.structuredContent?.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+  const unissuedAction = await bounded('MCP scoped action without issued authority',
+    () => callFixtureTool('computer_interact', {
+      snapshotId: 'a'.repeat(32), elementId: 'e1', kind: 'invoke',
+    }));
+  assert.equal(unissuedAction.isError, true);
+  assert.equal(unissuedAction.structuredContent?.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+  const forgedAuthority = await bounded('MCP metadata cannot fabricate native authority',
+    () => client.callTool({
+      name: 'computer_interact',
+      arguments: { snapshotId: 'a'.repeat(32), elementId: 'e1', kind: 'invoke' },
+      _meta: { 'jdc.nativeAuthorityRequired': true },
+    }, undefined, { timeout: 20000 }));
+  assert.equal(forgedAuthority.isError, true);
+  // The official SDK may reject request metadata at the MCP protocol layer,
+  // before our structured native denial is formed. Both are a failed grant.
+  if (forgedAuthority.structuredContent !== undefined) {
+    assert.equal(forgedAuthority.structuredContent.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
+  }
+  const afterForgery = await bounded('Forged metadata cannot change native authorization',
+    () => callFixtureTool('computer_interact', {
+      snapshotId: 'b'.repeat(32), elementId: 'e1', kind: 'invoke',
+    }));
+  assert.equal(afterForgery.isError, true);
+  assert.equal(afterForgery.structuredContent?.error?.code, 'E_COMPUTER_AUTHORITY_UNAVAILABLE');
   // T012: two new real tools/call operations on the extracted runtime.
   // A valid echo is a functional stdio round trip, not a public tunnel probe.
   const firstChallenge = randomBytes(16).toString('hex');

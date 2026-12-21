@@ -111,8 +111,20 @@ test('portable acceptance depends on completed matrix producers and exact immuta
   assert.equal(uploads[0].with.name, 'UNPUBLISHED-jdc-portable-${{ matrix.target }}');
   assert.ok(!producer.steps.some(s => String(s.uses ?? '').startsWith('actions/download-artifact@')),
     'producer cannot immediately download a just-finalized upload');
-  assert.equal(consumer.steps.filter(s => String(s.uses ?? '').startsWith('actions/upload-artifact@')).length, 1,
-    'only the checked installer candidate may be uploaded by the acceptance job');
+  const acceptanceUploads = consumer.steps.filter(s =>
+    String(s.uses ?? '').startsWith('actions/upload-artifact@'));
+  assert.equal(acceptanceUploads.length, 2,
+    'acceptance may upload only the checked installer and its isolated Windows UIA3 test evidence');
+  const uiEvidence = acceptanceUploads.find(s => s.with?.name === 'egui-installed-uia3-win32-x64');
+  assert.ok(uiEvidence, 'the UIA3 report must be separately identified as nonrelease evidence');
+  assert.equal(uiEvidence.if, "always() && matrix.target == 'win32-x64'");
+  assert.equal(uiEvidence.with.path,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx\n' +
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-managed-uia3.trx');
+  assert.equal(uiEvidence.with.overwrite, undefined, 'UIA3 evidence is immutable');
+  const releaseUploads = acceptanceUploads.filter(s => s !== uiEvidence);
+  assert.equal(releaseUploads.length, 1,
+    'only the checked installer candidate may be uploaded as a release artifact');
   const download = consumer.steps.find(s => s.id === 'portable_download');
   assert.ok(download && download.uses ===
     'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093');
@@ -465,4 +477,95 @@ test('Windows installed runtime verifies ordinary WTS host presence and complete
     'installed per-user candidate must retain ordinary MCP bootstrap');
   assert.match(acceptance, /Ordinary WTS host remains after uninstall/,
     'the same installed file must be removed by native Windows uninstaller');
+});
+
+test('isolated Windows settings UIA3 compiles from a writable verified copy and preserves TRX evidence', async () => {
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const lifecycle = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  const workflow = await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8');
+  for (const name of [
+    'RDesktopCommander.Settings.Acceptance.Tests.csproj',
+    'SettingsJourneyTests.cs', 'SettingsShortcutJourneyTests.cs',
+    'NativeUiNavigation.cs', 'packages.lock.json'
+  ]) {
+    assert.ok(runner.includes(name), 'Missing guarded user-profile staging input: ' + name);
+    assert.ok(lifecycle.includes(name), 'Missing hashed writable test source: ' + name);
+  }
+  assert.match(runner, /EguiEvidenceDirectory/);
+  assert.match(runner, /EventWaitHandleAcl|Set-Acl/);
+  assert.match(runner, /egui-installed-uia3[.]trx/);
+  assert.match(lifecycle, /Join-Path \$env:TEMP/);
+  assert.match(lifecycle, /Get-FileHash -LiteralPath/);
+  assert.match(lifecycle, /--results-directory \$EguiEvidenceDirectory/);
+  assert.match(lifecycle, /TestCategory=InstalledShortcut/);
+  assert.match(lifecycle, /E_EGUI_INSTALLED_ACCEPTANCE_FAILED_AFTER_OWNED_UNINSTALL/);
+  const strictCounts = (label) => {
+    const matches = lifecycle.match(new RegExp(String.raw`\$counters\.${label} -ne '5'`, 'g')) ?? [];
+    assert.equal(matches.length, 2, `standard and managed ${label} UIA3 counts must both require five`);
+  };
+  strictCounts('total');
+  strictCounts('executed');
+  strictCounts('passed');
+  assert.match(workflow, /Preserve installed egui UIA3 acceptance report/);
+  assert.match(workflow, /if-no-files-found: warn/);
+});
+
+test('limited Windows account does not retain .NET build servers after UIA3 acceptance', async () => {
+  const acceptance = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  assert.match(acceptance, /dotnet restore \$project --locked-mode --disable-build-servers/,
+    'restoration must not start reusable build hosts in a disposable profile');
+  assert.match(acceptance, /dotnet test \$project -c Release --no-restore --disable-build-servers/,
+    'UIA3 build must not leave reusable compiler processes behind');
+  assert.match(acceptance, /dotnet build-server shutdown/,
+    'owned compiler servers must retire before the restricted profile is deleted');
+});
+test('installed managed Windows egui shortcut is tested under the limited SID before protected retirement', async () => {
+  const child = await readFile(resolve(root, 'test/security/windows-installer-acceptance.ps1'), 'utf8');
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const workflow = parse(await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8'),
+    { uniqueKeys: true });
+  const uiTest = await readFile(resolve(root,
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/SettingsShortcutJourneyTests.cs'), 'utf8');
+  assert.match(child, /RDC_EGUI_ACCEPTANCE_MODE = 'managed'/);
+  assert.match(child, /TestCategory=InstalledShortcut/);
+  assert.match(child, /E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3/);
+  assert.match(child, /E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED/);
+  assert.match(child, /egui-managed-uia3[.]trx/);
+  assert.match(child, /WINDOWS_PROTECTED_INSTALL_CUSTODY=PASS/);
+  assert.match(child, /--disable-build-servers/);
+  assert.match(child, /dotnet build-server shutdown/);
+  assert.match(runner, /egui-managed-uia3[.]trx/);
+  assert.match(runner, /Get-FileHash -LiteralPath \$uiReport -Algorithm SHA256/);
+  assert.match(uiTest, /"managed"/);
+  assert.match(uiTest, /Confirm local change/);
+  assert.match(uiTest, /Cancel/);
+  assert.match(uiTest, /InstalledSettingsCancellationSurvivesRealShortcutRelaunch/);
+  assert.match(uiTest, /CloseMainWindow\(\)/);
+  assert.match(uiTest, /WaitForExit\(10000\)/);
+  assert.match(uiTest, /UseShellExecute = true/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_CANCEL_MUST_NOT_SURVIVE_RESTART/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_RESTART_SHORTCUT_IMAGE_CHANGED/);
+  assert.match(child, /RDC_EGUI_ACCEPTANCE_EXPECTED_SID = \$ExpectedSid/);
+  assert.match(uiTest, /WindowsIdentity[.]GetCurrent\(\)/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_RUNNING_AS_WRONG_SID/);
+  assert.match(uiTest, /E_UI_ACCEPTANCE_ADMINISTRATOR_TOKEN_REFUSED/);
+  const upload = workflow.jobs['portable-acceptance'].steps.find(s =>
+    s.id === 'egui_installed_uia3_evidence');
+  assert.ok(upload, 'mandatory pinned evidence step missing');
+  assert.ok(upload.with.path.includes('egui-installed-uia3.trx'));
+  assert.ok(upload.with.path.includes('egui-managed-uia3.trx'));
+});
+test('protected managed UI acceptance initializes distinct owned stdout and stderr before starting the limited SID', async () => {
+  const runner = await readFile(resolve(root, 'test/security/windows-installer-acceptance-runner.ps1'), 'utf8');
+  const stdout = "$managedStdout = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '-managed.out')";
+  const stderr = "$managedStderr = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '-managed.err')";
+  const launch = runner.indexOf("$script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'");
+  assert.ok(launch > 0, 'managed UI acceptance phase must exist');
+  assert.ok(runner.includes(stdout), 'dedicated managed stdout must be initialized');
+  assert.ok(runner.includes(stderr), 'dedicated managed stderr must be initialized');
+  assert.ok(runner.indexOf(stdout) < launch && runner.indexOf(stderr) < launch,
+    'managed stream files must be initialized before use under StrictMode');
+  assert.match(runner, /-RedirectStandardOutput \$managedStdout -RedirectStandardError \$managedStderr/);
+  assert.ok(runner.includes('foreach ($path in @($stage, $stdout, $stderr, $managedStdout, $managedStderr))'),
+    'both owned managed stream files must be retired in the existing cleanup');
 });
