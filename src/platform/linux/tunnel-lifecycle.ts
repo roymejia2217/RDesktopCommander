@@ -479,6 +479,37 @@ async function ensureUserDirectory(home: string, create = true): Promise<void> {
   }
 }
 
+// Request empty properties explicitly. systemd prints Job= for no job and
+// Job=<id> for pending work. Missing evidence must not authorize activation.
+async function requireIdleManagerUnit(systemctl: (args: readonly string[]) => Promise<string>) {
+  const job = await systemctl(['show', LINUX_TUNNEL_UNIT, '--property=Job', '--all', '--no-pager']);
+  if (job !== 'Job=\n' && job !== 'Job=') {
+    throw Object.assign(new Error('Linux tunnel manager job is pending or unverified.'),
+      { code: 'E_TUNNEL_JOB_UNVERIFIED' });
+  }
+}
+
+// One observation after dispatch. Do not replay an uncertain mutation or
+// remove a registration while its stop may still be in progress.
+async function verifyLocalTransition(
+  systemctl: (args: readonly string[]) => Promise<string>,
+  target: 'running' | 'stopped',
+): Promise<void> {
+  const expected = target === 'running'
+    ? ['ActiveState=active', 'UnitFileState=enabled', 'Job=']
+    : ['ActiveState=inactive', 'UnitFileState=disabled', 'Job='];
+  try {
+    const result = await systemctl(['show', LINUX_TUNNEL_UNIT, '--property=ActiveState',
+      '--property=UnitFileState', '--property=Job', '--all', '--no-pager']);
+    const lines = (result.endsWith('\n') ? result.slice(0, -1) : result).split('\n');
+    if (lines.length === expected.length && expected.every(value => lines.includes(value))) return;
+  } catch {
+    // The command may already have taken effect. Never forward provider output.
+  }
+  throw Object.assign(new Error('Linux tunnel operation outcome could not be verified.'),
+    { code: 'E_TUNNEL_OUTCOME_UNVERIFIED' });
+}
+
 // Parse the manager's exact two-property response once. A regex presence
 // check could accept contradictory or duplicated state declarations and
 // wrongly report health or authorize try-restart.
@@ -803,8 +834,12 @@ export async function runLinuxTunnelCommand(
       await assertTrustedLoadedUnit(home, systemctl);
     }
     if (action === 'start') {
+      await requireIdleManagerUnit(systemctl);
       await recheckUnit();
-      await systemctl(['enable', '--now', unit]);
+      // A conflicting stop can arrive after preflight. Ask the manager to
+      // reject a conflicting job instead of replacing it at dispatch.
+      await systemctl(['enable', '--now', '--job-mode=fail', unit]);
+      await verifyLocalTransition(systemctl, 'running');
     } else if (action === 'restart') {
       // First reject an inactive/disabled unit; also use try-restart so
       // the systemd manager cannot revive a unit stopped after this check.
@@ -814,10 +849,13 @@ export async function runLinuxTunnelCommand(
         throw new RejectedLinuxTunnelLifecycleError('E_TUNNEL_RESTART_NOT_ACTIVE');
       }
       // A successful restart does not establish remote control-plane readiness.
+      await requireIdleManagerUnit(systemctl);
       await recheckUnit();
-      await systemctl(['try-restart', unit]);
+      await systemctl(['try-restart', '--job-mode=fail', unit]);
+      await verifyLocalTransition(systemctl, 'running');
     } else if (action === 'stop' || action === 'uninstall') {
       await systemctl(['disable', '--now', unit]);
+      await verifyLocalTransition(systemctl, 'stopped');
       if (action === 'uninstall') {
         await recheckUnit();
         await unlink(unitPath(home));

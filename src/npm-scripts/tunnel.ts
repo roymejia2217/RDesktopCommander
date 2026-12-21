@@ -583,6 +583,10 @@ function tunnelCliFailureCode(error: unknown): string {
             return 'E_TUNNEL_SUBPROCESS_TERMINATED: external command terminated';
         case 'E_TUNNEL_SUBPROCESS_OUTPUT_LIMIT':
             return 'E_TUNNEL_SUBPROCESS_OUTPUT_LIMIT: external command exceeded output limit';
+        case 'E_TUNNEL_JOB_UNVERIFIED':
+            return 'E_TUNNEL_JOB_UNVERIFIED: pending or unreadable service job, activation withheld';
+        case 'E_TUNNEL_OUTCOME_UNVERIFIED':
+            return 'E_TUNNEL_OUTCOME_UNVERIFIED: check the service state before retrying';
         case 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED':
             return 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED: effective systemd unit is not trusted';
         case 'E_TUNNEL_RESTART_NOT_ACTIVE':
