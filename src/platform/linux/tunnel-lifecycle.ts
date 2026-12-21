@@ -111,7 +111,7 @@ function requireLinux(deps: LinuxTunnelDependencies): void {
   }
 }
 
-function parseOptions(args: readonly string[]): { executable: string; profileDir: string; profile: string } {
+export function parseLinuxTunnelOptions(args: readonly string[]): { executable: string; profileDir: string; profile: string } {
   let executable: string | undefined;
   let profileDir: string | undefined;
   let profile: string | undefined;
@@ -788,7 +788,7 @@ export async function runLinuxTunnelCommand(
   const managerEnvironment = await systemctl(['show-environment']);
   const unit = LINUX_TUNNEL_UNIT;
   if (action === 'install' || action === 'doctor') {
-    const parsed = parseOptions(options);
+    const parsed = parseLinuxTunnelOptions(options);
     // Preserve the existing HOME-ancestor denial before validating a
     // profile nested below it. This preflight does not create any unit.
     if (action === 'install') await assertTrustedHomeAncestors(home);

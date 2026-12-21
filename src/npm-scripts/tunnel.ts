@@ -627,8 +627,8 @@ export async function runTunnel(
         }
         try {
             // Import only on Linux: Windows lifecycle and existing tests remain untouched.
-            const { runLinuxTunnelCommand } = await import('../platform/linux/tunnel-lifecycle.js');
-            const result = await runLinuxTunnelCommand(expandBundledTunnelArguments(args, platform), { platform });
+            const { runLinuxTunnelCli } = await import('../platform/linux/tunnel-operation.js');
+            const result = await runLinuxTunnelCli(expandBundledTunnelArguments(args, platform));
             console.log(JSON.stringify(result.action === 'overview' ? result.overview : result, null, 2));
             if (result.action === 'status' &&
                 (!result.status?.active || !result.status.enabled || !result.status.healthy ||

@@ -2,11 +2,14 @@
 // independently restored portable candidate. Uses a deterministic synthetic
 // tunnel client: does NOT authenticate to the production control plane.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { on, once } from 'node:events';
+import { watch } from 'node:fs';
+import { createServer } from 'node:net';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 if (process.platform !== 'linux' || process.getuid?.() === 0) {
@@ -46,25 +49,34 @@ await assert.rejects(lstat(unitFile), { code: 'ENOENT' },
 const workspace = await mkdtemp(join(userHome, '.jdc-ci-user-unit-'));
 const profile = join(workspace, 'profile.yaml');
 const bin = join(workspace, 'synthetic-tunnel-client');
+const doctorSocket = join(workspace, 'doctor.sock');
+const operation = 'r-desktop-commander-operation.service';
 const runUnit = (args) => execFileSync('systemctl', ['--user', ...args], {
   encoding: 'utf8', timeout: 10000, maxBuffer: 65536,
 }).trim();
 const fake = [
   '#!' + runtime,
   "import { join } from 'node:path';",
+  "import { existsSync } from 'node:fs';",
+  "import { createConnection } from 'node:net';",
   'const args = process.argv.slice(2);',
-  "if (args[0] === 'doctor') process.exit(0);",
-  "if (args[0] === 'profiles' && args[1] === 'list') {",
+  "if (args[0] === 'doctor') {",
+  "  const gate = join(args[args.indexOf('--profile-dir') + 1], 'doctor.sock');",
+  "  if (!existsSync(gate)) process.exit(0);",
+  "  const socket = createConnection(gate);",
+  "  socket.once('data', data => process.exit(data.toString() === '1' ? 0 : 2));",
+  "  socket.once('end', () => process.exit(2));",
+  "} else if (args[0] === 'profiles' && args[1] === 'list') {",
   "  const i = args.indexOf('--profile-dir');",
   "  if (i < 0 || !args[i + 1]) process.exit(2);",
   "  process.stdout.write(JSON.stringify([{ name: 'ci', path: join(args[i + 1], 'profile.yaml') }]));",
   '  process.exit(0);',
   '}',
-  "if (args[0] === 'health') {",
+  "else if (args[0] === 'health') {",
   "  process.stdout.write(JSON.stringify({result:'ok',healthz:{ok:true},readyz:{ok:true},control_plane_poll:{ok:true}}));",
   '  process.exit(0);',
   '}',
-  "if (args[0] === 'run') { setInterval(() => {}, 1000); }",
+  "else if (args[0] === 'run') { setInterval(() => {}, 1000); }",
   'else process.exit(2);',
   '',
 ].join('\n');
@@ -80,6 +92,65 @@ const pid = () => {
 };
 
 let installed = false;
+
+// The real manager must keep the operation exclusive after its caller dies.
+// The doctor gate is confined to the disposable synthetic client's directory.
+async function installAcrossCallerDeath(options) {
+  const server = createServer();
+  server.maxConnections = 1;
+  const listening = once(server, 'listening');
+  server.listen(doctorSocket);
+  await listening;
+  const caller = spawn(runtime, [entrypoint, 'tunnel', ...options], {
+    stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' },
+  });
+  const exited = once(caller, 'exit');
+  let gate;
+  let watcher;
+  try {
+    [gate] = await Promise.race([
+      once(server, 'connection', { signal: AbortSignal.timeout(8000) }),
+      exited.then(() => assert.fail('Install exited before reaching the doctor gate')),
+    ]);
+    const property = key => runUnit(['show', operation, '--property=' + key, '--value']);
+    const invocation = property('InvocationID');
+    const worker = Number(property('MainPID'));
+    assert.match(invocation, /^[a-f0-9]{32}$/);
+    assert.ok(Number.isSafeInteger(worker) && worker > 0 && worker !== caller.pid);
+    const fragment = property('FragmentPath');
+    assert.equal(fragment, join('/run/user', String(process.getuid()), 'systemd/transient', operation));
+    watcher = watch(dirname(fragment));
+    const changes = on(watcher, 'change', { signal: AbortSignal.timeout(20000) });
+    try {
+      assert.ok(caller.kill('SIGKILL'));
+      assert.deepEqual(await exited, [null, 'SIGKILL']);
+      assert.match(executeCli(['start'], 1).error, /E_TUNNEL_OUTCOME_UNVERIFIED/);
+      assert.equal(property('InvocationID'), invocation, 'Competing action displaced the owner');
+      assert.equal(Number(property('MainPID')), worker);
+      await assert.rejects(lstat(unitFile), { code: 'ENOENT' });
+    } finally {
+      // --collect unlinks the transient fragment when the manager releases
+      // the operation. Observe that event instead of sampling its status.
+      gate.end('1');
+      for await (const [event, name] of changes) {
+        if (event === 'rename' && name === operation) break;
+      }
+      installed = (await lstat(unitFile)).isFile();
+      assert.equal(installed, true);
+      await assert.rejects(lstat(fragment), { code: 'ENOENT' });
+      assert.throws(() => process.kill(worker, 0), { code: 'ESRCH' });
+    }
+    const state = runUnit(['show', LINUX_TUNNEL_UNIT, '--property=Job',
+      '--property=ActiveState', '--property=UnitFileState', '--all', '--no-pager']);
+    assert.deepEqual(state.split('\n').sort(), ['ActiveState=inactive', 'Job=', 'UnitFileState=disabled']);
+  } finally {
+    watcher?.close();
+    gate?.destroy();
+    await new Promise(resolve => server.close(resolve));
+    if (caller.exitCode === null && caller.signalCode === null) caller.kill('SIGKILL');
+  }
+}
+
 try {
   runUnit(['show-environment']);
   await writeFile(bin, fake, { mode: 0o700, flag: 'wx' });
@@ -93,6 +164,10 @@ try {
     { action: 'doctor', unit: LINUX_TUNNEL_UNIT });
   await assert.rejects(lstat(unitFile), { code: 'ENOENT' },
     'Pre-install doctor must not create the unit');
+  await installAcrossCallerDeath(options);
+  assert.deepEqual(executeCli(['uninstall']), { action: 'uninstall', unit: LINUX_TUNNEL_UNIT });
+  installed = false;
+  await assert.rejects(lstat(unitFile), { code: 'ENOENT' });
   assert.deepEqual(executeCli(options), { action: 'install', unit: LINUX_TUNNEL_UNIT });
   installed = true;
   assert.equal((await lstat(unitFile)).mode & 0o077, 0, 'Unit permissions must be private');

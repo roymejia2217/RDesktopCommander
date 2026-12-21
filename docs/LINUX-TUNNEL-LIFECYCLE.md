@@ -4,7 +4,7 @@
 does not install a service on a development host and does not authorize
 processing protected or confidential documents.
 
-The JDC CLI exposes `node dist/index.js tunnel doctor|install|start|stop|restart|status|diagnose|uninstall`
+The RDC CLI exposes `node dist/index.js tunnel doctor|install|start|stop|restart|status|diagnose|uninstall`
 on Linux. It uses **official `systemctl --user`**, without an intermediate
 shell, hand-rolled watchdog, root service or privileged system directory.
 The user must supply the already-installed official tunnel-client absolute
@@ -13,6 +13,24 @@ preflight verifies the existing user manager, binary and profile without
 creating a JDC unit. Install invokes
 `tunnel-client doctor --profile-dir ... --profile ... --explain` before any
 filesystem mutation. No profile secrets or tokens are copied into the unit.
+
+### Concurrent operations and interrupted clients
+
+Install, start, restart, stop and uninstall share one transient user service,
+`r-desktop-commander-operation.service`. The CLI requires systemd 254 or newer
+with `systemd-run --user`, a working user bus and the account's normal HOME.
+The worker checks the manager's invocation ID and main PID, then performs
+the existing ownership checks inside that service. The manager retains the
+operation until its control group exits. A competing request cannot replace it.
+The operation has a 60-second runtime limit and a five-second stop timeout.
+
+If the CLI disconnects, execution can still complete. Inspect the operation
+with `systemctl --user status r-desktop-commander-operation.service` and check
+`tunnel status` before attempting a new command. No automatic retry is made.
+A pending job blocks activation. Emergency stop can still be requested when
+the tunnel is degraded, but cannot preempt another operation. Direct external
+systemctl commands and malicious processes under the same UID are outside
+the coordination contract. A manager crash can leave a partial change.
 
 The service unit is stored at
 `~/.config/systemd/user/r-desktop-commander-tunnel.service` and created
@@ -225,8 +243,9 @@ main unit file. `stop` and `uninstall` therefore require a regular
 user-owned, non-group/world-writable service file with the exact JDC
 management marker, **without trusting or executing any modified ExecStart
 directives**. An unrelated unit or link is never deleted by this contract.
-Both recovery operations invoke only `systemctl --user disable --now`; the
-uninstall then removes the owned unit and reloads the manager. Foreign
+Both recovery operations request `systemctl --user disable --now` and require
+inactive, disabled and no pending job. Uninstall rechecks the file identity
+before removing the owned unit and reloading the manager. Foreign
 drop-in files are deliberately not deleted without independent ownership
 verification, and will still be rejected by the effective-unit check.
 
