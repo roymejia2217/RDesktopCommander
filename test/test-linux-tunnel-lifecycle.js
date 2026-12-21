@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -820,4 +820,86 @@ test('Linux no user systemd session must fail before writing a service', {
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('Linux refuses a substituted unit across manager observations and preserves replacement files', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'rdc-unit-fence-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
+  const replacement = path.join(home, 'replacement.service');
+  const client = path.join(home, 'tunnel-client');
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(client, 'fixture only', { mode: 0o700 });
+  const content = buildLinuxTunnelUnit(client, home, 'ci');
+  for (const [action, change] of [
+    ['start', 'redirect'], ['start', 'replace'], ['restart', 'modify'], ['uninstall', 'replace'],
+  ]) {
+    await rm(file, { force: true });
+    await writeFile(file, content, { mode: 0o600 });
+    await writeFile(replacement, content, { mode: 0o600 });
+    const mutations = [];
+    let changed = false;
+    const run = async (bin, args) => {
+      assert.equal(bin, 'systemctl');
+      if (args[1] === 'show-environment') return '';
+      const metadata = args.includes('--property=FragmentPath');
+      if (args[1] !== 'show') mutations.push(args[1]);
+      if ((action === 'start' && metadata) || (action === 'restart' && !metadata) ||
+          (action === 'uninstall' && args[1] === 'disable')) {
+        if (change === 'modify') {
+          await writeFile(file, content.replace('RestartSec=10s', 'RestartSec=20s'));
+        } else if (change === 'redirect') {
+          await rm(file);
+          await symlink(replacement, file);
+        } else {
+          await rename(replacement, file);
+        }
+        changed = true;
+      }
+      if (metadata) return 'FragmentPath=' + (change === 'redirect' ? replacement : file) +
+        '\nDropInPaths=\nLoadState=loaded\nNeedDaemonReload=no\n';
+      return 'ActiveState=active\nUnitFileState=enabled\n';
+    };
+    await assert.rejects(runLinuxTunnelCommand([action], { home, run }), error => {
+      assert.equal(error.code, 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED');
+      assert.ok(!error.message.includes(home));
+      return true;
+    }, action + '/' + change);
+    assert.ok(changed, 'must reach the planned substitution');
+    assert.deepEqual(mutations, action === 'uninstall' ? ['disable'] : []);
+    if (action === 'uninstall') assert.equal(await readFile(file, 'utf8'), content);
+  }
+});
+
+test('Linux recovery rejects aliases and excessive managed unit input before dispatch', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'rdc-unit-read-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const other = path.join(home, 'other.service');
+  const clean = buildLinuxTunnelUnit('/usr/bin/tunnel-client', home, 'ci');
+  await writeFile(other, clean, { mode: 0o600 });
+  const calls = [];
+  const run = async (_bin, args) => { calls.push(args[1]); return ''; };
+  for (const place of [
+    () => link(other, file),
+    () => symlink(other, file),
+    () => writeFile(file, clean + 'x'.repeat(65536), { mode: 0o600 }),
+  ]) {
+    await place();
+    for (const action of ['stop', 'uninstall']) {
+      await assert.rejects(runLinuxTunnelCommand([action], { home, run }), error => {
+        assert.equal(error.code, 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED');
+        assert.ok(!error.message.includes(home));
+        return true;
+      });
+    }
+    await rm(file);
+  }
+  assert.deepEqual(calls, Array(6).fill('show-environment'));
+  assert.equal(await readFile(other, 'utf8'), clean);
 });
