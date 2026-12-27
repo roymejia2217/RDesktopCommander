@@ -417,9 +417,10 @@ test('Debian package uses declarative nFPM, not custom dpkg assembly', async () 
   assert.match(config, /postinstall: \.\/packaging\/linux\/scripts\/postinst/);
   assert.match(config, /preremove: \.\/packaging\/linux\/scripts\/prerm/);
   assert.match(config, /postremove: \.\/packaging\/linux\/scripts\/postrm/);
-  assert.doesNotMatch(config, /preinstall:|curl .*\| *sh/);
+  assert.match(config, /preinstall: \.\/packaging\/linux\/scripts\/preinst/);
+  assert.doesNotMatch(config, /curl .*\| *sh/);
   assert.match(config, /dst: \/opt\/r-desktop-commander\/rdc-linux-enrollment/);
-  for (const hook of ['postinst', 'prerm', 'postrm']) {
+  for (const hook of ['preinst', 'postinst', 'prerm', 'postrm']) {
     const script = await readFile(resolve(root, 'packaging/linux/scripts', hook), 'utf8');
     assert.match(script, /^#!\/bin\/sh\nset -eu/);
     assert.doesNotMatch(script, /curl|wget|sudo|rm\s+-rf/);

@@ -65,6 +65,20 @@ enum Presentation {
     NoInstallation,
 }
 
+// Background connection checks must not erase the last local observation
+// or make an unconfigured first-run form look indefinitely busy.
+fn replace_with_loading(screen: Screen, presentation: &Presentation) -> bool {
+    screen != Screen::ConnectionSetup || !matches!(presentation, Presentation::Snapshot { .. })
+}
+
+fn connection_guidance(value: &Overview) -> &'static str {
+    if value.platform == "linux" && value.reason() == "SERVICE_INACTIVE" {
+        "Tunnel not connected. Enter your tunnel ID and runtime API key, then select Connect."
+    } else {
+        guidance(value.reason())
+    }
+}
+
 // Show the age of the producer's observation, never the age of GUI receipt.
 // A timestamp ahead of the local clock is not an observation with age zero.
 fn observation_age_label(value: &Overview, now: OffsetDateTime) -> String {
@@ -166,7 +180,9 @@ impl OperatorApp {
         if self.receiver.is_some() {
             return;
         }
-        self.presentation = Presentation::Loading;
+        if replace_with_loading(self.screen, &self.presentation) {
+            self.presentation = Presentation::Loading;
+        }
         let (sender, receiver) = mpsc::sync_channel(1);
         let context = ctx.clone();
         std::thread::spawn(move || {
@@ -656,13 +672,15 @@ impl OperatorApp {
                     {
                         ui.label("Local tunnel is healthy and OpenAI polling was observed. Create or verify the ChatGPT connector using the link above.");
                     } else {
-                        ui.label(guidance(value.reason()));
+                        ui.label(connection_guidance(value));
                     }
                 }
             }
             Presentation::Loading => {
-                ui.spinner();
-                ui.label("Checking the local tunnel...");
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking local setup. You can enter your credentials now.");
+                });
             }
             Presentation::NoInstallation => {
                 ui.label("Installation layout not found.");
@@ -949,6 +967,24 @@ mod tests {
             br#"{"kind":"tunnel_operator_overview_v1","platform":"win32","capabilities":"read_only","observedAt":"2026-11-06T15:00:00Z","taskRegistration":"observed","localHealth":"not_ready","mcpInitialize":"not_observed","toolDiscovery":"unverified","controlPlane":"unverified","remoteDelivery":"not_observed","verdict":{"state":"degraded","reasonCode":"LOCAL_NOT_READY"}}"#,
         )
         .expect("valid read-only fixture")
+    }
+
+    #[test]
+    fn connection_refresh_preserves_observation_and_first_run_instructions() {
+        let mut value = sample();
+        value.platform = "linux".into();
+        value.verdict.reason_code = "SERVICE_INACTIVE".into();
+        assert!(connection_guidance(&value).contains("select Connect"));
+        let snapshot = Presentation::Snapshot {
+            value: Box::new(value),
+            received: Instant::now(),
+        };
+        assert!(!replace_with_loading(Screen::ConnectionSetup, &snapshot));
+        assert!(replace_with_loading(Screen::Overview, &snapshot));
+        assert!(replace_with_loading(
+            Screen::ConnectionSetup,
+            &Presentation::NoInstallation
+        ));
     }
 
     #[test]

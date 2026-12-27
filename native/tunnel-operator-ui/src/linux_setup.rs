@@ -140,6 +140,15 @@ enum EnrollmentState {
     Unverified,
 }
 
+fn disconnect_eligible(configured: bool, state: Option<EnrollmentState>) -> bool {
+    state != Some(EnrollmentState::Waiting)
+        && (configured
+            || matches!(
+                state,
+                Some(EnrollmentState::LocalStarted | EnrollmentState::Unverified)
+            ))
+}
+
 fn result_from(line: &str, code: Option<i32>) -> EnrollmentState {
     match (line, code) {
         ("state=local_service_started_remote_unverified\n", Some(0)) => {
@@ -368,10 +377,9 @@ impl LinuxSetup {
         if configured {
             ui.weak("A local connection is already configured. Disconnect before replacing credentials.");
         }
-        let waiting = self.state == Some(EnrollmentState::Waiting);
         if ui
             .add_enabled(
-                !waiting,
+                disconnect_eligible(configured, self.state),
                 egui::Button::new("Disconnect and remove local credentials"),
             )
             .clicked()
@@ -430,6 +438,25 @@ impl LinuxSetup {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fresh_install_does_not_offer_disconnect_but_uncertain_state_can_recover() {
+        assert!(!disconnect_eligible(false, None));
+        assert!(!disconnect_eligible(
+            false,
+            Some(EnrollmentState::Disconnected)
+        ));
+        assert!(!disconnect_eligible(true, Some(EnrollmentState::Waiting)));
+        assert!(disconnect_eligible(true, None));
+        assert!(disconnect_eligible(
+            false,
+            Some(EnrollmentState::Unverified)
+        ));
+        assert!(disconnect_eligible(
+            false,
+            Some(EnrollmentState::LocalStarted)
+        ));
+    }
+
     use super::*;
     #[test]
     fn secret_buffer_only_exposes_mask_to_egui_and_zeroizes_deleted_bytes() {

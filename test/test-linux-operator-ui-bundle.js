@@ -103,7 +103,7 @@ test('Debian UI packaging uses pinned overlay provenance, desktop launcher and u
   assert.match(wf, /--check-installation/);
   assert.match(wf, /dpkg -r r-desktop-commander/);
   assert.doesNotMatch(wf, /gh release upload|npm publish/);
-  assert.deepEqual(Object.keys(spec.scripts).sort(), ["postinstall", "postremove", "preremove"]);
+  assert.deepEqual(Object.keys(spec.scripts).sort(), ["postinstall", "postremove", "preinstall", "preremove"]);
   assert.doesNotMatch(nfpm, /systemctl|curl .*\| *sh/);
   assert.match(native, /--bin rdc-linux-enrollment/);
   assert.match(wf, /needs.linux-operator-ui.outputs.enrollment_sha256/);

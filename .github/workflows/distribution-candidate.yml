@@ -548,8 +548,7 @@ jobs:
           controls="$RUNNER_TEMP/rdc-deb-control"
           test ! -e "$controls"
           dpkg-deb -e "$deb" "$controls"
-          test ! -e "$controls/preinst"
-          for hook in postinst prerm postrm; do
+          for hook in preinst postinst prerm postrm; do
             if ! cmp "packaging/linux/scripts/$hook" "$controls/$hook"; then
               echo 'Debian package has unreviewed maintainer hooks' >&2
               exit 1
@@ -594,6 +593,22 @@ jobs:
           apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkexec
+          # GitHub-hosted Ubuntu images may deliberately make /opt 0777.
+          # Never change user machines or weaken RDC's installed custody.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /opt && test ! -L /opt
+          test "$(stat -c '%u' /opt)" = 0
+          test ! -e /opt/r-desktop-commander && test ! -L /opt/r-desktop-commander
+          opt_mode="$(stat -c '%a' /opt)"
+          if (( 8#$opt_mode & 022 )); then
+            # Prove the real package preinst denies the unsafe host first.
+            if sudo sh "$controls/preinst" install; then
+              echo 'Unsafe /opt unexpectedly admitted' >&2
+              exit 1
+            fi
+            sudo chmod go-w /opt
+          fi
+          sudo sh "$controls/preinst" install
           if ! sudo dpkg -i "$deb"; then
             # Disposable runner: bounded package paths and unit metadata only.
             namei -l /opt/r-desktop-commander/rdc-linux-enrollment /opt/r-desktop-commander/runtime/node /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/sysusers.d/rdc-tunnel-provider.conf /run || true

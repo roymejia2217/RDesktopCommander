@@ -22,6 +22,7 @@ depends:
   - passwd
   - coreutils
 scripts:
+  preinstall: ./packaging/linux/scripts/preinst
   postinstall: ./packaging/linux/scripts/postinst
   preremove: ./packaging/linux/scripts/prerm
   postremove: ./packaging/linux/scripts/postrm
