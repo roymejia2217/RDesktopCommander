@@ -125,7 +125,7 @@ fn trusted_root_file(path: &Path) -> bool {
     true
 }
 
-fn available(layout: Option<&InstalledLayout>) -> bool {
+pub(crate) fn available(layout: Option<&InstalledLayout>) -> bool {
     layout.is_some_and(|layout| layout.root == Path::new(ROOT))
         && trusted_root_file(Path::new(HELPER))
         && trusted_root_file(Path::new("/usr/bin/pkexec"))

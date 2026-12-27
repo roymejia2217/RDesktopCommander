@@ -150,6 +150,10 @@ impl OperatorApp {
             #[cfg(target_os = "linux")]
             linux_setup: linux_setup::LinuxSetup::default(),
         };
+        #[cfg(target_os = "linux")]
+        if linux_setup::available(app.layout.as_ref()) {
+            app.screen = Screen::ConnectionSetup;
+        }
         app.refresh(ctx);
         app
     }
@@ -646,7 +650,14 @@ impl OperatorApp {
                 if snapshot_stale(value, received.elapsed(), OffsetDateTime::now_utc()) {
                     ui.label("Local evidence is stale. Refresh to check again.");
                 } else {
-                    ui.label(guidance(value.reason()));
+                    if value.platform == "linux"
+                        && value.local_health == "ready"
+                        && value.control_plane == "none"
+                    {
+                        ui.label("Local tunnel is healthy and OpenAI polling was observed. Create or verify the ChatGPT connector using the link above.");
+                    } else {
+                        ui.label(guidance(value.reason()));
+                    }
                 }
             }
             Presentation::Loading => {
@@ -781,10 +792,10 @@ fn guidance(reason: &str) -> &'static str {
             "Tunnel task observed; client provenance unverified. Client-backed checks unavailable."
         }
         "SERVICE_STATUS_UNAVAILABLE" => {
-            "Tunnel service status unavailable. Check your user systemd service."
+            "Tunnel service status unavailable. Check the installed tunnel service."
         }
         "SERVICE_INACTIVE" => "Tunnel service is inactive. No remote availability is verified.",
-        "SERVICE_NOT_ENABLED" => "Tunnel service is not enabled for this user.",
+        "SERVICE_NOT_ENABLED" => "Tunnel service is not enabled.",
         "LOCAL_DIAGNOSTICS_UNAVAILABLE" => "Local diagnostics unavailable. Check the client.",
         "LOCAL_EVIDENCE_CONFLICT" => "Local checks conflict. Status is unverified.",
         "REMOTE_ROUND_TRIP_UNVERIFIED" => "Local checks passed. Remote request not verified.",
@@ -803,6 +814,14 @@ impl eframe::App for OperatorApp {
         {
             if self.linux_setup.collect() {
                 self.refresh(&context);
+            }
+            if self.screen == Screen::ConnectionSetup
+                && linux_setup::available(self.layout.as_ref())
+            {
+                if matches!(&self.presentation, Presentation::Snapshot { received, .. } if received.elapsed() >= Duration::from_secs(5))
+                {
+                    self.refresh(&context);
+                }
             }
             if self.screen != Screen::ConnectionSetup {
                 self.linux_setup.clear_secret();

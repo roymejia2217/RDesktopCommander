@@ -33,7 +33,9 @@ cleanup() {
   set +e
   if (( units_created )); then
     sudo systemctl stop "$unit" || status=1
-    sudo systemctl stop 'rdc-mcp-relay@*.service' || status=1
+    while read -r instance _; do
+      [[ -z $instance ]] || sudo systemctl stop "$instance" || status=1
+    done < <(systemctl list-units --type=service --state=active,activating,deactivating --no-legend --plain 'rdc-mcp-relay@*.service')
     sudo rm -f "$dropin/10-fixture.conf" || status=1
     if [[ -d "$dropin" ]]; then sudo rmdir "$dropin" || status=1; fi
     sudo systemctl daemon-reload || status=1

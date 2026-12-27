@@ -665,15 +665,15 @@ jobs:
           git -C "$upstream" checkout --detach FETCH_HEAD
           test "$(git -C "$upstream" rev-parse HEAD)" = 714f2d67844b660af25754f1d19b0360b346b13b
           mkdir "$upstream/testsupport/jdcmanagedacceptance"
-          cp test/security/managed_tunnel_plane_test.go test/security/managed_tunnel_e2e_test.go "$upstream/testsupport/jdcmanagedacceptance/"
+          cp test/security/managed_tunnel_plane_test.go test/security/managed_tunnel_e2e_test.go test/security/split_tunnel_e2e_test.go "$upstream/testsupport/jdcmanagedacceptance/"
           export JDC_MANAGED_TUNNEL_ACCEPTANCE=1
           export JDC_ACCEPTANCE_SOURCE_ROOT="$GITHUB_WORKSPACE"
           export GOTOOLCHAIN=local
           (
             cd "$upstream"
-            go test -mod=readonly -count=1 -timeout=4m -json ./testsupport/jdcmanagedacceptance
+            go test -mod=readonly -count=1 -timeout=6m -json ./testsupport/jdcmanagedacceptance
           ) | tee "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
-          jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and any(.[]; .Action == "pass" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip") and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
           # Exercise removal of real local registration, synthetic protected
           # credential and dedicated state, not only an unused package.
           envelope=/etc/rdc/tunnel
