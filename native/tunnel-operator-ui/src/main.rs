@@ -22,6 +22,7 @@ use time::OffsetDateTime;
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Screen {
     Overview,
+    ConnectionSetup,
     ComputerUse,
     Diagnose,
     Appearance,
@@ -548,6 +549,12 @@ impl OperatorApp {
             {
                 self.screen = Screen::Overview;
             }
+            if ui
+                .selectable_label(self.screen == Screen::ConnectionSetup, "Connection setup")
+                .clicked()
+            {
+                self.screen = Screen::ConnectionSetup;
+            }
             if cfg!(windows)
                 && ui
                     .selectable_label(self.screen == Screen::ComputerUse, "Computer Use")
@@ -593,6 +600,48 @@ impl OperatorApp {
         }
         ui.add_space(10.0);
         ui.separator();
+    }
+
+    fn show_connection_setup(&self, ui: &mut egui::Ui) {
+        ui.heading("Connect to ChatGPT");
+        ui.label("Create the tunnel and runtime key in your OpenAI account.");
+        ui.add_space(12.0);
+
+        for (label, url, detail) in CONNECTION_SETUP_LINKS {
+            ui.hyperlink_to(label, url);
+            ui.label(detail);
+            ui.add_space(8.0);
+        }
+
+        ui.separator();
+        ui.add_space(8.0);
+        ui.heading("Local configuration");
+        ui.label(
+            "This build does not support secure credential entry or starting the tunnel from Settings.",
+        );
+        ui.label("Do not paste an API key into ChatGPT, a support message, or a command line.");
+        ui.add_space(8.0);
+        match &self.presentation {
+            Presentation::Snapshot { value, received } => {
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+                if snapshot_stale(value, received.elapsed(), OffsetDateTime::now_utc()) {
+                    ui.label("Local evidence is stale. Refresh to check again.");
+                } else {
+                    ui.label(guidance(value.reason()));
+                }
+            }
+            Presentation::Loading => {
+                ui.spinner();
+                ui.label("Checking the local tunnel...");
+            }
+            Presentation::NoInstallation => {
+                ui.label("Installation layout not found.");
+            }
+            Presentation::Failed(reason) => {
+                ui.label(reason.display());
+            }
+        }
+        ui.weak("Remote MCP delivery is not verified by this page.");
     }
 
     fn show_snapshot(&self, ui: &mut egui::Ui, value: &Overview, received: Instant) {
@@ -645,10 +694,32 @@ impl OperatorApp {
             ui.weak("This view cannot confirm remote desktop access.");
         } else {
             ui.heading("Next step");
-            ui.label("See Diagnostics for local tunnel evidence.");
+            ui.label(
+                "Open Connection setup to find the provider settings, or Diagnostics for local evidence.",
+            );
         }
     }
 }
+// Only fixed official destinations. No URL or credential supplied by a profile,
+// backend response or clipboard is interpolated into browser navigation.
+const CONNECTION_SETUP_LINKS: [(&str, &str, &str); 3] = [
+    (
+        "Create or manage your tunnel",
+        "https://platform.openai.com/settings/organization/tunnels",
+        "Select the OpenAI organization that owns your tunnel.",
+    ),
+    (
+        "Create a runtime API key",
+        "https://platform.openai.com/settings/organization/api-keys",
+        "Use a runtime key with the required permissions, not an admin API key.",
+    ),
+    (
+        "Open ChatGPT connector settings",
+        "https://chatgpt.com/#settings/Connectors",
+        "Only configure or test the connector while the tunnel is running.",
+    ),
+];
+
 fn evidence_row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(label);
     ui.monospace(value);
@@ -705,6 +776,8 @@ impl eframe::App for OperatorApp {
             self.appearance.show(ui);
         } else if self.screen == Screen::ComputerUse {
             self.show_computer(ui, &context);
+        } else if self.screen == Screen::ConnectionSetup {
+            self.show_connection_setup(ui);
         } else {
             match &self.presentation {
                 Presentation::Loading => {
@@ -865,6 +938,21 @@ mod tests {
             observation_age_label(&value, future),
             "Observation age: unavailable (future timestamp)"
         );
+    }
+
+    #[test]
+    fn connection_setup_links_are_fixed_official_destinations() {
+        let destinations = CONNECTION_SETUP_LINKS.map(|(_, url, _)| url);
+        assert_eq!(
+            destinations,
+            [
+                "https://platform.openai.com/settings/organization/tunnels",
+                "https://platform.openai.com/settings/organization/api-keys",
+                "https://chatgpt.com/#settings/Connectors",
+            ]
+        );
+        assert!(CONNECTION_SETUP_LINKS[1].2.contains("not an admin API key"));
+        assert!(CONNECTION_SETUP_LINKS[2].2.contains("while the tunnel is running"));
     }
 
     #[test]

@@ -37,6 +37,13 @@ control-plane status, and genuine remote ChatGPT delivery are distinct.
 **Tunnel controls:** the tunnel page is read-only. It cannot start, stop,
 rotate credentials or modify the connected MCP runtime.
 
+**Connection setup:** the Settings navigation provides fixed official links
+for tunnel management, runtime API keys and ChatGPT connector settings. It
+reports the actual available local observation and explicitly does not accept
+credentials or start a service. This is a first-run navigation increment, not
+completion of #270; local credential entry and lifecycle controls remain
+blocked on the independent authorization and transactional backend gates.
+
 **Windows Computer Use:** the same egui window can inspect the fixed managed
 installation's local service state and request the native coordinator to
 prepare or remove its owned resources. An explicit UI confirmation precedes
