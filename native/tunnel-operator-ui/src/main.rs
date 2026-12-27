@@ -625,7 +625,7 @@ impl OperatorApp {
                 .hint_text("tunnel_…"),
         );
         if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
-            ui.label("Enter the tunnel ID without spaces.");
+            ui.label("Enter the tunnel ID beginning with tunnel_.");
         }
         ui.weak("The tunnel ID is kept in this window only and is not saved yet.");
         ui.label(
@@ -738,7 +738,7 @@ fn valid_tunnel_id(value: &str) -> bool {
         && value.len() <= 128
         && value
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn evidence_row(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -963,7 +963,8 @@ mod tests {
 
     #[test]
     fn tunnel_id_input_rejects_spaces_and_control_characters() {
-        assert!(valid_tunnel_id("tunnel_6b0553fbafe48191aeae12402e77aec7"));
+        assert!(valid_tunnel_id("tunnel_00000000000000000000000000000000"));
+        assert!(valid_tunnel_id("tunnel_fixture-id"));
         assert!(!valid_tunnel_id(""));
         assert!(!valid_tunnel_id("tunnel_id\n"));
         assert!(!valid_tunnel_id("tunnel id"));
