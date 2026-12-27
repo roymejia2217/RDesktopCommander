@@ -19,11 +19,20 @@ for platform-specific installable artifacts.
 - Debian amd64: **nFPM 2.48.0** reads packaging/linux/nfpm.yaml; its official
   release archive is SHA-256 pinned. An Ubuntu 24.04 runner validates the
   native package fields, package contents and dpkg install/remove cycle.
-  The .deb includes the separately verified read-only native Rust operator
-  GUI, a desktop-menu launcher and its font/hash license notices. A headless
+  The .deb includes the separately verified native Rust operator GUI, a
+  desktop-menu launcher, first-run connection setup and font/hash license
+  notices. A headless
   `--check-installation` verifies the installed Node backend contract but is
   **not** a Wayland/X11, screen reader or keyboard usability test.
-  Linux installs the protected split-principal systemd definitions and audited lifecycle hooks. The service remains disabled until local administrator-authorized connection setup.
+  Linux installs the protected split-principal systemd definitions and
+  audited lifecycle hooks. The service remains disabled until local
+  administrator-authorized connection setup in the GUI.
+  Before nFPM runs, the generator removes group/other write permissions
+  from the staging trees and rejects links and special files. It then checks
+  the actual Debian data archive for root ownership and non-writable custody
+  before any installation or artifact publication. This is build-time
+  normalization, independent of the developer's umask; the installer does
+  not weaken root custody or ask end users to correct packaged permissions.
   All three nFPM GUI overlay paths use per-entry `expand: true`, as required
   for source variables in `contents[].src`; a parsed-YAML regression test
   rejects missing expansion before an Ubuntu package build is attempted.
@@ -82,13 +91,15 @@ there is no fallback to a system-global binary or implicit download.
 A packaged binary is not proof against a same-principal file replacement,
 and installed service custody must still satisfy the platform-specific gates.
 
-Installation does **not** provision authentication, auto-create a tunnel,
-modify Scheduled Tasks/systemd units or restart a running client. The existing
-`jdc tunnel install --tunnel-client-bin <absolute-path> ...` and Linux lifecycle
-commands may target this executable explicitly. A future user-facing guided
-onboarding flow requires its own acceptance and security review; shipping this
-binary alone does not implement that flow. The active Windows host should
-transition only through a separately verified, reversible service cutover.
+Installation does **not** provision authentication or auto-create a tunnel.
+On Linux the package registers the protected systemd definitions, and the
+operator supplies their own tunnel ID and runtime key through the native
+GUI, then authorizes enrollment through the local OS. The earlier CLI
+commands remain available for separately managed profiles; they are not
+required for the intended Linux onboarding. Neither packaging nor local
+health alone proves remote ChatGPT connectivity. The active Windows host
+should transition only through a separately verified, reversible service
+cutover.
 
 Verification of release SHA-256 establishes correspondence with the pinned
 GitHub artifact, **not** independent publisher signature/provenance validation.

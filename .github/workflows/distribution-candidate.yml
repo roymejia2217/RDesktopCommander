@@ -490,6 +490,7 @@ jobs:
           "$RUNNER_TEMP/nfpm-2.48.0/nfpm" package --config packaging/linux/nfpm.yaml \
             --packager deb \
             --target "$JDC_INSTALLER_OUTPUT/UNPUBLISHED-jdc-installer-linux-x64.deb"
+          dpkg-deb --fsys-tarfile "$JDC_INSTALLER_OUTPUT/UNPUBLISHED-jdc-installer-linux-x64.deb" | python3 packaging/linux/verify-deb-custody.py
 
       - name: Set up pinned Go for upstream tunnel acceptance
         if: matrix.target == 'linux-x64'

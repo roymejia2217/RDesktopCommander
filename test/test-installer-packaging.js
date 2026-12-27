@@ -451,6 +451,41 @@ test('Linux package staging removes inherited group-write bits and refuses symli
   } finally { await rm(dir, {recursive: true, force: true}); }
 });
 
+test('Linux final Debian archive rejects unsafe custody independently of staging', {skip: process.platform !== 'linux'}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rdc-deb-custody-'));
+  try {
+    const script = resolve(root, 'packaging/linux/verify-deb-custody.py');
+    const fixture = join(dir, 'fixture.tar');
+    const generate = [
+      'import sys, tarfile',
+      'with tarfile.open(sys.argv[1], "w") as archive:',
+      '    entry = tarfile.TarInfo("opt/r-desktop-commander")',
+      '    entry.type = {"dir": tarfile.DIRTYPE, "file": tarfile.REGTYPE, "link": tarfile.SYMTYPE}[sys.argv[5]]',
+      '    entry.mode = int(sys.argv[2], 8)',
+      '    entry.uid = int(sys.argv[3])',
+      '    entry.gid = int(sys.argv[4])',
+      '    archive.addfile(entry)',
+    ].join('\n');
+    for (const [mode, uid, gid, kind, expected] of [
+      ['755', '0', '0', 'dir', 0],
+      ['644', '0', '0', 'file', 0],
+      ['775', '0', '0', 'dir', 1],
+      ['664', '0', '0', 'file', 1],
+      ['646', '0', '0', 'file', 1],
+      ['755', '1000', '0', 'dir', 1],
+      ['755', '0', '1000', 'dir', 1],
+      ['755', '0', '0', 'link', 1],
+    ]) {
+      const made = spawnSync('python3', ['-c', generate, fixture, mode, uid, gid, kind]);
+      assert.equal(made.status, 0, made.stderr.toString());
+      const verdict = spawnSync('python3', [script], {input: await readFile(fixture)});
+      assert.equal(verdict.status, expected, verdict.stderr.toString());
+    }
+    const workflow = await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8');
+    assert.ok(workflow.includes('| python3 packaging/linux/verify-deb-custody.py'));
+  } finally { await rm(dir, {recursive: true, force: true}); }
+});
+
 test('existing candidate workflow builds EXE and DEB without publishing release', async () => {
   const workflow = await readFile(resolve(root,'.github/workflows/distribution-candidate.yml'),'utf8');
   assert.match(workflow, /Verify installer provenance/);
