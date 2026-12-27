@@ -3,6 +3,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod appearance;
+#[cfg(target_os = "linux")]
+mod linux_setup;
 
 use appearance::Appearance;
 use eframe::egui;
@@ -115,6 +117,8 @@ struct OperatorApp {
     available_windows: Vec<WindowCandidate>,
     chosen_window: Option<usize>,
     tunnel_id: String,
+    #[cfg(target_os = "linux")]
+    linux_setup: linux_setup::LinuxSetup,
 }
 
 impl OperatorApp {
@@ -143,6 +147,8 @@ impl OperatorApp {
             available_windows: Vec::new(),
             chosen_window: None,
             tunnel_id: String::new(),
+            #[cfg(target_os = "linux")]
+            linux_setup: linux_setup::LinuxSetup::default(),
         };
         app.refresh(ctx);
         app
@@ -627,10 +633,11 @@ impl OperatorApp {
         if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
             ui.label("Enter the tunnel ID beginning with tunnel_.");
         }
-        ui.weak("The tunnel ID is kept in this window only and is not saved yet.");
-        ui.label(
-            "This build does not support secure credential entry or starting the tunnel from Settings.",
-        );
+        #[cfg(target_os = "linux")]
+        self.linux_setup
+            .show(ui, self.layout.as_ref(), &self.tunnel_id);
+        #[cfg(not(target_os = "linux"))]
+        ui.label("This build does not support protected credential entry on this platform.");
         ui.label("Do not paste an API key into ChatGPT, a support message, or a command line.");
         ui.add_space(8.0);
         match &self.presentation {
@@ -792,6 +799,13 @@ impl eframe::App for OperatorApp {
         self.collect_computer(&context);
         ui.add_space(14.0);
         self.show_navigation(ui, &context);
+        #[cfg(target_os = "linux")]
+        {
+            self.linux_setup.collect();
+            if self.screen != Screen::ConnectionSetup {
+                self.linux_setup.clear_secret();
+            }
+        }
         ui.add_space(6.0);
         if self.screen == Screen::Appearance {
             self.appearance.show(ui);
@@ -1058,6 +1072,8 @@ mod tests {
             available_windows: Vec::new(),
             chosen_window: None,
             tunnel_id: String::new(),
+            #[cfg(target_os = "linux")]
+            linux_setup: linux_setup::LinuxSetup::default(),
         };
         let ctx = egui::Context::default();
         let requested = Arc::new(Mutex::new(Vec::<Duration>::new()));
@@ -1143,6 +1159,8 @@ mod tests {
             available_windows: Vec::new(),
             chosen_window: None,
             tunnel_id: String::new(),
+            #[cfg(target_os = "linux")]
+            linux_setup: linux_setup::LinuxSetup::default(),
         };
         sender.send(Ok(ManagementOutcome::Unverified)).unwrap();
         let context = egui::Context::default();
@@ -1176,6 +1194,8 @@ mod tests {
             available_windows: Vec::new(),
             chosen_window: None,
             tunnel_id: String::new(),
+            #[cfg(target_os = "linux")]
+            linux_setup: linux_setup::LinuxSetup::default(),
         };
         sender.send(Ok(ManagementOutcome::Cancelled)).unwrap();
         app.collect_computer(&egui::Context::default());

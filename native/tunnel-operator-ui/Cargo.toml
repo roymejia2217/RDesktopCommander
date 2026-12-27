@@ -22,4 +22,5 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Stor
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+zeroize = "=1.9.2"
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }

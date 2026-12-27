@@ -16,3 +16,13 @@ pub use linux::{
 mod enrollment;
 #[cfg(target_os = "linux")]
 pub use enrollment::{prepare_root_enrollment, EnrollmentInput, RootPreparation};
+
+#[cfg(target_os = "linux")]
+mod operator;
+#[cfg(target_os = "linux")]
+pub use operator::DesktopPrincipal;
+
+#[cfg(target_os = "linux")]
+mod activation;
+#[cfg(target_os = "linux")]
+pub use activation::{check_installed_enrollment_authority, enroll_installed, EnrollmentOutcome};

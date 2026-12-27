@@ -1,0 +1,51 @@
+#![forbid(unsafe_code)]
+
+#[cfg(target_os = "linux")]
+fn main() {
+    use std::io::Write;
+    use tunnel_local_rotation::{
+        check_installed_enrollment_authority, enroll_installed, EnrollmentInput, EnrollmentOutcome,
+    };
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.as_slice() != [std::ffi::OsStr::new("--enroll")]
+        || rustix::process::geteuid().as_raw() != 0
+        || rustix::process::getuid().as_raw() != 0
+    {
+        std::process::exit(1);
+    }
+    if check_installed_enrollment_authority().is_err() {
+        println!("state=denied");
+        std::process::exit(1);
+    }
+    println!("state=awaiting_input");
+    if std::io::stdout().flush().is_err() {
+        std::process::exit(1);
+    }
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = EnrollmentInput::read_from(std::io::stdin().lock());
+        let _ = sender.send(result);
+    });
+    let outcome = match receiver.recv_timeout(std::time::Duration::from_secs(30)) {
+        Ok(result) => result.and_then(enroll_installed),
+        Err(_) => Err(tunnel_local_rotation::RotationDenied),
+    };
+    match outcome {
+        Ok(EnrollmentOutcome::LocalServiceStartedRemoteUnverified) => {
+            println!("state=local_service_started_remote_unverified")
+        }
+        Ok(EnrollmentOutcome::RequiresInspection) => {
+            println!("state=requires_inspection");
+            std::process::exit(2);
+        }
+        Err(_) => {
+            println!("state=denied");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    std::process::exit(1);
+}
