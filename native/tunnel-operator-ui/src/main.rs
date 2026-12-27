@@ -114,6 +114,7 @@ struct OperatorApp {
     computer_confirm: Option<ManagementAction>,
     available_windows: Vec<WindowCandidate>,
     chosen_window: Option<usize>,
+    tunnel_id: String,
 }
 
 impl OperatorApp {
@@ -141,6 +142,7 @@ impl OperatorApp {
             computer_confirm: None,
             available_windows: Vec::new(),
             chosen_window: None,
+            tunnel_id: String::new(),
         };
         app.refresh(ctx);
         app
@@ -602,7 +604,7 @@ impl OperatorApp {
         ui.separator();
     }
 
-    fn show_connection_setup(&self, ui: &mut egui::Ui) {
+    fn show_connection_setup(&mut self, ui: &mut egui::Ui) {
         ui.heading("Connect to ChatGPT");
         ui.label("Create the tunnel and runtime key in your OpenAI account.");
         ui.add_space(12.0);
@@ -616,6 +618,16 @@ impl OperatorApp {
         ui.separator();
         ui.add_space(8.0);
         ui.heading("Local configuration");
+        ui.label("Tunnel ID");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.tunnel_id)
+                .char_limit(128)
+                .hint_text("tunnel_…"),
+        );
+        if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
+            ui.label("Enter the tunnel ID without spaces.");
+        }
+        ui.weak("The tunnel ID is kept in this window only and is not saved yet.");
         ui.label(
             "This build does not support secure credential entry or starting the tunnel from Settings.",
         );
@@ -719,6 +731,15 @@ const CONNECTION_SETUP_LINKS: [(&str, &str, &str); 3] = [
         "Only configure or test the connector while the tunnel is running.",
     ),
 ];
+
+fn valid_tunnel_id(value: &str) -> bool {
+    value.starts_with("tunnel_")
+        && value.len() > "tunnel_".len()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 fn evidence_row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(label);
@@ -941,6 +962,15 @@ mod tests {
     }
 
     #[test]
+    fn tunnel_id_input_rejects_spaces_and_control_characters() {
+        assert!(valid_tunnel_id("tunnel_6b0553fbafe48191aeae12402e77aec7"));
+        assert!(!valid_tunnel_id(""));
+        assert!(!valid_tunnel_id("tunnel_id\n"));
+        assert!(!valid_tunnel_id("tunnel id"));
+        assert!(!valid_tunnel_id(&"a".repeat(129)));
+    }
+
+    #[test]
     fn connection_setup_links_are_fixed_official_destinations() {
         let destinations = CONNECTION_SETUP_LINKS.map(|(_, url, _)| url);
         assert_eq!(
@@ -1026,6 +1056,7 @@ mod tests {
             computer_confirm: None,
             available_windows: Vec::new(),
             chosen_window: None,
+            tunnel_id: String::new(),
         };
         let ctx = egui::Context::default();
         let requested = Arc::new(Mutex::new(Vec::<Duration>::new()));
@@ -1110,6 +1141,7 @@ mod tests {
             computer_confirm: None,
             available_windows: Vec::new(),
             chosen_window: None,
+            tunnel_id: String::new(),
         };
         sender.send(Ok(ManagementOutcome::Unverified)).unwrap();
         let context = egui::Context::default();
@@ -1142,6 +1174,7 @@ mod tests {
             computer_confirm: None,
             available_windows: Vec::new(),
             chosen_window: None,
+            tunnel_id: String::new(),
         };
         sender.send(Ok(ManagementOutcome::Cancelled)).unwrap();
         app.collect_computer(&egui::Context::default());
