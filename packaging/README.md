@@ -23,7 +23,7 @@ for platform-specific installable artifacts.
   GUI, a desktop-menu launcher and its font/hash license notices. A headless
   `--check-installation` verifies the installed Node backend contract but is
   **not** a Wayland/X11, screen reader or keyboard usability test.
-  No systemd service, daemon or post-install scripts are activated.
+  Linux installs the protected split-principal systemd definitions and audited lifecycle hooks. The service remains disabled until local administrator-authorized connection setup.
   All three nFPM GUI overlay paths use per-entry `expand: true`, as required
   for source variables in `contents[].src`; a parsed-YAML regression test
   rejects missing expansion before an Ubuntu package build is attempted.

@@ -135,6 +135,7 @@ fn available(layout: Option<&InstalledLayout>) -> bool {
 enum EnrollmentState {
     Waiting,
     LocalStarted,
+    Disconnected,
     Denied,
     Unverified,
 }
@@ -248,11 +249,50 @@ fn run_enrollment(
     }
 }
 
+fn run_disconnect(layout: InstalledLayout) -> EnrollmentState {
+    if !available(Some(&layout)) {
+        return EnrollmentState::Denied;
+    }
+    let Ok(mut child) = Command::new("/usr/bin/pkexec")
+        .args(["--disable-internal-agent", HELPER, "--disconnect"])
+        .current_dir(ROOT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return EnrollmentState::Denied;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        reap_later(child);
+        return EnrollmentState::Unverified;
+    };
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = send.send(read_bounded_line(&mut BufReader::new(stdout)));
+    });
+    let Ok(Some(line)) = receive.recv_timeout(Duration::from_secs(300)) else {
+        reap_later(child);
+        return EnrollmentState::Unverified;
+    };
+    match child.wait_timeout(Duration::from_secs(5)) {
+        Ok(Some(status)) if line == "state=operation_complete\n" && status.success() => {
+            EnrollmentState::Disconnected
+        }
+        Ok(Some(status)) => result_from(&line, status.code()),
+        _ => {
+            reap_later(child);
+            EnrollmentState::Unverified
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LinuxSetup {
     secret: SecretBuffer,
     operation: Option<Receiver<EnrollmentState>>,
     state: Option<EnrollmentState>,
+    confirm_disconnect: bool,
 }
 impl LinuxSetup {
     pub fn clear_secret(&mut self) {
@@ -280,14 +320,16 @@ impl LinuxSetup {
             ui.weak("Protected connection setup is not installed in this build.");
             return;
         }
-        let locked = matches!(
-            self.state,
-            Some(
-                EnrollmentState::Waiting
-                    | EnrollmentState::LocalStarted
-                    | EnrollmentState::Unverified
-            )
-        );
+        let configured = fs::symlink_metadata("/etc/rdc/tunnel").is_ok();
+        let locked = configured
+            || matches!(
+                self.state,
+                Some(
+                    EnrollmentState::Waiting
+                        | EnrollmentState::LocalStarted
+                        | EnrollmentState::Unverified
+                )
+            );
         ui.label("Runtime API key");
         let edit = ui
             .add_enabled_ui(!locked, |ui| {
@@ -321,6 +363,42 @@ impl LinuxSetup {
                 ctx.request_repaint();
             });
         }
+        if configured {
+            ui.weak("A local connection is already configured. Disconnect before replacing credentials.");
+        }
+        let waiting = self.state == Some(EnrollmentState::Waiting);
+        if ui
+            .add_enabled(
+                !waiting,
+                egui::Button::new("Disconnect and remove local credentials"),
+            )
+            .clicked()
+        {
+            self.confirm_disconnect = true;
+        }
+        if self.confirm_disconnect {
+            ui.label("Stop the protected tunnel and remove its local API key? This does not revoke the key in your OpenAI account.");
+            ui.horizontal(|ui| {
+                if ui.button("Confirm disconnect").clicked() {
+                    self.confirm_disconnect = false;
+                    self.clear_secret();
+                    let Some(layout) = layout.cloned() else {
+                        return;
+                    };
+                    let (sender, receiver) = mpsc::sync_channel(1);
+                    self.operation = Some(receiver);
+                    self.state = Some(EnrollmentState::Waiting);
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = sender.send(run_disconnect(layout));
+                        ctx.request_repaint();
+                    });
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_disconnect = false;
+                }
+            });
+        }
         match self.state {
             Some(EnrollmentState::Waiting) => {
                 ui.spinner();
@@ -331,6 +409,9 @@ impl LinuxSetup {
             }
             Some(EnrollmentState::LocalStarted) => {
                 ui.label("Local tunnel service started. Verify the connector in ChatGPT; remote delivery is not yet confirmed.");
+            }
+            Some(EnrollmentState::Disconnected) => {
+                ui.label("Local tunnel and stored credential removed.");
             }
             Some(EnrollmentState::Denied) => {
                 ui.label("Configuration was denied or cancelled. Enter the key again to retry.");

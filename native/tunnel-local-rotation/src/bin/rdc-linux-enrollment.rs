@@ -4,14 +4,33 @@
 fn main() {
     use std::io::Write;
     use tunnel_local_rotation::{
-        check_installed_enrollment_authority, enroll_installed, EnrollmentInput, EnrollmentOutcome,
+        check_installed_enrollment_authority, enroll_installed, package_quiesce, package_resume,
+        remove_installed, EnrollmentInput, EnrollmentOutcome,
     };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.as_slice() != [std::ffi::OsStr::new("--enroll")]
-        || rustix::process::geteuid().as_raw() != 0
-        || rustix::process::getuid().as_raw() != 0
-    {
+    if rustix::process::geteuid().as_raw() != 0 || rustix::process::getuid().as_raw() != 0 {
         std::process::exit(1);
+    }
+    let mode = args
+        .first()
+        .and_then(|v| v.to_str())
+        .filter(|_| args.len() == 1);
+    let result = match mode {
+        Some("--disconnect") => Some(remove_installed(false)),
+        Some("--package-remove") => Some(remove_installed(true)),
+        Some("--package-quiesce") => Some(package_quiesce()),
+        Some("--package-resume") => Some(package_resume()),
+        Some("--enroll") => None,
+        _ => std::process::exit(1),
+    };
+    if let Some(result) = result {
+        if result.is_ok() {
+            println!("state=operation_complete");
+        } else {
+            println!("state=requires_inspection");
+            std::process::exit(2);
+        }
+        return;
     }
     if check_installed_enrollment_authority().is_err() {
         println!("state=denied");

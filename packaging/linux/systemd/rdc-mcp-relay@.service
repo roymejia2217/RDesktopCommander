@@ -1,5 +1,5 @@
-# Non-release split-principal candidate.
-# A future independently authorized root provisioner selects the exact desktop
+# Root-owned RDC split-principal package template.
+# An independently authorized root provisioner selects the exact desktop
 # UID/GID and removes ExecCondition in a root-owned instance-policy drop-in.
 # Default configuration must never launch a remotely controlled desktop process.
 [Unit]

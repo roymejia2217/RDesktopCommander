@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    configure)
+        if [ -d /run/systemd/system ]; then
+            /opt/r-desktop-commander/rdc-linux-enrollment --package-resume
+        elif [ -e /etc/rdc/tunnel ] || [ -e /run/rdc-package-transition ]; then
+            echo 'RDC configured lifecycle requires the systemd manager.' >&2
+            exit 1
+        fi
+        ;;
+esac

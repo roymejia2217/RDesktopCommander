@@ -14,4 +14,15 @@
     <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">--enroll</annotate>
   </action>
+  <action id="org.rdesktopcommander.linux.disconnect">
+    <description>Disconnect RDesktopCommander</description>
+    <message>Authentication is required to stop RDesktopCommander and remove its local connection credential.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--disconnect</annotate>
+  </action>
 </policyconfig>

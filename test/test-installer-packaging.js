@@ -414,7 +414,16 @@ test('Debian package uses declarative nFPM, not custom dpkg assembly', async () 
     'nFPM requires explicit environment expansion for candidate source paths');
   assert.match(config, /dst: \/opt\/r-desktop-commander/);
   assert.match(config, /dst: \/usr\/bin\/jdc/);
-  assert.doesNotMatch(config, /scripts:|postinstall:|systemctl|curl .*\| *sh/);
+  assert.match(config, /postinstall: \.\/packaging\/linux\/scripts\/postinst/);
+  assert.match(config, /preremove: \.\/packaging\/linux\/scripts\/prerm/);
+  assert.match(config, /postremove: \.\/packaging\/linux\/scripts\/postrm/);
+  assert.doesNotMatch(config, /preinstall:|curl .*\| *sh/);
+  assert.match(config, /dst: \/opt\/r-desktop-commander\/rdc-linux-enrollment/);
+  for (const hook of ['postinst', 'prerm', 'postrm']) {
+    const script = await readFile(resolve(root, 'packaging/linux/scripts', hook), 'utf8');
+    assert.match(script, /^#!\/bin\/sh\nset -eu/);
+    assert.doesNotMatch(script, /curl|wget|sudo|rm\s+-rf/);
+  }
   assert.match(launch, /exec \/opt\/r-desktop-commander\/runtime\/node/);
   assert.match(launch, /"\$@"/);
 });

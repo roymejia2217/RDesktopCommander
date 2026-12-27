@@ -1,4 +1,4 @@
-# Non-release split-principal candidate. No package installs this unit yet.
+# Root-owned RDC split-principal package socket.
 [Unit]
 Description=RDC protected local MCP relay socket
 

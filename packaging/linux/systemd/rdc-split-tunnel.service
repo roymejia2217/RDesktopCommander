@@ -1,4 +1,4 @@
-# Non-release: split provider custody from the ordinary desktop MCP principal.
+# Split provider custody from the ordinary desktop MCP principal.
 # The independently authorized enrollment helper must provision the fixed
 # profile, credential and desktop socket policy before enabling this unit.
 [Unit]

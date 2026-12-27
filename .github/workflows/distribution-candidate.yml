@@ -448,6 +448,12 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/operator-ui-bundle.mjs verify "$JDC_OPERATOR_UI_SOURCE" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
+          test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 build --release --locked --manifest-path native/tunnel-local-rotation/Cargo.toml --bin rdc-linux-enrollment
+          JDC_ENROLLMENT_HELPER_SOURCE="$(realpath -e native/tunnel-local-rotation/target/release/rdc-linux-enrollment)"
+          export JDC_ENROLLMENT_HELPER_SOURCE
+          test -x "$JDC_ENROLLMENT_HELPER_SOURCE"
           JDC_INSTALLER_VERSION="$(node -p "require('./package.json').version")"
           export JDC_INSTALLER_VERSION
           mkdir -p "$RUNNER_TEMP/nfpm-2.48.0" "$JDC_INSTALLER_OUTPUT"
@@ -512,11 +518,20 @@ jobs:
               exit 1
             fi
           }
-          if dpkg-deb --ctrl-tarfile "$deb" | tar -tf - |
-            grep -E '(^|/)(preinst|postinst|prerm|postrm)$'; then
-            echo 'Debian package has unreviewed maintainer hooks' >&2
-            exit 1
-          fi
+          # Exactly the audited package hooks are allowed; no generated or
+          # extra maintainer script may execute as root.
+          controls="$RUNNER_TEMP/rdc-deb-control"
+          test ! -e "$controls"
+          dpkg-deb -e "$deb" "$controls"
+          test ! -e "$controls/preinst"
+          for hook in postinst prerm postrm; do
+            if ! cmp "packaging/linux/scripts/$hook" "$controls/$hook"; then
+              echo 'Debian package has unreviewed maintainer hooks' >&2
+              exit 1
+            fi
+            test -x "$controls/$hook"
+            sh -n "$controls/$hook"
+          done
           assert_no_linux_package_process() {
             for proc in /proc/[0-9]*/exe; do
               exe="$(readlink "$proc" 2>/dev/null || true)"
@@ -535,7 +550,29 @@ jobs:
           dpkg-deb --contents "$deb" | grep -F '/opt/r-desktop-commander/jdc-tunnel-operator-ui' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/usr/share/applications/jdc-tunnel-operator.desktop' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg' >/dev/null
+          ! getent passwd rdc-tunnel-provider >/dev/null
+          ! getent group rdc-tunnel-provider >/dev/null
+          test ! -e /etc/rdc/tunnel
+          test ! -e /run/rdc-package-transition
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkexec
           sudo dpkg -i "$deb"
+          test -x /opt/r-desktop-commander/rdc-linux-enrollment
+          cmp native/tunnel-local-rotation/target/release/rdc-linux-enrollment /opt/r-desktop-commander/rdc-linux-enrollment
+          test "$(stat -c '%u:%a' /opt/r-desktop-commander/rdc-linux-enrollment)" = '0:755'
+          if /opt/r-desktop-commander/rdc-linux-enrollment --enroll </dev/null; then
+            echo 'Ordinary user unexpectedly authorized enrollment' >&2
+            exit 1
+          fi
+          test ! -e /etc/rdc/tunnel
+          for unit in rdc-split-tunnel.service rdc-mcp-relay.socket rdc-mcp-relay@.service; do
+            cmp "packaging/linux/systemd/$unit" "/usr/lib/systemd/system/$unit"
+          done
+          cmp packaging/linux/sysusers.d/rdc-tunnel-provider.conf /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          cmp packaging/linux/polkit/org.rdesktopcommander.linux.enroll.policy /usr/share/polkit-1/actions/org.rdesktopcommander.linux.enroll.policy
           assert_linux_host_boundary
           assert_no_linux_package_process
           test -x /opt/r-desktop-commander/runtime/node
@@ -586,14 +623,10 @@ jobs:
             await rm(home, { recursive: true, force: true });
           }
           NODE
-          # Split-principal candidate units remain non-release until the root
-          # authorizer and lifecycle transaction are integrated.
-          if dpkg-deb --contents "$deb" | grep -E 'rdc-(split-tunnel|mcp-relay\.socket|tunnel-provider\.conf)'; then
-            echo 'Experimental split-principal units must not ship yet' >&2
-            exit 1
-          fi
-          systemd-sysusers --dry-run "$(realpath -e -- packaging/experimental/linux/sysusers.d/rdc-tunnel-provider.conf)"
-          systemd-analyze verify "$(realpath -e -- packaging/experimental/linux/systemd/rdc-split-tunnel.service)" "$(realpath -e -- packaging/experimental/linux/systemd/rdc-mcp-relay.socket)" "$(realpath -e -- packaging/experimental/linux/systemd/rdc-mcp-relay@.service)"
+          # The reviewed split-principal units are installed but never started
+          # until local enrollment. Validate their exact package definitions.
+          systemd-sysusers --dry-run /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          systemd-analyze verify /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/systemd/system/rdc-mcp-relay.socket /usr/lib/systemd/system/rdc-mcp-relay@.service
           # Installed split-principal transport proof; fixture only. The script
           # provisions disposable users and removes the socket before the
           # separate official-client managed host acceptance begins.
@@ -619,6 +652,27 @@ jobs:
             go test -mod=readonly -count=1 -timeout=4m -json ./testsupport/jdcmanagedacceptance
           ) | tee "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
           jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
+          # Exercise removal of real local registration, synthetic protected
+          # credential and dedicated state, not only an unused package.
+          envelope=/etc/rdc/tunnel
+          policy=/etc/systemd/system/rdc-mcp-relay@.service.d
+          test ! -e "$envelope"
+          test ! -e "$policy"
+          sudo systemd-sysusers /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          sudo install -d -m 0755 /etc/rdc "$envelope" "$envelope/profiles" "$policy"
+          sudo install -d -m 0700 "$envelope/private"
+          sudo install -m 0600 /dev/null "$envelope/private/control-plane-api-key"
+          sudo install -m 0600 /dev/null "$envelope/private/.jdc-rot-lock"
+          printf 'synthetic-package-removal-fixture' | sudo tee "$envelope/private/control-plane-api-key" >/dev/null
+          sudo install -m 0644 /dev/null "$envelope/profiles/rdc-managed.yaml"
+          printf 'config_version: 1\n' | sudo tee "$envelope/profiles/rdc-managed.yaml" >/dev/null
+          sudo install -m 0644 /dev/null "$policy/10-rdc-desktop.conf"
+          printf '[Service]\nUser=%s\nGroup=%s\nExecCondition=\n' "$(id -u)" "$(id -g)" | sudo tee "$policy/10-rdc-desktop.conf" >/dev/null
+          sudo install -d -m 0700 -o rdc-tunnel-provider -g rdc-tunnel-provider /var/lib/rdc-split-tunnel
+          sudo -u rdc-tunnel-provider touch /var/lib/rdc-split-tunnel/synthetic-state
+          sudo systemctl daemon-reload
+          sudo systemctl start rdc-mcp-relay.socket
+          sudo systemctl is-active --quiet rdc-mcp-relay.socket
           sudo dpkg -r r-desktop-commander
           sudo dpkg --purge r-desktop-commander
           if dpkg-query -W r-desktop-commander >/dev/null 2>&1; then
@@ -631,6 +685,19 @@ jobs:
           fi
           assert_linux_host_boundary
           assert_no_linux_package_process
+          ! getent passwd rdc-tunnel-provider >/dev/null
+          ! getent group rdc-tunnel-provider >/dev/null
+          test ! -e /etc/rdc/tunnel
+          test ! -e /etc/systemd/system/rdc-mcp-relay@.service.d
+          test ! -e /var/lib/rdc-split-tunnel
+          test ! -e /run/rdc-mcp-relay
+          test ! -e /run/rdc-package-transition
+          test ! -e /run/rdc-enrollment-operation.lock
+          test ! -e /usr/lib/systemd/system/rdc-split-tunnel.service
+          test ! -e /usr/lib/systemd/system/rdc-mcp-relay.socket
+          test ! -e /usr/lib/systemd/system/rdc-mcp-relay@.service
+          test ! -e /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          test ! -e /usr/share/polkit-1/actions/org.rdesktopcommander.linux.enroll.policy
           test ! -e /usr/bin/jdc
           test ! -e /opt/r-desktop-commander/jdc-tunnel-operator-ui
           test ! -e /opt/r-desktop-commander/operator-ui-manifest.json

@@ -15,8 +15,7 @@ private=/run/rdc-relay-fixture-private
 code=/run/rdc-relay-fixture-code
 node=/opt/r-desktop-commander/runtime/node
 relay=/opt/r-desktop-commander/dist/platform/linux/tunnel-mcp-relay.js
-source=packaging/experimental/linux/systemd
-for name in "$provider" "$desktop"; do
+for name in "$desktop"; do
   if getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
     echo 'Unexpected existing fixture principal' >&2; exit 1
   fi
@@ -26,7 +25,6 @@ for target in "$units/$unit" "$units/$template" "$dropin" "$socket_dir" "$privat
 done
 test -x "$node"
 test -f "$relay"
-provider_created=0
 desktop_created=0
 units_created=0
 cleanup() {
@@ -36,7 +34,7 @@ cleanup() {
   if (( units_created )); then
     sudo systemctl stop "$unit" || status=1
     sudo systemctl stop 'rdc-mcp-relay@*.service' || status=1
-    sudo rm -f "$units/$unit" "$units/$template" "$dropin/10-fixture.conf" || status=1
+    sudo rm -f "$dropin/10-fixture.conf" || status=1
     if [[ -d "$dropin" ]]; then sudo rmdir "$dropin" || status=1; fi
     sudo systemctl daemon-reload || status=1
   fi
@@ -50,12 +48,11 @@ cleanup() {
     sudo rmdir "$code" || status=1
   fi
   if (( desktop_created )); then sudo userdel "$desktop" || status=1; fi
-  if (( provider_created )); then sudo userdel "$provider" || status=1; fi
   exit "$status"
 }
 trap cleanup EXIT
-sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$provider"
-provider_created=1
+sudo systemd-sysusers /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+getent passwd "$provider" | grep -F ":/var/lib/rdc-split-tunnel:/usr/sbin/nologin" >/dev/null
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$desktop"
 desktop_created=1
 provider_uid=$(id -u "$provider")
@@ -83,8 +80,6 @@ process.stdin.pipe(process.stdout);
 NODE
 sudo chmod 0644 "$code/echo.mjs"
 units_created=1
-sudo install -m 0644 "$source/$unit" "$units/$unit"
-sudo install -m 0644 "$source/$template" "$units/$template"
 sudo install -d -m 0755 "$dropin"
 # Fixture-only authorization: selects the synthetic desktop UID and replaces
 # the actual MCP entrypoint with a bounded echo/custody witness.
@@ -97,7 +92,7 @@ ExecCondition=
 ExecStart=
 ExecStart=$node $code/echo.mjs
 DROPIN
-sudo systemd-analyze verify "$units/$unit" "$units/$template"
+sudo systemd-analyze verify "/usr/lib/systemd/system/$unit" "/usr/lib/systemd/system/$template"
 sudo systemctl daemon-reload
 sudo systemctl start "$unit"
 sudo systemctl is-active --quiet "$unit"

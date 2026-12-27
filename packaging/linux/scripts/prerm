@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    remove|deconfigure|upgrade)
+        if [ -d /run/systemd/system ]; then
+            case "$1" in
+                upgrade) /opt/r-desktop-commander/rdc-linux-enrollment --package-quiesce ;;
+                *) /opt/r-desktop-commander/rdc-linux-enrollment --package-remove ;;
+            esac
+        elif [ -e /etc/rdc/tunnel ] || [ -e /etc/systemd/system/rdc-mcp-relay@.service.d ] || [ -e /var/lib/rdc-split-tunnel ]; then
+            echo 'RDC configured lifecycle requires the systemd manager.' >&2
+            exit 1
+        fi
+        ;;
+esac
