@@ -572,8 +572,18 @@ jobs:
           dpkg-deb --contents "$deb" | grep -F '/opt/r-desktop-commander/jdc-tunnel-operator-ui' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/usr/share/applications/jdc-tunnel-operator.desktop' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg' >/dev/null
-          ! getent passwd rdc-tunnel-provider >/dev/null
-          ! getent group rdc-tunnel-provider >/dev/null
+          if getent passwd rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider passwd identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          if getent group rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider group identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
           test ! -e /etc/rdc/tunnel
           test ! -e /run/rdc-package-transition
           ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
@@ -707,8 +717,18 @@ jobs:
           fi
           assert_linux_host_boundary
           assert_no_linux_package_process
-          ! getent passwd rdc-tunnel-provider >/dev/null
-          ! getent group rdc-tunnel-provider >/dev/null
+          if getent passwd rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider passwd identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          if getent group rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider group identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
           test ! -e /etc/rdc/tunnel
           test ! -e /etc/systemd/system/rdc-mcp-relay@.service.d
           test ! -e /var/lib/rdc-split-tunnel
