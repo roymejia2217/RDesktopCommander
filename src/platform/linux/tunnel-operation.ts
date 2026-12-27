@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { observeInstalledSplitTunnel } from './tunnel-split-overview.js';
+import { SPLIT_TUNNEL_UNIT } from './tunnel-split-health.js';
 import { LINUX_TUNNEL_UNIT, parseLinuxTunnelOptions, runLinuxTunnelCommand } from './tunnel-lifecycle.js';
 
 const execute = promisify(execFile);
@@ -89,6 +91,10 @@ export async function executeOperationWorker(args: readonly string[]): Promise<n
 }
 
 export async function runLinuxTunnelCli(args: readonly string[]): ReturnType<typeof runLinuxTunnelCommand> {
+  if (args[0] === 'overview' && args.length === 1) {
+    const overview = await observeInstalledSplitTunnel();
+    if (overview) return {action:'overview',unit:SPLIT_TUNNEL_UNIT,overview};
+  }
   if (!mutations.has(args[0])) return runLinuxTunnelCommand(args);
   const command = buildOperation(args);
   const env = operatorEnvironment();

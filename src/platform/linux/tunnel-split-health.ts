@@ -1,0 +1,124 @@
+// Read-only health projection produced under the dedicated provider UID.
+// Never expose raw admin HTTP bodies, metrics, credentials, or endpoints.
+import { request } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { lstat, open, rename, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+export const SPLIT_TUNNEL_UNIT = 'rdc-split-tunnel.service';
+export const SPLIT_SOCKET_UNIT = 'rdc-mcp-relay.socket';
+export const SPLIT_STATUS_DIRECTORY = '/run/rdc-split-health';
+export const SPLIT_STATUS_FILE = SPLIT_STATUS_DIRECTORY + '/status.json';
+const healthSocket = '/run/rdc-split-tunnel/health.sock';
+const execute = promisify(execFile);
+
+export interface SplitHealthSnapshot {
+  kind: 'rdc_split_health_v1';
+  observedAt: string;
+  invocation: string;
+  localHealth: 'ready' | 'not_ready' | 'unverified';
+  controlPlanePoll: boolean | null;
+}
+
+export function parseInvocation(value: string): string {
+  const lines = value.trimEnd().split('\n');
+  const invocation = lines.find(line => /^InvocationID=[a-f0-9]{32}$/.test(line));
+  if (lines.length !== 2 || !lines.includes('ActiveState=active') || !invocation ||
+      invocation === 'InvocationID=' + '0'.repeat(32)) {
+    throw new Error('Split tunnel invocation unverified.');
+  }
+  return invocation.slice('InvocationID='.length);
+}
+
+export async function readInvocation(): Promise<string> {
+  const { stdout } = await execute('/usr/bin/systemctl', ['show', SPLIT_TUNNEL_UNIT,
+    '--property=InvocationID', '--property=ActiveState', '--all', '--no-pager'], {
+    timeout: 4000, maxBuffer: 4096, encoding: 'utf8',
+  });
+  return parseInvocation(stdout);
+}
+
+export function recentControlPlanePoll(body: string, now: number): boolean | null {
+  const metric = 'commands_poll_last_successful_timestamp_seconds';
+  const values: number[] = [];
+  for (const line of body.split('\n')) {
+    if (!line.startsWith(metric + ' ') && !line.startsWith(metric + '{')) continue;
+    const parts = line.trim().split(/\s+/);
+    const value = Number(parts[parts.length - 1]);
+    if (!Number.isFinite(value) || value < 0) return null;
+    values.push(value);
+  }
+  if (values.length !== 1) return null;
+  const seconds = now / 1000;
+  return values[0] > 0 && values[0] <= seconds + 5 && seconds - values[0] <= 300;
+}
+
+function probe(socketPath: string, endpoint: '/healthz' | '/readyz' | '/metrics', limit: number):
+Promise<{ status: number; body: string } | null> {
+  return new Promise(resolve => {
+    let finished = false;
+    const done = (value: { status: number; body: string } | null) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      resolve(value);
+    };
+    const req = request({ socketPath, path: endpoint, method: 'GET', agent: false }, res => {
+      const chunks: Buffer[] = [];
+      let length = 0;
+      res.on('data', (chunk: Buffer) => {
+        length += chunk.length;
+        if (length > limit) { done(null); res.destroy(); return; }
+        chunks.push(chunk);
+      });
+      res.once('error', () => done(null));
+      res.once('aborted', () => done(null));
+      res.once('end', () => done({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    const deadline = setTimeout(() => { done(null); req.destroy(); }, 2500);
+    req.once('error', () => done(null));
+    req.end();
+  });
+}
+
+export async function sampleSplitHealth(socketPath: string, invocation: string, now = new Date()): Promise<SplitHealthSnapshot> {
+  if (!/^[a-f0-9]{32}$/.test(invocation) || invocation === '0'.repeat(32)) throw new Error('Invalid invocation.');
+  const [live, ready, metrics] = await Promise.all([
+    probe(socketPath, '/healthz', 65536), probe(socketPath, '/readyz', 65536), probe(socketPath, '/metrics', 1048576),
+  ]);
+  const localHealth = !live || !ready ? 'unverified' :
+    live.status === 200 && ready.status === 200 ? 'ready' : 'not_ready';
+  return {
+    kind: 'rdc_split_health_v1', observedAt: now.toISOString(), invocation, localHealth,
+    controlPlanePoll: metrics?.status === 200 ? recentControlPlanePoll(metrics.body, now.getTime()) : null,
+  };
+}
+
+async function main() {
+  if (process.argv.length !== 2 || process.getuid?.() === 0) throw new Error('Unexpected health observer identity.');
+  const dir = await lstat(SPLIT_STATUS_DIRECTORY);
+  if (!dir.isDirectory() || dir.isSymbolicLink() || dir.uid !== process.getuid?.() || (dir.mode & 0o777) !== 0o755) {
+    throw new Error('Invalid health observer directory.');
+  }
+  const invocation = await readInvocation();
+  const snapshot = await sampleSplitHealth(healthSocket, invocation);
+  if (await readInvocation() !== invocation) throw new Error('Changed invocation.');
+  const temp = SPLIT_STATUS_DIRECTORY + '/.status-' + randomUUID();
+  const file = await open(temp, 'wx', 0o600);
+  try {
+    await file.writeFile(JSON.stringify(snapshot) + '\n', 'utf8');
+    await file.chmod(0o644);
+    await file.sync();
+    await file.close();
+    await rename(temp, SPLIT_STATUS_FILE);
+  } finally {
+    await file.close().catch(() => {});
+    await unlink(temp).catch(() => {});
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(() => { process.exitCode = 1; });
+}

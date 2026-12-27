@@ -5,7 +5,7 @@
 Description=RDesktopCommander protected OpenAI tunnel provider
 Documentation=https://github.com/roymejia2217/RDesktopCommander
 After=network-online.target rdc-mcp-relay.socket
-Wants=network-online.target
+Wants=network-online.target rdc-split-health.timer
 Requires=rdc-mcp-relay.socket
 ConditionFileIsExecutable=/opt/r-desktop-commander/tools/tunnel-client/tunnel-client
 ConditionPathExists=/opt/r-desktop-commander/dist/platform/linux/tunnel-mcp-relay.js

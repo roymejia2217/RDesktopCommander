@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh RDesktopCommander local tunnel health
+After=rdc-split-tunnel.service
+PartOf=rdc-split-tunnel.service
+
+[Timer]
+OnActiveSec=2s
+OnUnitActiveSec=5s
+AccuracySec=1s
+Unit=rdc-split-health.service

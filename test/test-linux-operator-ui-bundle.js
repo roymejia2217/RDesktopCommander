@@ -93,7 +93,7 @@ test('Debian UI packaging uses pinned overlay provenance, desktop launcher and u
   assert.match(desktop, /Type=Application/);
   assert.match(desktop, /Exec=\/opt\/r-desktop-commander\/jdc-tunnel-operator-ui/);
   assert.match(desktop, /Terminal=false/);
-  assert.equal(parse(native, { uniqueKeys: true }).on, 'workflow_call');
+  assert.ok(parse(native, { uniqueKeys: true }).on.workflow_call.outputs.enrollment_sha256);
   assert.match(native, /cargo \+1\.95\.0 build --release --locked/);
   assert.match(native, /epaint_default_fonts-0\.37\.0/);
   assert.match(native, /foldhash-0\.2\.0/);
@@ -103,5 +103,8 @@ test('Debian UI packaging uses pinned overlay provenance, desktop launcher and u
   assert.match(wf, /--check-installation/);
   assert.match(wf, /dpkg -r r-desktop-commander/);
   assert.doesNotMatch(wf, /gh release upload|npm publish/);
-  assert.doesNotMatch(nfpm, /scripts:|postinstall:|systemctl|curl .*\| *sh/);
+  assert.deepEqual(Object.keys(spec.scripts).sort(), ["postinstall", "postremove", "preremove"]);
+  assert.doesNotMatch(nfpm, /systemctl|curl .*\| *sh/);
+  assert.match(native, /--bin rdc-linux-enrollment/);
+  assert.match(wf, /needs.linux-operator-ui.outputs.enrollment_sha256/);
 });

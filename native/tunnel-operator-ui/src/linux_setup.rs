@@ -298,20 +298,22 @@ impl LinuxSetup {
     pub fn clear_secret(&mut self) {
         self.secret.clear();
     }
-    pub fn collect(&mut self) {
+    pub fn collect(&mut self) -> bool {
         let Some(receiver) = &self.operation else {
-            return;
+            return false;
         };
         match receiver.try_recv() {
             Ok(result) => {
                 self.state = Some(result);
                 self.operation = None;
+                true
             }
             Err(TryRecvError::Disconnected) => {
                 self.state = Some(EnrollmentState::Unverified);
                 self.operation = None;
+                true
             }
-            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Empty) => false,
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, layout: Option<&InstalledLayout>, id: &str) {

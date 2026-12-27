@@ -335,6 +335,25 @@ jobs:
           name: UNPUBLISHED-jdc-operator-ui-linux-x64
           path: ${{ runner.temp }}/jdc-operator-ui-linux
 
+      - name: Require immutable Linux enrollment authority identity
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        env:
+          RDC_ENROLLMENT_ARTIFACT_ID: ${{ needs.linux-operator-ui.outputs.enrollment_artifact_id }}
+          RDC_ENROLLMENT_SHA256: ${{ needs.linux-operator-ui.outputs.enrollment_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$RDC_ENROLLMENT_ARTIFACT_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$RDC_ENROLLMENT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+
+      - name: Download exact Linux enrollment authority
+        if: matrix.target == 'linux-x64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.linux-operator-ui.outputs.enrollment_artifact_id }}
+          path: ${{ runner.temp }}/rdc-linux-enrollment
+          merge-multiple: true
+
       - name: Require immutable native interaction artifact identity
         id: interaction_payload_preflight
         if: matrix.target == 'win32-x64'
@@ -445,13 +464,16 @@ jobs:
           JDC_INSTALLER_OUTPUT: ${{ runner.temp }}/jdc-installer-output
           JDC_TUNNEL_CLIENT_SOURCE: ${{ runner.temp }}/jdc-official-tunnel-client
           JDC_OPERATOR_UI_SOURCE: ${{ runner.temp }}/jdc-operator-ui-linux
+          RDC_ENROLLMENT_SHA256: ${{ needs.linux-operator-ui.outputs.enrollment_sha256 }}
         run: |
           set -euo pipefail
           node scripts/operator-ui-bundle.mjs verify "$JDC_OPERATOR_UI_SOURCE" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
           test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"
-          rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 build --release --locked --manifest-path native/tunnel-local-rotation/Cargo.toml --bin rdc-linux-enrollment
-          JDC_ENROLLMENT_HELPER_SOURCE="$(realpath -e native/tunnel-local-rotation/target/release/rdc-linux-enrollment)"
+          JDC_ENROLLMENT_HELPER_SOURCE="$(realpath -e "$RUNNER_TEMP/rdc-linux-enrollment/rdc-linux-enrollment")"
+          expected_sha="$RDC_ENROLLMENT_SHA256"
+          [[ "$expected_sha" =~ ^[a-f0-9]{64}$ ]]
+          echo "$expected_sha  $JDC_ENROLLMENT_HELPER_SOURCE" | sha256sum --check --status
+          chmod 0755 "$JDC_ENROLLMENT_HELPER_SOURCE"
           export JDC_ENROLLMENT_HELPER_SOURCE
           test -x "$JDC_ENROLLMENT_HELPER_SOURCE"
           JDC_INSTALLER_VERSION="$(node -p "require('./package.json').version")"
@@ -568,7 +590,7 @@ jobs:
             exit 1
           fi
           test ! -e /etc/rdc/tunnel
-          for unit in rdc-split-tunnel.service rdc-mcp-relay.socket rdc-mcp-relay@.service; do
+          for unit in rdc-split-tunnel.service rdc-split-health.service rdc-split-health.timer rdc-mcp-relay.socket rdc-mcp-relay@.service; do
             cmp "packaging/linux/systemd/$unit" "/usr/lib/systemd/system/$unit"
           done
           cmp packaging/linux/sysusers.d/rdc-tunnel-provider.conf /usr/lib/sysusers.d/rdc-tunnel-provider.conf
@@ -626,7 +648,7 @@ jobs:
           # The reviewed split-principal units are installed but never started
           # until local enrollment. Validate their exact package definitions.
           systemd-sysusers --dry-run /usr/lib/sysusers.d/rdc-tunnel-provider.conf
-          systemd-analyze verify /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/systemd/system/rdc-mcp-relay.socket /usr/lib/systemd/system/rdc-mcp-relay@.service
+          systemd-analyze verify /usr/lib/systemd/system/rdc-split-health.service /usr/lib/systemd/system/rdc-split-health.timer /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/systemd/system/rdc-mcp-relay.socket /usr/lib/systemd/system/rdc-mcp-relay@.service
           # Installed split-principal transport proof; fixture only. The script
           # provisions disposable users and removes the socket before the
           # separate official-client managed host acceptance begins.
@@ -690,9 +712,12 @@ jobs:
           test ! -e /etc/rdc/tunnel
           test ! -e /etc/systemd/system/rdc-mcp-relay@.service.d
           test ! -e /var/lib/rdc-split-tunnel
+          test ! -e /run/rdc-split-health
           test ! -e /run/rdc-mcp-relay
           test ! -e /run/rdc-package-transition
           test ! -e /run/rdc-enrollment-operation.lock
+          test ! -e /usr/lib/systemd/system/rdc-split-health.timer
+          test ! -e /usr/lib/systemd/system/rdc-split-health.service
           test ! -e /usr/lib/systemd/system/rdc-split-tunnel.service
           test ! -e /usr/lib/systemd/system/rdc-mcp-relay.socket
           test ! -e /usr/lib/systemd/system/rdc-mcp-relay@.service

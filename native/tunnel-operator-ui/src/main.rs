@@ -801,7 +801,9 @@ impl eframe::App for OperatorApp {
         self.show_navigation(ui, &context);
         #[cfg(target_os = "linux")]
         {
-            self.linux_setup.collect();
+            if self.linux_setup.collect() {
+                self.refresh(&context);
+            }
             if self.screen != Screen::ConnectionSetup {
                 self.linux_setup.clear_secret();
             }

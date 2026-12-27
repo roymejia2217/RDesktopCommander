@@ -67,6 +67,14 @@ contents:
     dst: /usr/lib/systemd/system/rdc-split-tunnel.service
     file_info:
       mode: 0644
+  - src: ./packaging/linux/systemd/rdc-split-health.service
+    dst: /usr/lib/systemd/system/rdc-split-health.service
+    file_info:
+      mode: 0644
+  - src: ./packaging/linux/systemd/rdc-split-health.timer
+    dst: /usr/lib/systemd/system/rdc-split-health.timer
+    file_info:
+      mode: 0644
   - src: ./packaging/linux/systemd/rdc-mcp-relay.socket
     dst: /usr/lib/systemd/system/rdc-mcp-relay.socket
     file_info:

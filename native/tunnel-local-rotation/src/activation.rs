@@ -1,6 +1,6 @@
 //! Fixed installed split-principal enrollment transaction. Root authorization
 //! is supplied by the local OS policy, not by any MCP route or user argument.
-//! This candidate is not packaged until its lifecycle acceptance is complete.
+//! Packaged in unpublished candidates; release requires lifecycle acceptance.
 use crate::linux::verified_parent;
 use crate::{
     prepare_root_enrollment, DesktopPrincipal, EnrollmentInput, RootPreparation, RotationDenied,
@@ -16,6 +16,8 @@ type Result<T> = std::result::Result<T, RotationDenied>;
 const ROOT: &str = "/opt/r-desktop-commander";
 const HELPER: &str = "/opt/r-desktop-commander/rdc-linux-enrollment";
 const TUNNEL: &str = "rdc-split-tunnel.service";
+const HEALTH: &str = "rdc-split-health.service";
+const TIMER: &str = "rdc-split-health.timer";
 const SOCKET: &str = "rdc-mcp-relay.socket";
 const TEMPLATE: &str = "rdc-mcp-relay@.service";
 const INSTANCE: &str = "rdc-mcp-relay@rdc-preflight.service";
@@ -71,6 +73,9 @@ fn installed_preflight() -> Result<()> {
     for file in [
         format!("{ROOT}/dist/index.js"),
         format!("{ROOT}/dist/platform/linux/tunnel-mcp-relay.js"),
+        format!("{ROOT}/dist/platform/linux/tunnel-split-health.js"),
+        format!("{UNIT_DIR}/{HEALTH}"),
+        format!("{UNIT_DIR}/{TIMER}"),
         format!("{UNIT_DIR}/{TUNNEL}"),
         format!("{UNIT_DIR}/{SOCKET}"),
         format!("{UNIT_DIR}/{TEMPLATE}"),
@@ -168,7 +173,21 @@ fn verify_loaded(
     Ok(())
 }
 
+fn verify_health_idle() -> Result<()> {
+    for unit in [HEALTH, TIMER] {
+        verify_loaded(
+            &unit_facts(unit)?,
+            &format!("{UNIT_DIR}/{unit}"),
+            "",
+            "inactive",
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn verify_idle_units() -> Result<()> {
+    verify_health_idle()?;
     verify_loaded(
         &unit_facts(TUNNEL)?,
         &format!("{UNIT_DIR}/{TUNNEL}"),
@@ -431,6 +450,14 @@ fn quiesce(disable: bool) -> Result<()> {
     } else {
         systemctl(&["stop", TUNNEL, SOCKET])?;
     }
+    systemctl(&["stop", TIMER, HEALTH])?;
+    // A failed observer is safe to reset after stopping it.
+    let health = unit_facts(HEALTH)?;
+    if health.lines().any(|line| line == "ActiveState=failed") {
+        systemctl(&["reset-failed", HEALTH])?;
+    }
+    stopped(TIMER)?;
+    stopped(HEALTH)?;
     // Accepted connections are independent service instances. Stop the fixed
     // template family, then require no active/pending units before cleanup.
     let instances = systemctl(&[
@@ -515,8 +542,9 @@ fn remove_provider_group(expected: Option<u32>) -> Result<()> {
 
 fn remove_provider_state() -> Result<()> {
     const STATE: &str = "/var/lib/rdc-split-tunnel";
+    const STATUS: &str = "/run/rdc-split-health";
     let Some(passwd) = lookup_optional("passwd", "rdc-tunnel-provider")? else {
-        if !absent(Path::new(STATE))? {
+        if !absent(Path::new(STATE))? || !absent(Path::new(STATUS))? {
             return Err(RotationDenied);
         }
         return remove_provider_group(None);
@@ -536,21 +564,23 @@ fn remove_provider_state() -> Result<()> {
     if uid == 0 || gid == 0 {
         return Err(RotationDenied);
     }
-    let state = Path::new(STATE);
-    if !absent(state)? {
-        let _ = verified_parent(state, 0)?;
-        let info = std::fs::symlink_metadata(state).map_err(|_| RotationDenied)?;
-        if !info.is_dir()
-            || info.file_type().is_symlink()
-            || info.uid() != uid
-            || state.canonicalize().map_err(|_| RotationDenied)? != state
-        {
-            return Err(RotationDenied);
+    for dir in [STATE, STATUS] {
+        let state = Path::new(dir);
+        if !absent(state)? {
+            let _ = verified_parent(state, 0)?;
+            let info = std::fs::symlink_metadata(state).map_err(|_| RotationDenied)?;
+            if !info.is_dir()
+                || info.file_type().is_symlink()
+                || info.uid() != uid
+                || state.canonicalize().map_err(|_| RotationDenied)? != state
+            {
+                return Err(RotationDenied);
+            }
+            // This fixed dedicated service state tree belongs only to the
+            // quiesced provider account. Rust Linux remove_dir_all does not
+            // follow symlinks. Never remove the desktop user's home or files.
+            std::fs::remove_dir_all(state).map_err(|_| RotationDenied)?;
         }
-        // This fixed dedicated service state tree belongs only to the
-        // quiesced provider account. Rust Linux remove_dir_all does not
-        // follow symlinks. Never remove the desktop user's home or files.
-        std::fs::remove_dir_all(state).map_err(|_| RotationDenied)?;
     }
     command("/usr/sbin/userdel", &["rdc-tunnel-provider"], "15s")?;
     remove_provider_group(Some(gid))
@@ -691,6 +721,7 @@ pub fn package_resume() -> Result<()> {
         "inactive",
         Some(if enabled { "enabled" } else { "disabled" }),
     )?;
+    verify_health_idle()?;
     if transition.as_deref() == Some("upgrade-active") {
         if !enabled {
             return Err(RotationDenied);

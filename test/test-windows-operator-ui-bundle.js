@@ -30,7 +30,7 @@ test('unpublished operator workflows bind every checkout and artifact to the eve
     const workflowText = await readFile(
       new URL('../.github/workflows/' + workflowFile, import.meta.url), 'utf8');
     const workflow = YAML.parse(workflowText);
-    assert.equal(workflow.on, 'workflow_call');
+    assert.ok(workflow.on === 'workflow_call' || Object.hasOwn(workflow.on, 'workflow_call'));
     assert.equal(workflow.permissions.contents, 'read');
     const job = workflow.jobs['native-gui'];
     assert.equal(Object.hasOwn(job, 'if'), false,
