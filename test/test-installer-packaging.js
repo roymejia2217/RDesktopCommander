@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, mkdir, writeFile, rm, chmod, stat, symlink } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -427,6 +427,30 @@ test('Debian package uses declarative nFPM, not custom dpkg assembly', async () 
   assert.match(launch, /exec \/opt\/r-desktop-commander\/runtime\/node/);
   assert.match(launch, /"\$@"/);
 });
+test('Linux package staging removes inherited group-write bits and refuses symlinks', {skip: process.platform !== 'linux'}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rdc-stage-perms-'));
+  try {
+    const tree = join(dir, 'tree');
+    await mkdir(tree);
+    await chmod(tree, 0o775);
+    const data = join(tree, 'data');
+    const executable = join(tree, 'exec');
+    await writeFile(data, 'data');
+    await writeFile(executable, 'executable');
+    await chmod(data, 0o664);
+    await chmod(executable, 0o775);
+    const script = resolve(root, 'packaging/linux/normalize-stage-permissions.sh');
+    assert.equal(spawnSync('sh', [script, tree]).status, 0);
+    assert.equal((await stat(tree)).mode & 0o777, 0o755);
+    assert.equal((await stat(data)).mode & 0o777, 0o644);
+    assert.equal((await stat(executable)).mode & 0o777, 0o755);
+    await symlink(data, join(tree, 'link'));
+    assert.notEqual(spawnSync('sh', [script, tree]).status, 0);
+    const workflow = await readFile(resolve(root, '.github/workflows/distribution-candidate.yml'), 'utf8');
+    assert.match(workflow, /sh packaging\/linux\/normalize-stage-permissions\.sh/);
+  } finally { await rm(dir, {recursive: true, force: true}); }
+});
+
 test('existing candidate workflow builds EXE and DEB without publishing release', async () => {
   const workflow = await readFile(resolve(root,'.github/workflows/distribution-candidate.yml'),'utf8');
   assert.match(workflow, /Verify installer provenance/);

@@ -476,6 +476,8 @@ jobs:
           chmod 0755 "$JDC_ENROLLMENT_HELPER_SOURCE"
           export JDC_ENROLLMENT_HELPER_SOURCE
           test -x "$JDC_ENROLLMENT_HELPER_SOURCE"
+          umask 022
+          sh packaging/linux/normalize-stage-permissions.sh "$JDC_INSTALLER_SOURCE" "$JDC_TUNNEL_CLIENT_SOURCE" "$JDC_OPERATOR_UI_SOURCE"
           JDC_INSTALLER_VERSION="$(node -p "require('./package.json').version")"
           export JDC_INSTALLER_VERSION
           mkdir -p "$RUNNER_TEMP/nfpm-2.48.0" "$JDC_INSTALLER_OUTPUT"
@@ -593,7 +595,8 @@ jobs:
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkexec
           sudo dpkg -i "$deb"
           test -x /opt/r-desktop-commander/rdc-linux-enrollment
-          cmp native/tunnel-local-rotation/target/release/rdc-linux-enrollment /opt/r-desktop-commander/rdc-linux-enrollment
+          cmp "$RUNNER_TEMP/rdc-linux-enrollment/rdc-linux-enrollment" /opt/r-desktop-commander/rdc-linux-enrollment
+          test -z "$(find /opt/r-desktop-commander -xdev \( ! -user root -o -perm /022 \) -print -quit)"
           test "$(stat -c '%u:%a' /opt/r-desktop-commander/rdc-linux-enrollment)" = '0:755'
           if /opt/r-desktop-commander/rdc-linux-enrollment --enroll </dev/null; then
             echo 'Ordinary user unexpectedly authorized enrollment' >&2
