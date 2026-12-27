@@ -760,8 +760,25 @@ export async function runLinuxTunnelCommand(
   };
   const systemctl = (parts: readonly string[]) => run('systemctl', ['--user', ...parts]);
   const [action, ...options] = args;
-  if (!['doctor', 'install', 'start', 'stop', 'restart', 'status', 'overview', 'diagnose', 'credential-check', 'uninstall'].includes(action ?? '')) {
-    throw new Error('Linux tunnel supports doctor, install, start, stop, restart, status, overview, diagnose, credential-check and uninstall.');
+  if (!['doctor', 'install', 'install-start', 'start', 'stop', 'restart', 'status', 'overview', 'diagnose', 'credential-check', 'uninstall'].includes(action ?? '')) {
+    throw new Error('Linux tunnel supports doctor, install, install-start, start, stop, restart, status, overview, diagnose, credential-check and uninstall.');
+  }
+  // First-run registration and activation run inside the same existing
+  // manager-owned operation. This does not create a profile, grant operator
+  // authority, or infer remote readiness. Never activate an existing unit
+  // through this path: install uses exclusive creation and fails on EEXIST.
+  if (action === 'install-start') {
+    await runLinuxTunnelCommand(['install', ...options], dependencies);
+    try {
+      await runLinuxTunnelCommand(['start'], dependencies);
+    } catch {
+      // Registration succeeded, but activation may have taken effect before
+      // its acknowledgement was lost. Preserve the unit for explicit status
+      // and recovery; never blindly retry or roll back a potentially live unit.
+      throw Object.assign(new Error('Linux tunnel first-run activation unverified.'),
+        { code: 'E_TUNNEL_OUTCOME_UNVERIFIED' });
+    }
+    return { action, unit: LINUX_TUNNEL_UNIT };
   }
   // The observer reuses already reviewed status and diagnostic readers.
   // Each OS observation is point-in-time; disagreement cannot imply remote success.

@@ -6,7 +6,7 @@ import { LINUX_TUNNEL_UNIT, parseLinuxTunnelOptions, runLinuxTunnelCommand } fro
 
 const execute = promisify(execFile);
 const operation = 'r-desktop-commander-operation.service';
-const mutations = new Set(['install', 'start', 'restart', 'stop', 'uninstall']);
+const mutations = new Set(['install', 'install-start', 'start', 'restart', 'stop', 'uninstall']);
 const worker = fileURLToPath(new URL('./tunnel-operation-worker.js', import.meta.url));
 const outcomes = new Map<number, string>([
   [80, 'E_TUNNEL_EFFECTIVE_UNIT_UNVERIFIED'],
@@ -23,7 +23,7 @@ const outcomes = new Map<number, string>([
 
 function validateRequest(args: readonly string[]): void {
   if (!mutations.has(args[0])) throw new Error('Invalid tunnel operation.');
-  if (args[0] === 'install') parseLinuxTunnelOptions(args.slice(1));
+  if (args[0] === 'install' || args[0] === 'install-start') parseLinuxTunnelOptions(args.slice(1));
   else if (args.length !== 1) throw new Error('Unexpected tunnel operation arguments.');
 }
 

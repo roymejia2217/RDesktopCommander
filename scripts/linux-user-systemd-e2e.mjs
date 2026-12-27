@@ -17,7 +17,7 @@ if (process.platform !== 'linux' || process.getuid?.() === 0) {
 }
 const candidate = process.argv[2];
 if (!candidate || !isAbsolute(candidate)) throw new Error('Expected an absolute restored candidate path.');
-const { LINUX_TUNNEL_UNIT } = await import(
+const { LINUX_TUNNEL_UNIT, buildLinuxTunnelUnit } = await import(
   pathToFileURL(join(candidate, 'dist/platform/linux/tunnel-lifecycle.js')).href
 );
 const manifest = JSON.parse(await readFile(join(candidate, 'candidate-manifest.json'), 'utf8'));
@@ -168,13 +168,25 @@ try {
   assert.deepEqual(executeCli(['uninstall']), { action: 'uninstall', unit: LINUX_TUNNEL_UNIT });
   installed = false;
   await assert.rejects(lstat(unitFile), { code: 'ENOENT' });
-  assert.deepEqual(executeCli(options), { action: 'install', unit: LINUX_TUNNEL_UNIT });
-  installed = true;
+  try {
+    assert.deepEqual(executeCli(['install-start', ...options.slice(1)]),
+      { action: 'install-start', unit: LINUX_TUNNEL_UNIT });
+  } finally {
+    // Activation may be unverified after successful exclusive registration.
+    // Preserve cleanup ownership even when the first-run CLI reports failure.
+    installed = await readFile(unitFile, 'utf8').then(content => {
+      assert.equal(content, buildLinuxTunnelUnit(bin, workspace, 'ci'),
+        'Never remove an unexpected unit after uncertain installation');
+      return true;
+    }, error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+  }
   assert.equal((await lstat(unitFile)).mode & 0o077, 0, 'Unit permissions must be private');
   execFileSync('systemd-analyze', ['--user', 'verify', unitFile],
     { encoding: 'utf8', timeout: 10000, maxBuffer: 65536 });
 
-  assert.deepEqual(executeCli(['start']), { action: 'start', unit: LINUX_TUNNEL_UNIT });
   const first = pid();
   // Test against the actual manager-loaded unit, not a path-only inspection.
   // A harmless injected environment directive proves that drop-ins are

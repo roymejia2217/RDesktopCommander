@@ -4,7 +4,7 @@
 does not install a service on a development host and does not authorize
 processing protected or confidential documents.
 
-The RDC CLI exposes `node dist/index.js tunnel doctor|install|start|stop|restart|status|diagnose|uninstall`
+The RDC CLI exposes `node dist/index.js tunnel doctor|install|install-start|start|stop|restart|status|diagnose|uninstall`
 on Linux. It uses **official `systemctl --user`**, without an intermediate
 shell, hand-rolled watchdog, root service or privileged system directory.
 The user must supply the already-installed official tunnel-client absolute
@@ -13,6 +13,14 @@ preflight verifies the existing user manager, binary and profile without
 creating a JDC unit. Install invokes
 `tunnel-client doctor --profile-dir ... --profile ... --explain` before any
 filesystem mutation. No profile secrets or tokens are copied into the unit.
+
+First-run callers with an already initialized official profile can use
+`tunnel install-start --bundled --profile-dir <absolute> --profile <name>`
+to register and enable the service in one existing manager-owned operation.
+It never overwrites or revives an existing unit. If activation is uncertain,
+inspect status or use explicit STOP/recovery; do not replay installation.
+This is a CLI lifecycle primitive, not graphical credential enrollment,
+independent operator authorization or proof of remote delivery.
 
 ### Concurrent operations and interrupted clients
 

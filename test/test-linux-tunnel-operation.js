@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { buildOperation, decodeOperationFailure, verifyOperationOwner } from '../dist/platform/linux/tunnel-operation.js';
 
 test('every mutating command uses one manager-owned operation with a bounded lifetime', () => {
-  for (const action of ['start', 'stop', 'restart', 'uninstall', 'install']) {
-    const request = action === 'install'
+  for (const action of ['start', 'stop', 'restart', 'uninstall', 'install', 'install-start']) {
+    const request = (action === 'install' || action === 'install-start')
       ? [action, '--profile', 'ci', '--profile-dir', '/home/test/with spaces', '--tunnel-client-bin', '/opt/client']
       : [action];
     const argv = buildOperation(request);

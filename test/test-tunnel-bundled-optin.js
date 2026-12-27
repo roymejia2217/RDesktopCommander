@@ -12,9 +12,14 @@ test('bundled tunnel selection is explicit and preserves old CLI options', () =>
   assert.deepEqual(windows, ['install', '--tunnel-client-bin', 'C:\\JDC\\tools\\tunnel-client\\tunnel-client.exe']);
 });
 
-test('bundled mode is permitted for Linux doctor only as a read-only action', () => {
+test('bundled mode is permitted for Linux doctor and first-run install-start', () => {
   const result = expandBundledTunnelArguments(['doctor', '--bundled'], 'linux', '/opt/r-desktop-commander');
   assert.deepEqual(result, ['doctor', '--tunnel-client-bin', '/opt/r-desktop-commander/tools/tunnel-client/tunnel-client']);
+  const options = ['install-start', '--profile-dir', '/data/profiles', '--profile', 'ci'];
+  assert.deepEqual(expandBundledTunnelArguments([...options, '--bundled'], 'linux', '/opt/r-desktop-commander'),
+    [...options, '--tunnel-client-bin', '/opt/r-desktop-commander/tools/tunnel-client/tunnel-client']);
+  assert.throws(() => expandBundledTunnelArguments(['install-start', '--bundled'], 'win32'), /bundled/i);
+
 });
 
 test('ambiguous or implicit bundled selection fails closed', () => {

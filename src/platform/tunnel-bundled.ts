@@ -13,8 +13,8 @@ export function expandBundledTunnelArguments(
     if (platform !== 'win32' && platform !== 'linux') {
         throw new Error('Unsupported platform for bundled tunnel client.');
     }
-    if (args[0] !== 'install' && !(platform === 'linux' && args[0] === 'doctor')) {
-        throw new Error('--bundled supports explicit install, or read-only Linux doctor.');
+    if (args[0] !== 'install' && !(platform === 'linux' && (args[0] === 'doctor' || args[0] === 'install-start'))) {
+        throw new Error('--bundled supports explicit install, Linux install-start, or read-only Linux doctor.');
     }
     if (args.filter((value) => value === '--bundled').length !== 1 ||
         args.includes('--tunnel-client-bin')) {

@@ -622,7 +622,7 @@ export async function runTunnel(
     }
     if (platform === 'linux') {
         if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
-            console.log('Linux tunnel: doctor|install --tunnel-client-bin <absolute> --profile-dir <absolute> --profile <name> | start | stop | restart | status | overview | diagnose | credential-check | uninstall; doctor|install --bundled --profile-dir <absolute> --profile <name>');
+            console.log('Linux tunnel: doctor|install|install-start --tunnel-client-bin <absolute> --profile-dir <absolute> --profile <name> | start | stop | restart | status | overview | diagnose | credential-check | uninstall; doctor|install|install-start --bundled --profile-dir <absolute> --profile <name>');
             return;
         }
         try {

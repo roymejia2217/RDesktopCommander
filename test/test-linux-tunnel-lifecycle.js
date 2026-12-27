@@ -72,7 +72,7 @@ test('Linux tunnel denies untrusted executable custody before doctor or activati
   const deps = { platform: 'linux', home, run };
   const args = ['--tunnel-client-bin', client, '--profile-dir', profiles, '--profile', 'jdc'];
   try {
-    await mkdir(profiles);
+    await mkdir(profiles, { mode: 0o700 });
     await writeFile(client, 'fixture only: never executed by injected runner\n', { mode: 0o700 });
     for (const mode of [0o777, 0o770]) {
       await chmod(client, mode);
@@ -215,9 +215,9 @@ test('Linux systemd user lifecycle and actual health are fail-closed and preserv
   const profiles = path.join(home, 'profiles');
   const profilePath = path.join(profiles, 'profile.yaml');
   const profileUrl = path.join(home, 'health.url');
-  await mkdir(profiles);
+  await mkdir(profiles, { mode: 0o700 });
   await writeFile(profilePath,
-    'control_plane:\n  api_key: file:/private/runtime.key\nhealth:\n  url_file: ' + profileUrl + '\n');
+    'control_plane:\n  api_key: file:/private/runtime.key\nhealth:\n  url_file: ' + profileUrl + '\n', { mode: 0o600 });
   const calls = [];
   let alive = true;
   let healthy = true;
@@ -987,4 +987,64 @@ test('Linux checks the manager job before activation and verifies completion bef
   after = stopped;
   assert.equal((await invoke('uninstall')).action, 'uninstall');
   await assert.rejects(stat(file), { code: 'ENOENT' });
+});
+
+test('first-run install-start registers and activates exactly once, and never revives an existing stopped unit', {
+  skip: process.platform !== 'linux',
+}, async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'jdc-linux-first-run-'));
+  const client = path.join(home, 'client');
+  const profiles = path.join(home, 'profiles');
+  const unit = path.join(home, '.config', 'systemd', 'user', LINUX_TUNNEL_UNIT);
+  const calls = [];
+  let active = false;
+  let failActivation = false;
+  const run = async (bin, args) => {
+    calls.push([bin, ...args]);
+    if (bin === 'systemctl') {
+      if (args.includes('--property=FragmentPath')) {
+        return 'FragmentPath=' + unit + '\nDropInPaths=\nLoadState=loaded\nNeedDaemonReload=no\n';
+      }
+      if (args.includes('--property=Job')) {
+        if (!args.includes('--property=ActiveState')) return 'Job=\n';
+        return active ? runningUnit : stoppedUnit;
+      }
+      if (args[1] === 'enable') {
+        if (failActivation) throw new Error('untrusted manager output');
+        active = true;
+      }
+      if (args[1] === 'disable') active = false;
+    }
+    return '';
+  };
+  const deps = { platform: 'linux', home, run };
+  const options = ['install-start', '--tunnel-client-bin', client, '--profile-dir', profiles, '--profile', 'ci'];
+  try {
+    await mkdir(profiles, { mode: 0o700 });
+    await writeFile(client, 'synthetic client', { mode: 0o700 });
+    assert.deepEqual(await runLinuxTunnelCommand(options, deps), {
+      action: 'install-start', unit: LINUX_TUNNEL_UNIT,
+    });
+    assert.equal(active, true);
+    assert.equal(calls.filter(c => c[0] === client && c[1] === 'doctor').length, 1);
+    assert.equal(calls.filter(c => c[0] === 'systemctl' && c[2] === 'enable').length, 1);
+    await runLinuxTunnelCommand(['stop'], deps);
+    const before = await readFile(unit, 'utf8');
+    calls.length = 0;
+    await assert.rejects(runLinuxTunnelCommand(options, deps), { code: 'EEXIST' });
+    assert.equal(await readFile(unit, 'utf8'), before);
+    assert.equal(active, false);
+    assert.equal(calls.filter(c => c[0] === 'systemctl' && c[2] === 'enable').length, 0);
+    await runLinuxTunnelCommand(['uninstall'], deps);
+    await assert.rejects(stat(unit), { code: 'ENOENT' });
+    failActivation = true;
+    await assert.rejects(runLinuxTunnelCommand(options, deps), { code: 'E_TUNNEL_OUTCOME_UNVERIFIED' });
+    assert.equal((await stat(unit)).isFile(), true, 'Preserve registered unit for explicit recovery');
+    assert.equal(active, false);
+    await assert.rejects(runLinuxTunnelCommand(options, deps), { code: 'EEXIST' });
+    await runLinuxTunnelCommand(['uninstall'], deps);
+    await assert.rejects(stat(unit), { code: 'ENOENT' });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
