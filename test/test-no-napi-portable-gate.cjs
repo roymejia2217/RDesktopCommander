@@ -66,3 +66,13 @@ test('native security CI verifies denial on pinned Node.js 22.19 and 24 runtimes
     previous = index;
   }
 });
+
+test('the out-of-process Rust authority and operator UI locked graphs exclude N-API', () => {
+  for (const component of ['authority-service', 'tunnel-operator-ui']) {
+    const lock = fs.readFileSync(path.join(root, 'native', component, 'Cargo.lock'), 'utf8');
+    const packages = [...lock.matchAll(/^name = "([^"]+)"$/gm)].map(match => match[1]);
+    assert.ok(packages.length > 0, 'Cargo lock package inventory is required');
+    assert.ok(!packages.some(name => /^(?:napi(?:-.*)?|jdc-napi-receiver-fixture)$/.test(name)),
+      component + ' must not acquire the N-API receiver dependency');
+  }
+});

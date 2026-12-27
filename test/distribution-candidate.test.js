@@ -150,6 +150,39 @@ test('a recomputed SHA-256 manifest cannot authorize extra test or private evide
   });
 });
 
+test('receiver research binaries cannot enter approved runtime roots, even with a matching manifest', async () => {
+  await withFixture(async options => {
+    for (const excluded of [
+      'dist/research/libjdc_napi_receiver_fixture.so',
+      'dist/jdc_napi_receiver_fixture.dll',
+      'node_modules/fixture/jdc-napi-receiver-fixture.node',
+      'dist/napi-receiver-ffi/source.txt',
+      'dist/receiver-test-fixture/metadata.json',
+    ]) {
+      await buildCandidate(options);
+      const payloadPath = join(options.destination, ...excluded.split('/'));
+      await mkdir(dirname(payloadPath), { recursive: true });
+      const bytes = Buffer.from('SYNTHETIC-NON-AUTHORIZING-FIXTURE');
+      await writeFile(payloadPath, bytes);
+      const manifestPath = join(options.destination, 'candidate-manifest.json');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      manifest.files.push({
+        path: excluded, byteLength: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+      manifest.files.sort((a, b) => a.path.localeCompare(b.path, 'en'));
+      manifest.fileCount = manifest.files.length;
+      await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+      await assert.rejects(verifyCandidate(options), /Unapproved receiver research artifact/);
+      const sourcePath = join(options.source, ...excluded.split('/'));
+      await mkdir(dirname(sourcePath), { recursive: true });
+      await writeFile(sourcePath, bytes);
+      await assert.rejects(buildCandidate(options), /Unapproved receiver research artifact/);
+      await rm(sourcePath);
+    }
+  });
+});
+
 test('changed payload bytes and added unmanifested files fail closed', async () => {
   await withFixture(async options => {
     await buildCandidate(options);
