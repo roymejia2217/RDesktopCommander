@@ -66,6 +66,29 @@ independent operator authentication/privileged controls are **not proven**.
 Live remote acceptance and complete #150/#248 closure remain separate work.
 Do not infer interactive Linux parity or release approval from a .deb smoke.
 
+## Linux first-run credential publication evidence
+
+The non-shipping `tunnel-local-rotation` crate now has an initial-publication
+primitive separate from replacement/rotation: the target must be absent,
+its anchored parent must be private, and the common writer lease must be
+available with no unresolved rotation journal. Linux `O_TMPFILE` creates an
+unnamed mode-0600 candidate; fsync precedes a no-replace link from the open
+descriptor. No named cleartext staging file remains on a pre-publication
+crash. After a successful link, an uncertain identity/durability check is
+reported as requiring inspection, not as a no-effect denial.
+The caller's mutable buffer is cleared on returned success or denial.
+Unsupported filesystems and insecure ancestors fail closed.
+
+Synthetic tests exercise initial custody, subsequent rotation, existing
+files/symlinks, malformed input, journal conflicts and competing writers
+on Linux Mint 27 (including ext4 in a private directory).
+This is a filesystem primitive only: it is not a GUI integration, protected
+first-time enrollment, proof of provider authentication, or an independent
+operator authorization boundary. No installed service or remote MCP route
+calls it. A same-UID process can still access user-owned credential files;
+the managed cross-principal design remains necessary before production
+activation.
+
 ## User-test milestones and required ordering
 
 1. **Read-only real UX early:** ship Windows native Rust/egui Overview and
