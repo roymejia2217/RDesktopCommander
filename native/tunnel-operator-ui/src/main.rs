@@ -952,7 +952,11 @@ mod tests {
             ]
         );
         assert!(CONNECTION_SETUP_LINKS[1].2.contains("not an admin API key"));
-        assert!(CONNECTION_SETUP_LINKS[2].2.contains("while the tunnel is running"));
+        assert!(
+            CONNECTION_SETUP_LINKS[2]
+                .2
+                .contains("while the tunnel is running")
+        );
     }
 
     #[test]
