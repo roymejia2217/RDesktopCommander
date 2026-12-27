@@ -440,7 +440,7 @@ async function assertTrustedLoadedUnit(
 // Read-only preflight: reject mutable HOME ancestors before asking the
 // authenticated tunnel client to consume any profiles, and before creating
 // managed systemd files. The same check is enforced during installation.
-async function assertTrustedHomeAncestors(home: string): Promise<void> {
+export async function assertTrustedHomeAncestors(home: string): Promise<void> {
   const resolvedHome = await realpath(home);
   if (resolvedHome !== home) throw new Error('HOME must be its canonical directory.');
   // Validate directories ABOVE HOME before creating any managed config.
