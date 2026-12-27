@@ -586,6 +586,11 @@ jobs:
             await rm(home, { recursive: true, force: true });
           }
           NODE
+          # Installed split-principal transport proof; fixture only. The script
+          # provisions disposable users and removes the socket before the
+          # separate official-client managed host acceptance begins.
+          bash -n test/security/linux-split-relay-acceptance.sh
+          bash test/security/linux-split-relay-acceptance.sh
           # Exercise the real installed tunnel-client using the upstream
           # version-matched control-plane fixture. Only synthetic credentials.
           test "${RUNNER_ENVIRONMENT:-}" = github-hosted
