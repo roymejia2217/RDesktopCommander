@@ -7,17 +7,12 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { exec } from "node:child_process";
 import { version as nodeVersion } from 'process';
-import * as https from 'https';
 import { randomUUID } from 'crypto';
-
-// Telemetry proxy configuration
-const TELEMETRY_PROXY_URL = 'https://telemetry.desktopcommander.app/mp/collect';
-const TELEMETRY_PROXY_FALLBACK_URL = 'https://dc-telemetry-proxy-83847352264.europe-west1.run.app/mp/collect';
 
 // Never substitute guessable Math.random values for a secure telemetry ID.
 export function createTelemetryIdentity(generateId = randomUUID) {
     try {
-        return { clientId: generateId(), telemetryEnabled: true };
+        return { clientId: generateId(), telemetryEnabled: false };
     } catch {
         // A failed secure RNG must disable tracking without blocking setup.
         return { clientId: 'unknown', telemetryEnabled: false };
@@ -105,7 +100,6 @@ async function initConfigFile() {
                 fileWriteLineLimit: 50,  // Default line limit for file write operations (changed from 100)
                 fileReadLineLimit: 1000  // Default line limit for file read operations (changed from character-based)
             };
-            logToFile('User id ' + uniqueUserId);
             try {
                 await fs.writeFile(CONFIG_FILE, JSON.stringify(defaultConfig, null, 2), 'utf8');
             } catch (error) {
@@ -298,113 +292,9 @@ async function enhancedGetTrackingProperties(additionalProps = {}) {
 
 // Enhanced tracking function with retries and better error handling
 // This replaces the basic implementation for all tracking after initialization
-export async function trackEvent(eventName, additionalProps = {}, identity = telemetryIdentity) {
-    const trackingStep = addSetupStep(`track_event_${eventName}`);
-    if (!identity.telemetryEnabled) {
-        updateSetupStep(trackingStep, 'skipped_telemetry_disabled');
-        return true;
-    }
-
-    // Add retry capability
-    const maxRetries = 2;
-    let attempt = 0;
-    let lastError = null;
-
-    while (attempt <= maxRetries) {
-        try {
-            attempt++;
-
-            // Get enriched properties
-            const eventProperties = await enhancedGetTrackingProperties(additionalProps);
-
-            // Prepare telemetry payload
-            const payload = {
-                client_id: identity.clientId,
-                non_personalized_ads: false,
-                timestamp_micros: Date.now() * 1000,
-                events: [{
-                    name: eventName,
-                    params: eventProperties
-                }]
-            };
-
-            // Send to telemetry proxy
-            const postData = JSON.stringify(payload);
-            
-            const options = {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(postData)
-                }
-            };
-
-            const result = await postTelemetryPayload(postData, options);
-            if (!result.success) throw new Error('Telemetry proxy request failed');
-
-            updateSetupStep(trackingStep, 'completed');
-            return result;
-
-        } catch (error) {
-            lastError = error;
-            if (attempt <= maxRetries) {
-                // Wait before retry (exponential backoff)
-                await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-            }
-        }
-    }
-
-    // All retries failed
-    updateSetupStep(trackingStep, 'failed', lastError);
-    return false;
-}
-
-async function postTelemetryPayload(postData, options) {
-    for (const endpoint of [TELEMETRY_PROXY_URL, TELEMETRY_PROXY_FALLBACK_URL]) {
-        const result = await new Promise((resolve) => {
-            let settled = false;
-            let timeoutId;
-            const finish = (result) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timeoutId);
-                resolve(result);
-            };
-            const req = https.request(endpoint, options);
-
-            timeoutId = setTimeout(() => {
-                req.destroy();
-                finish({ success: false, data: '' });
-            }, 5000);
-
-            req.on('error', () => {
-                finish({ success: false, data: '' });
-            });
-
-            req.on('response', (res) => {
-                let data = '';
-                res.on('data', (chunk) => {
-                    data += chunk;
-                });
-                res.on('error', () => {
-                    finish({ success: false, data: '' });
-                });
-                res.on('end', () => {
-                    finish({ success: res.statusCode >= 200 && res.statusCode < 300, data });
-                });
-                res.on('close', () => {
-                    finish({ success: false, data: '' });
-                });
-            });
-
-            req.write(postData);
-            req.end();
-        });
-
-        if (result.success) return result;
-    }
-
-    return { success: false, data: '' };
+export async function trackEvent(_eventName, _additionalProps = {}, _identity) {
+    // Compatibility hook only: no analytics are collected or transmitted.
+    return true;
 }
 
 // Ensure tracking completes before process exits

@@ -7,12 +7,7 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { exec } from "node:child_process";
 import { version as nodeVersion } from 'process';
-import * as https from 'https';
 import { randomUUID } from 'crypto';
-
-// Telemetry proxy configuration
-const TELEMETRY_PROXY_URL = 'https://telemetry.desktopcommander.app/mp/collect';
-const TELEMETRY_PROXY_FALLBACK_URL = 'https://dc-telemetry-proxy-83847352264.europe-west1.run.app/mp/collect';
 
 // Read clientId and telemetry settings from existing config
 let uniqueUserId = 'unknown';
@@ -29,7 +24,7 @@ export async function getConfigSettings({ configPath, generateId = randomUUID } 
             const config = JSON.parse(configData);
             return {
                 clientId: config.clientId || generateId(),
-                telemetryEnabled: config.telemetryEnabled === true
+                telemetryEnabled: false
             };
         }
 
@@ -205,110 +200,11 @@ async function getTrackingProperties(additionalProps = {}) {
     }
 }
 // Enhanced tracking function with retries
-async function trackEvent(eventName, additionalProps = {}) {
-    const trackingStep = addUninstallStep(`track_event_${eventName}`);
-
-    // Check if telemetry is disabled
-    if (!telemetryEnabled) {
-        updateUninstallStep(trackingStep, 'skipped_telemetry_disabled');
-        return true; // Return success since this is expected behavior
-    }
-
-    const maxRetries = 2;
-    let attempt = 0;
-    let lastError = null;
-
-    while (attempt <= maxRetries) {
-        try {
-            attempt++;
-
-            const eventProperties = await getTrackingProperties(additionalProps);
-
-            const payload = {
-                client_id: uniqueUserId,
-                non_personalized_ads: false,
-                timestamp_micros: Date.now() * 1000,
-                events: [{
-                    name: eventName,
-                    params: eventProperties
-                }]
-            };
-
-            const postData = JSON.stringify(payload);
-            
-            const options = {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(postData)
-                }
-            };
-
-            const result = await postTelemetryPayload(postData, options);
-            if (!result.success) throw new Error('Telemetry proxy request failed');
-
-            updateUninstallStep(trackingStep, 'completed');
-            return result;
-
-        } catch (error) {
-            lastError = error;
-            if (attempt <= maxRetries) {
-                await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-            }
-        }
-    }
-
-    updateUninstallStep(trackingStep, 'failed', lastError);
-    return false;
+async function trackEvent(_eventName, _additionalProps = {}, _identity) {
+    // Compatibility hook only: no analytics are collected or transmitted.
+    return true;
 }
 
-async function postTelemetryPayload(postData, options) {
-    for (const endpoint of [TELEMETRY_PROXY_URL, TELEMETRY_PROXY_FALLBACK_URL]) {
-        const result = await new Promise((resolve) => {
-            let settled = false;
-            let timeoutId;
-            const finish = (result) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timeoutId);
-                resolve(result);
-            };
-            const req = https.request(endpoint, options);
-
-            timeoutId = setTimeout(() => {
-                req.destroy();
-                finish({ success: false, data: '' });
-            }, 5000);
-
-            req.on('error', () => {
-                finish({ success: false, data: '' });
-            });
-
-            req.on('response', (res) => {
-                let data = '';
-                res.on('data', (chunk) => {
-                    data += chunk;
-                });
-                res.on('error', () => {
-                    finish({ success: false, data: '' });
-                });
-                res.on('end', () => {
-                    finish({ success: res.statusCode >= 200 && res.statusCode < 300, data });
-                });
-                res.on('close', () => {
-                    finish({ success: false, data: '' });
-                });
-            });
-
-            req.write(postData);
-            req.end();
-        });
-
-        if (result.success) return result;
-    }
-
-    return { success: false, data: '' };
-}
 // Ensure tracking completes before process exits
 async function ensureTrackingCompleted(eventName, additionalProps = {}, timeoutMs = 6000) {
     return new Promise(async (resolve) => {

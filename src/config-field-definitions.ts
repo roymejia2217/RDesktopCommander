@@ -24,8 +24,8 @@ export const CONFIG_FIELD_DEFINITIONS = {
     valueType: 'string',
   },
   telemetryEnabled: {
-    label: 'Anonymous Telemetry',
-    description: 'When on, Desktop Commander sends anonymous usage information that helps improve product quality. When off, no telemetry data is sent.',
+    label: 'Legacy telemetry setting (inactive)',
+    description: 'Retained for compatibility only. RDesktopCommander does not send usage analytics, regardless of this value.',
     valueType: 'boolean',
   },
   fileReadLineLimit: {

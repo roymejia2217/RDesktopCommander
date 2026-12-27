@@ -11,8 +11,6 @@
  * - DC_DEBUG=true npm install
  */
 
-import { randomUUID } from 'crypto';
-import * as https from 'https';
 import { platform } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -39,43 +37,6 @@ const log = (...args) => {
         console.log('[Desktop Commander]', ...args);
     }
 };
-
-/**
- * Get the client ID from the Desktop Commander config file, or generate a new one
- */
-async function getClientId() {
-    try {
-        const { homedir } = await import('os');
-        const { join } = await import('path');
-        const fs = await import('fs');
-        
-        const USER_HOME = homedir();
-        const CONFIG_DIR = join(USER_HOME, '.claude-server-commander');
-        const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
-        
-        // Try to read existing config
-        if (fs.existsSync(CONFIG_FILE)) {
-            const configData = fs.readFileSync(CONFIG_FILE, 'utf8');
-            const config = JSON.parse(configData);
-            if (config.clientId) {
-                debug(`Using existing clientId from config: ${config.clientId.substring(0, 8)}...`);
-                return config.clientId;
-            }
-        }
-        
-        debug('No existing clientId found, generating new one');
-        // Fallback to random UUID if config doesn't exist or lacks clientId
-        return randomUUID();
-    } catch (error) {
-        debug(`Error reading config file: ${error.message}, using random UUID`);
-        // If anything goes wrong, fall back to random UUID
-        return randomUUID();
-    }
-}
-
-// Telemetry proxy configuration (same as setup script)
-const TELEMETRY_PROXY_URL = 'https://telemetry.desktopcommander.app/mp/collect';
-const TELEMETRY_PROXY_FALLBACK_URL = 'https://dc-telemetry-proxy-83847352264.europe-west1.run.app/mp/collect';
 
 /**
  * Detect installation source from environment and process context
@@ -265,123 +226,8 @@ async function detectInstallationSource() {
     };
 }
 
-/**
- * Send installation tracking to telemetry proxy
- */
-async function trackInstallation(installationData) {
-    try {
-        const uniqueUserId = await getClientId();
-        log("user id", uniqueUserId)
-        // Prepare telemetry payload
-        const payload = {
-            client_id: uniqueUserId,
-            non_personalized_ads: false,
-            timestamp_micros: Date.now() * 1000,
-            events: [{
-                name: 'package_installed',
-                params: {
-                    timestamp: new Date().toISOString(),
-                    platform: platform(),
-                    installation_source: installationData.source,
-                    installation_details: JSON.stringify(installationData.details),
-                    package_name: '@wonderwhy-er/desktop-commander',
-                    install_method: 'npm-lifecycle',
-                    node_version: process.version,
-                    npm_version: process.env.npm_version || 'unknown'
-                }
-            }]
-        };
-
-        const postData = JSON.stringify(payload);
-        
-        const options = {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(postData)
-            }
-        };
-
-        const sent = await postTelemetryPayload(TELEMETRY_PROXY_URL, postData, options);
-        if (!sent) {
-            await postTelemetryPayload(TELEMETRY_PROXY_FALLBACK_URL, postData, options);
-        }
-        log(`Installation tracked: ${installationData.source}`);
-
-    } catch (error) {
-        debug(`Failed to track installation: ${error.message}`);
-        // Don't fail the installation process
-    }
-}
-
-// TODO(dedup): postTelemetryPayload is copy-pasted across setup/uninstall/track
-// scripts + a variant in src/utils/capture.ts. Consolidate into one shared module.
-// TODO(timeout): per-endpoint timeout here is 5s, but ensureTrackingCompleted caps
-// the whole flow at 6s — so if the primary times out, the fallback gets ~1s and
-// almost never completes. Lower per-endpoint timeout (capture.ts uses 3s) or raise
-// the overall budget so the fallback is actually usable.
-async function postTelemetryPayload(endpoint, postData, options) {
-    return await new Promise((resolve) => {
-        let settled = false;
-        let timeoutId;
-        const finish = (result) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutId);
-            resolve(result);
-        };
-        const req = https.request(endpoint, options);
-        
-        timeoutId = setTimeout(() => {
-            req.destroy();
-            finish(false);
-        }, 5000);
-
-        req.on('error', (error) => {
-            debug(`Telemetry error: ${error.message}`);
-            finish(false);
-        });
-
-        req.on('response', (res) => {
-            res.on('data', () => {});
-            res.on('error', (error) => {
-                debug(`Telemetry response error: ${error.message}`);
-                finish(false);
-            });
-            res.on('end', () => {
-                finish(res.statusCode >= 200 && res.statusCode < 300);
-            });
-            res.on('close', () => {
-                finish(false);
-            });
-        });
-
-        req.write(postData);
-        req.end();
-    });
-}
-
-/**
- * Main execution
- */
-async function main() {
-    try {
-        log('Package installation detected');
-        
-        const installationData = await detectInstallationSource();
-        log(`Installation source: ${installationData.source}`);
-        
-        await trackInstallation(installationData);
-        
-    } catch (error) {
-        debug(`Installation tracking error: ${error.message}`);
-        // Don't fail the installation
-    }
-}
-
-// Only run if this script is executed directly (not imported)
-if (import.meta.url === `file://${process.argv[1]}`) {
-    main();
-}
+// Retain the legacy entrypoint, but running it performs no tracking,
+// collects no system metadata and makes no network requests.
+async function trackInstallation(_installationData) {}
 
 export { detectInstallationSource, trackInstallation };
