@@ -56,32 +56,46 @@ fn root_file(path: &Path, executable: bool) -> Result<()> {
     Ok(())
 }
 
+// Fixed-only diagnostics; never print credentials, command stderr or user-controlled unit contents.
+fn stage<T>(result: Result<T>, code: &'static str) -> Result<T> {
+    result.inspect_err(|_| eprintln!("rdc_lifecycle_stage={code}"))
+}
+
 fn installed_preflight() -> Result<()> {
     if rustix::process::geteuid().as_raw() != 0
         || rustix::process::getuid().as_raw() != 0
         || std::env::current_exe().map_err(|_| RotationDenied)? != Path::new(HELPER)
     {
-        return Err(RotationDenied);
+        return stage(Err(RotationDenied), "installed_identity");
     }
-    for executable in [
-        HELPER,
-        &format!("{ROOT}/runtime/node"),
-        &format!("{ROOT}/tools/tunnel-client/tunnel-client"),
+    for (executable, code) in [
+        (HELPER, "helper_custody"),
+        (&format!("{ROOT}/runtime/node"), "runtime_custody"),
+        (
+            &format!("{ROOT}/tools/tunnel-client/tunnel-client"),
+            "client_custody",
+        ),
     ] {
-        root_file(Path::new(executable), true)?;
+        stage(root_file(Path::new(executable), true), code)?;
     }
-    for file in [
-        format!("{ROOT}/dist/index.js"),
-        format!("{ROOT}/dist/platform/linux/tunnel-mcp-relay.js"),
-        format!("{ROOT}/dist/platform/linux/tunnel-split-health.js"),
-        format!("{UNIT_DIR}/{HEALTH}"),
-        format!("{UNIT_DIR}/{TIMER}"),
-        format!("{UNIT_DIR}/{TUNNEL}"),
-        format!("{UNIT_DIR}/{SOCKET}"),
-        format!("{UNIT_DIR}/{TEMPLATE}"),
-        SYSUSERS.to_owned(),
+    for (file, code) in [
+        (format!("{ROOT}/dist/index.js"), "server_custody"),
+        (
+            format!("{ROOT}/dist/platform/linux/tunnel-mcp-relay.js"),
+            "relay_custody",
+        ),
+        (
+            format!("{ROOT}/dist/platform/linux/tunnel-split-health.js"),
+            "health_code_custody",
+        ),
+        (format!("{UNIT_DIR}/{HEALTH}"), "health_service_custody"),
+        (format!("{UNIT_DIR}/{TIMER}"), "health_timer_custody"),
+        (format!("{UNIT_DIR}/{TUNNEL}"), "tunnel_service_custody"),
+        (format!("{UNIT_DIR}/{SOCKET}"), "relay_socket_custody"),
+        (format!("{UNIT_DIR}/{TEMPLATE}"), "relay_template_custody"),
+        (SYSUSERS.to_owned(), "provider_definition_custody"),
     ] {
-        root_file(Path::new(&file), false)?;
+        stage(root_file(Path::new(&file), false), code)?;
     }
     Ok(())
 }
@@ -706,22 +720,25 @@ pub fn package_quiesce() -> Result<()> {
 
 pub fn package_resume() -> Result<()> {
     installed_preflight()?;
-    let _lease = manager_lease()?;
-    systemctl(&["daemon-reload"])?;
-    let facts = unit_facts(TUNNEL)?;
-    let transition = current_transition()?;
+    let _lease = stage(manager_lease(), "package_resume_lease")?;
+    stage(systemctl(&["daemon-reload"]), "package_resume_reload")?;
+    let facts = stage(unit_facts(TUNNEL), "package_resume_tunnel_facts")?;
+    let transition = stage(current_transition(), "package_resume_transition")?;
     if transition.as_deref() == Some("remove") {
         return Err(RotationDenied);
     }
     let enabled = facts.lines().any(|line| line == "UnitFileState=enabled");
-    verify_loaded(
-        &facts,
-        &format!("{UNIT_DIR}/{TUNNEL}"),
-        "",
-        "inactive",
-        Some(if enabled { "enabled" } else { "disabled" }),
+    stage(
+        verify_loaded(
+            &facts,
+            &format!("{UNIT_DIR}/{TUNNEL}"),
+            "",
+            "inactive",
+            Some(if enabled { "enabled" } else { "disabled" }),
+        ),
+        "package_resume_tunnel_registration",
     )?;
-    verify_health_idle()?;
+    stage(verify_health_idle(), "package_resume_health_registration")?;
     if transition.as_deref() == Some("upgrade-active") {
         if !enabled {
             return Err(RotationDenied);

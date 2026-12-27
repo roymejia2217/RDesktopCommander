@@ -593,7 +593,14 @@ jobs:
           apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkexec
-          sudo dpkg -i "$deb"
+          if ! sudo dpkg -i "$deb"; then
+            # Disposable runner: bounded package paths and unit metadata only.
+            namei -l /opt/r-desktop-commander/rdc-linux-enrollment /opt/r-desktop-commander/runtime/node /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/sysusers.d/rdc-tunnel-provider.conf /run || true
+            for unit in rdc-split-tunnel.service rdc-split-health.service rdc-split-health.timer; do
+              systemctl show "$unit" --property=FragmentPath,DropInPaths,LoadState,ActiveState,UnitFileState --all --no-pager || true
+            done
+            exit 1
+          fi
           test -x /opt/r-desktop-commander/rdc-linux-enrollment
           cmp "$RUNNER_TEMP/rdc-linux-enrollment/rdc-linux-enrollment" /opt/r-desktop-commander/rdc-linux-enrollment
           test -z "$(find /opt/r-desktop-commander -xdev \( ! -user root -o -perm /022 \) -print -quit)"

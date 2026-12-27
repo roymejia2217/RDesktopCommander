@@ -15,11 +15,9 @@ private=/run/rdc-relay-fixture-private
 code=/run/rdc-relay-fixture-code
 node=/opt/r-desktop-commander/runtime/node
 relay=/opt/r-desktop-commander/dist/platform/linux/tunnel-mcp-relay.js
-for name in "$desktop"; do
-  if getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
-    echo 'Unexpected existing fixture principal' >&2; exit 1
-  fi
-done
+if getent passwd "$desktop" >/dev/null || getent group "$desktop" >/dev/null; then
+  echo 'Unexpected existing fixture principal' >&2; exit 1
+fi
 for target in "$units/$unit" "$units/$template" "$dropin" "$socket_dir" "$private" "$code"; do
   [[ ! -e "$target" && ! -L "$target" ]] || exit 1
 done
