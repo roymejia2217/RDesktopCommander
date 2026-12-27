@@ -11,3 +11,8 @@ pub use linux::{
     publish_initial_local_file, recover_local_file, InitialPublication, LocalFileRotation,
     RecoveryOutcome, RotationDenied,
 };
+
+#[cfg(target_os = "linux")]
+mod enrollment;
+#[cfg(target_os = "linux")]
+pub use enrollment::{prepare_root_enrollment, EnrollmentInput, RootPreparation};

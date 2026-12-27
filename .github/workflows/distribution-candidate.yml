@@ -586,6 +586,14 @@ jobs:
             await rm(home, { recursive: true, force: true });
           }
           NODE
+          # Split-principal candidate units remain non-release until the root
+          # authorizer and lifecycle transaction are integrated.
+          if dpkg-deb --contents "$deb" | grep -E 'rdc-(split-tunnel|mcp-relay\.socket|tunnel-provider\.conf)'; then
+            echo 'Experimental split-principal units must not ship yet' >&2
+            exit 1
+          fi
+          systemd-sysusers --dry-run "$(realpath -e -- packaging/experimental/linux/sysusers.d/rdc-tunnel-provider.conf)"
+          systemd-analyze verify "$(realpath -e -- packaging/experimental/linux/systemd/rdc-split-tunnel.service)" "$(realpath -e -- packaging/experimental/linux/systemd/rdc-mcp-relay.socket)" "$(realpath -e -- packaging/experimental/linux/systemd/rdc-mcp-relay@.service)"
           # Installed split-principal transport proof; fixture only. The script
           # provisions disposable users and removes the socket before the
           # separate official-client managed host acceptance begins.

@@ -1,0 +1,54 @@
+# Non-release: split provider custody from the ordinary desktop MCP principal.
+# The independently authorized enrollment helper must provision the fixed
+# profile, credential and desktop socket policy before enabling this unit.
+[Unit]
+Description=RDesktopCommander protected OpenAI tunnel provider
+Documentation=https://github.com/roymejia2217/RDesktopCommander
+After=network-online.target rdc-mcp-relay.socket
+Wants=network-online.target
+Requires=rdc-mcp-relay.socket
+ConditionFileIsExecutable=/opt/r-desktop-commander/tools/tunnel-client/tunnel-client
+ConditionPathExists=/opt/r-desktop-commander/dist/platform/linux/tunnel-mcp-relay.js
+ConditionPathExists=/etc/rdc/tunnel/profiles/rdc-managed.yaml
+ConditionPathExists=/etc/rdc/tunnel/private/control-plane-api-key
+
+[Service]
+Type=exec
+User=rdc-tunnel-provider
+Group=rdc-tunnel-provider
+StateDirectory=rdc-split-tunnel
+StateDirectoryMode=0700
+RuntimeDirectory=rdc-split-tunnel
+RuntimeDirectoryMode=0700
+Environment=HOME=/var/lib/rdc-split-tunnel
+WorkingDirectory=/var/lib/rdc-split-tunnel
+LoadCredential=control-plane-api-key:/etc/rdc/tunnel/private/control-plane-api-key
+ExecStart=/opt/r-desktop-commander/tools/tunnel-client/tunnel-client run --profile-dir /etc/rdc/tunnel/profiles --profile rdc-managed --control-plane.api-key=file:%d/control-plane-api-key "--mcp.command=channel=main,command=/opt/r-desktop-commander/runtime/node /opt/r-desktop-commander/dist/platform/linux/tunnel-mcp-relay.js" --mcp.stdio-failure-policy=exit --health.unix-socket=/run/rdc-split-tunnel/health.sock --open-web-ui=false --allow-remote-ui=false
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+TimeoutStopSec=15s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+StandardOutput=journal
+StandardError=journal
+UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@ Description=RDC protected local MCP relay socket
 [Socket]
 ListenStream=/run/rdc-mcp-relay/mcp.sock
 SocketUser=root
-SocketGroup=jdc-managed-tunnel
+SocketGroup=rdc-tunnel-provider
 SocketMode=0660
 DirectoryMode=0755
 Accept=yes

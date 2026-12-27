@@ -4,7 +4,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_OS:-} == Linux && $(id -u) != 0 ]] || exit 1
-provider=jdc-managed-tunnel
+provider=rdc-tunnel-provider
 desktop=rdc-relay-desktop-fixture
 unit=rdc-mcp-relay.socket
 template=rdc-mcp-relay@.service

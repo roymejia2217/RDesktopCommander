@@ -84,6 +84,19 @@ jobs:
         if: matrix.target == 'linux-x64'
         run: cargo +1.91.1 test --locked --manifest-path native/tunnel-local-rotation/Cargo.toml
 
+      - name: Verify root-owned first-run custody on the disposable Linux runner
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${RUNNER_OS:-}" = Linux
+          test "$(id -u)" != 0
+          binary="$(cargo +1.91.1 test --locked --manifest-path native/tunnel-local-rotation/Cargo.toml --lib --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable')"
+          test -x "$binary"
+          sudo env RUNNER_ENVIRONMENT=github-hosted "$binary" --ignored --exact enrollment::tests::root_fixture_publishes_only_private_key_and_refuses_overwrite | tee "$RUNNER_TEMP/rdc-root-enrollment-proof.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/rdc-root-enrollment-proof.log"
+
       - name: Deny warnings in native Linux local rotation crate
         if: matrix.target == 'linux-x64'
         run: cargo +1.91.1 clippy --locked --all-targets --manifest-path native/tunnel-local-rotation/Cargo.toml -- -D warnings

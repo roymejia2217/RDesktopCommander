@@ -139,7 +139,7 @@ fn trusted_dir(file: &File, current_uid: u32, is_final: bool) -> Result<()> {
     Ok(())
 }
 
-fn verified_parent(path: &Path, current_uid: u32) -> Result<(File, String)> {
+pub(crate) fn verified_parent(path: &Path, current_uid: u32) -> Result<(File, String)> {
     if !path.is_absolute() {
         return Err(RotationDenied);
     }
@@ -307,12 +307,34 @@ pub fn publish_initial_local_file(target: &Path, secret: &mut [u8]) -> Result<In
 }
 
 fn publish_initial_inner(target: &Path, secret: &[u8]) -> Result<InitialPublication> {
+    publish_initial_as(target, secret, uid()?)
+}
+
+// Root use is confined to the distinct-principal enrollment backend. This
+// does not relax the public ordinary-user transaction's root denial.
+pub(crate) fn publish_root_initial_file(
+    target: &Path,
+    secret: &mut [u8],
+) -> Result<InitialPublication> {
+    let result = if geteuid().as_raw() == 0 && rustix::process::getuid().as_raw() == 0 {
+        publish_initial_as(target, secret, 0)
+    } else {
+        Err(RotationDenied)
+    };
+    secret.fill(0);
+    result
+}
+
+fn publish_initial_as(
+    target: &Path,
+    secret: &[u8],
+    current_uid: u32,
+) -> Result<InitialPublication> {
     use std::os::fd::AsRawFd;
     if secret.is_empty() || secret.len() > MAX_KEY || secret.iter().any(|b| *b < 0x20 || *b == 0x7f)
     {
         return Err(RotationDenied);
     }
-    let current_uid = uid()?;
     let (parent, name) = verified_parent(target, current_uid)?;
     if parent.metadata().map_err(|_| RotationDenied)?.mode() & 0o777 != 0o700 {
         return Err(RotationDenied);
