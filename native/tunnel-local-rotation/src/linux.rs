@@ -289,6 +289,79 @@ fn same_inode(file: &File, dev: u64, ino: u64) -> Result<bool> {
     Ok(m.dev() == dev && m.ino() == ino)
 }
 
+/// Initial credential publication is distinct from replacing a registered key.
+/// This fixture primitive does not confer operator authorization or start a service.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum InitialPublication {
+    DurableProviderUnverified,
+    PublicationRequiresInspection,
+}
+
+/// Publish only into an existing, private directory and never replace anything.
+/// O_TMPFILE keeps the candidate unnamed until its bytes are durable; a crash
+/// before publication cannot leave a named plaintext staging file.
+pub fn publish_initial_local_file(target: &Path, secret: &mut [u8]) -> Result<InitialPublication> {
+    let result = publish_initial_inner(target, secret);
+    secret.fill(0);
+    result
+}
+
+fn publish_initial_inner(target: &Path, secret: &[u8]) -> Result<InitialPublication> {
+    use std::os::fd::AsRawFd;
+    if secret.is_empty() || secret.len() > MAX_KEY || secret.iter().any(|b| *b < 0x20 || *b == 0x7f)
+    {
+        return Err(RotationDenied);
+    }
+    let current_uid = uid()?;
+    let (parent, name) = verified_parent(target, current_uid)?;
+    if parent.metadata().map_err(|_| RotationDenied)?.mode() & 0o777 != 0o700 {
+        return Err(RotationDenied);
+    }
+    let _lease = open_lock(&parent, current_uid)?;
+    if exists(&parent, JOURNAL)? || exists(&parent, NEXT)? || exists(&parent, &name)? {
+        return Err(RotationDenied);
+    }
+    let mut candidate = File::from(
+        osfs::openat(
+            &parent,
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| RotationDenied)?,
+    );
+    candidate.write_all(secret).map_err(|_| RotationDenied)?;
+    candidate.sync_all().map_err(|_| RotationDenied)?;
+    let info = candidate.metadata().map_err(|_| RotationDenied)?;
+    if !info.is_file()
+        || info.uid() != current_uid
+        || info.nlink() != 0
+        || info.mode() & 0o777 != 0o600
+        || info.len() != secret.len() as u64
+    {
+        return Err(RotationDenied);
+    }
+    // Linux documents the proc-fd link method for unprivileged O_TMPFILE
+    // publication. The source is our still-open descriptor, not user input.
+    // linkat never replaces an existing destination (including a symlink).
+    let source = format!("/proc/self/fd/{}", candidate.as_raw_fd());
+    osfs::linkat(
+        osfs::CWD,
+        source.as_str(),
+        &parent,
+        name.as_str(),
+        AtFlags::SYMLINK_FOLLOW,
+    )
+    .map_err(|_| RotationDenied)?;
+    // After link succeeds, never return a denial that implies no side effect.
+    let verified = read_private_file(&parent, &name, current_uid)
+        .and_then(|f| same_inode(&f, info.dev(), info.ino()));
+    if verified != Ok(true) || sync_dir(&parent).is_err() {
+        return Ok(InitialPublication::PublicationRequiresInspection);
+    }
+    Ok(InitialPublication::DurableProviderUnverified)
+}
+
 fn read_journal(dir: &File, current_uid: u32) -> Result<Journal> {
     let file = File::from(
         osfs::openat(

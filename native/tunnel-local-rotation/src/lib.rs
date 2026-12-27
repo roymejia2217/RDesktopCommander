@@ -7,4 +7,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{recover_local_file, LocalFileRotation, RecoveryOutcome, RotationDenied};
+pub use linux::{
+    publish_initial_local_file, recover_local_file, InitialPublication, LocalFileRotation,
+    RecoveryOutcome, RotationDenied,
+};
