@@ -564,6 +564,28 @@ jobs:
           cmp branding/exports/svg/rdc-app-icon.svg /usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg
           node scripts/operator-ui-bundle.mjs verify-installed /opt/r-desktop-commander "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
           /opt/r-desktop-commander/jdc-tunnel-operator-ui --check-installation
+          # First-run profile of the installed build must be consumable by
+          # the exact bundled upstream client. Doctor is local preflight, not
+          # proof of OpenAI authentication; never use actual credentials here.
+          /opt/r-desktop-commander/runtime/node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { mkdtemp, lstat, rm, writeFile } from 'node:fs/promises';
+          import { publishFirstRunProfile, FIRST_RUN_PROFILE } from '/opt/r-desktop-commander/dist/platform/linux/tunnel-first-run-profile.js';
+          const home = await mkdtemp('/tmp/rdc-installed-profile-');
+          try {
+            const paths = await publishFirstRunProfile(home, 'tunnel_00000000000000000000000000000000');
+            await writeFile(paths.key, 'synthetic-fixture-not-a-real-key', { flag: 'wx', mode: 0o600 });
+            assert.equal((await lstat(paths.key)).mode & 0o777, 0o600);
+            const output = execFileSync('/opt/r-desktop-commander/tools/tunnel-client/tunnel-client',
+              ['doctor', '--profile-dir', paths.directory, '--profile', FIRST_RUN_PROFILE, '--explain'],
+              { encoding: 'utf8', timeout: 15000, maxBuffer: 65536 });
+            assert.match(output, /RESULT\s+ok/);
+            console.log('Installed first-run profile and official client doctor: PASS (synthetic credential, no remote authentication)');
+          } finally {
+            await rm(home, { recursive: true, force: true });
+          }
+          NODE
           # Exercise the real installed tunnel-client using the upstream
           # version-matched control-plane fixture. Only synthetic credentials.
           test "${RUNNER_ENVIRONMENT:-}" = github-hosted
