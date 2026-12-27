@@ -90,7 +90,12 @@ function validateOperatorUiArtifactPolicy(nativeUi, portable) {
 }
 
 function validateLinuxOperatorUiArtifactPolicy(nativeUi, portable) {
-  if (!nativeUi || nativeUi.on !== 'workflow_call' ||
+  const expression = value => '$' + '{{ ' + value + ' }}';
+  const enrollmentOutputs = {
+    enrollment_artifact_id: {value: expression('jobs.native-gui.outputs.enrollment_artifact_id')},
+    enrollment_sha256: {value: expression('jobs.native-gui.outputs.enrollment_sha256')},
+  };
+  if (!nativeUi || JSON.stringify(nativeUi.on) !== JSON.stringify({workflow_call:{outputs:enrollmentOutputs}}) ||
       Object.keys(nativeUi.permissions ?? {}).length !== 1 ||
       nativeUi.permissions?.contents !== 'read') {
     reject('Linux native GUI must remain a source-bound unprivileged build');
@@ -143,6 +148,42 @@ function validateLinuxOperatorUiArtifactPolicy(nativeUi, portable) {
   const nfpm = candidate?.steps?.find(step =>
     step.name === 'Build nFPM Debian installer candidate');
   const install = candidate?.steps?.find(step => step.id === 'linux_installer_acceptance');
+  const helperBuild = steps.find(step => step.id === 'enrollment_build');
+  const helperUpload = steps.find(step => step.id === 'enrollment_upload');
+  const helperStage = expression('runner.temp') + '/rdc-linux-enrollment';
+  const id = expression('needs.linux-operator-ui.outputs.enrollment_artifact_id');
+  const digest = expression('needs.linux-operator-ui.outputs.enrollment_sha256');
+  const preflight = candidate?.steps?.find(step => step.name === 'Require immutable Linux enrollment authority identity');
+  const transfer = candidate?.steps?.find(step => step.name === 'Download exact Linux enrollment authority');
+  if (JSON.stringify(job.outputs) !== JSON.stringify({
+      enrollment_artifact_id: expression('steps.enrollment_upload.outputs.artifact-id'),
+      enrollment_sha256: expression('steps.enrollment_build.outputs.sha256'),
+    }) || !helperBuild || !helperUpload ||
+    steps.indexOf(helperBuild) <= uploadIndex || steps.indexOf(helperUpload) <= steps.indexOf(helperBuild) ||
+    helperUpload.uses !== PINNED_UPLOAD || helperUpload.if !== undefined ||
+    helperUpload.env !== undefined || helperUpload.run !== undefined ||
+    JSON.stringify(helperUpload.with) !== JSON.stringify({
+      name:'UNPUBLISHED-rdc-linux-enrollment',path:helperStage + '/rdc-linux-enrollment',
+      'if-no-files-found':'error','retention-days':1,'compression-level':0,
+    }) ||
+    !helperBuild.run?.includes('test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"') ||
+    !helperBuild.run?.includes('cargo +1.95.0 build --release --locked --manifest-path native/tunnel-local-rotation/Cargo.toml --bin rdc-linux-enrollment') ||
+    !helperBuild.run?.includes('sha256sum "$stage/rdc-linux-enrollment"') ||
+    !preflight || !transfer || preflight.if !== "matrix.target == 'linux-x64'" ||
+    transfer.if !== "matrix.target == 'linux-x64'" ||
+    preflight['continue-on-error'] !== undefined || transfer['continue-on-error'] !== undefined ||
+    candidate.steps.indexOf(preflight) >= candidate.steps.indexOf(transfer) ||
+    candidate.steps.indexOf(transfer) >= candidate.steps.indexOf(nfpm) ||
+    preflight.env?.RDC_ENROLLMENT_ARTIFACT_ID !== id || preflight.env?.RDC_ENROLLMENT_SHA256 !== digest ||
+    !preflight.run?.includes('^[1-9][0-9]{0,19}$') || !preflight.run?.includes('^[a-f0-9]{64}$') ||
+    transfer.uses !== PINNED_DOWNLOAD ||
+    JSON.stringify(transfer.with) !== JSON.stringify({'artifact-ids':id,path:helperStage,'merge-multiple':true}) ||
+    nfpm?.env?.RDC_ENROLLMENT_SHA256 !== digest ||
+    !nfpm?.run?.includes('sha256sum --check --status') ||
+    !nfpm?.run?.includes('JDC_ENROLLMENT_HELPER_SOURCE="$(realpath -e "$RUNNER_TEMP/rdc-linux-enrollment/rdc-linux-enrollment")"') ||
+    !install?.run?.includes('TestSplitOfficialTunnelDesktopRoundTrip')) {
+    reject('Linux enrollment authority must be an exact one-day same-run verified binary with installed acceptance');
+  }
   if (caller?.uses !== './.github/workflows/linux-operator-ui-bundle.yml' ||
       caller.with !== undefined ||
       download?.uses !== PINNED_DOWNLOAD ||
@@ -445,10 +486,10 @@ export function validatePublicArtifactInventory(workflows) {
     entry.workflowName === 'windows-interaction-payload.yml' && entry.jobName === 'payload');
   const privateLabUploads = uploads.filter(entry =>
     entry.workflowName === 't011-composed-interaction-lab.yml' && entry.jobName === 'source');
-  if (uploads.length !== 10 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
+  if (uploads.length !== 11 || privateLabUploads.length !== 1 || interactionUploads.length !== 1 || nativeUploads.length !== 1 ||
       portableProducerUploads.length !== 1 ||
       portableAcceptanceUploads.length !== 2 ||
-      operatorUploads.length !== 1 || linuxUiUploads.length !== 1 ||
+      operatorUploads.length !== 1 || linuxUiUploads.length !== 2 ||
       sourceUiUploads.length !== 1 || desktopUiUploads.length !== 1) {
     reject('unreviewed upload action or wrong workflow/job');
   }

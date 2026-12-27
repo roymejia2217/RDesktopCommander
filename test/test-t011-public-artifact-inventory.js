@@ -40,7 +40,7 @@ test('native acceptance cannot omit the clean-install TLS issuance and retiremen
   assert.match(build.run, /\$env:RDC_NATIVE_ENROLLMENT_ACCEPTANCE = '1'/);
 });
 
-test('only nine reviewed public uploads and one private source-only lab transfer are allowed', () => {
+test('only ten reviewed public uploads and one private source-only lab transfer are allowed', () => {
   assert.equal(validatePublicArtifactInventory(originals), true);
   const all = Object.entries(originals).flatMap(([file, data]) =>
     Object.entries(data.jobs).flatMap(([job, config]) =>
@@ -51,6 +51,7 @@ test('only nine reviewed public uploads and one private source-only lab transfer
     'distribution-candidate.yml/portable-acceptance',
     'distribution-candidate.yml/portable-acceptance',
     'distribution-candidate.yml/portable-candidate',
+    'linux-operator-ui-bundle.yml/native-gui',
     'linux-operator-ui-bundle.yml/native-gui',
     'native-operator-ui.yml/operator-ui',
     'native-operator-ui.yml/operator-ui',
@@ -667,4 +668,20 @@ mustReject('rejects native interaction producer exporting manifest identity from
 });
 mustReject('rejects native interaction caller receiving inherited secrets', docs => {
   docs['distribution-candidate.yml'].jobs['windows-interaction-payload'].secrets = 'inherit';
+});
+
+const enrollmentUpload = docs => linuxOperatorUi(docs).steps.find(step => step.id === 'enrollment_upload');
+mustReject('Linux enrollment artifact cannot expose broader source or secret paths', docs => {
+  enrollmentUpload(docs).with.path = '${{ runner.temp }}/';
+});
+mustReject('Linux enrollment artifact cannot outlive its one-day review window', docs => {
+  enrollmentUpload(docs).with['retention-days'] = 7;
+});
+mustReject('Linux enrollment download must use immutable same-run artifact identity', docs => {
+  const step = acceptance(docs).steps.find(s => s.name === 'Download exact Linux enrollment authority');
+  delete step.with['artifact-ids']; step.with.name = 'UNPUBLISHED-rdc-linux-enrollment';
+});
+mustReject('Linux enrollment consumer cannot bypass digest verification', docs => {
+  const step = acceptance(docs).steps.find(s => s.name === 'Build nFPM Debian installer candidate');
+  delete step.env.RDC_ENROLLMENT_SHA256;
 });

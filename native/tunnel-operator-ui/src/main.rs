@@ -817,11 +817,9 @@ impl eframe::App for OperatorApp {
             }
             if self.screen == Screen::ConnectionSetup
                 && linux_setup::available(self.layout.as_ref())
+                && matches!(&self.presentation, Presentation::Snapshot { received, .. } if received.elapsed() >= Duration::from_secs(5))
             {
-                if matches!(&self.presentation, Presentation::Snapshot { received, .. } if received.elapsed() >= Duration::from_secs(5))
-                {
-                    self.refresh(&context);
-                }
+                self.refresh(&context);
             }
             if self.screen != Screen::ConnectionSetup {
                 self.linux_setup.clear_secret();
