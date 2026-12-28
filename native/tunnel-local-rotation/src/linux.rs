@@ -278,6 +278,50 @@ fn remove(dir: &File, name: &str) -> Result<()> {
 fn sync_dir(dir: &File) -> Result<()> {
     dir.sync_all().map_err(|_| RotationDenied)
 }
+/// Retire an owned private credential under the same advisory lock used by
+/// publication. Reserved transaction names remain denied as ordinary targets.
+/// An unfinished/foreign transaction is not silently discarded.
+pub(crate) fn retire_owned_credential(target: &Path, current_uid: u32) -> Result<()> {
+    let (parent, name) = verified_parent(target, current_uid)?;
+    if parent.metadata().map_err(|_| RotationDenied)?.mode() & 0o777 != 0o700 {
+        return Err(RotationDenied);
+    }
+    let _lease = open_lock(&parent, current_uid)?;
+    for entry in
+        std::fs::read_dir(target.parent().ok_or(RotationDenied)?).map_err(|_| RotationDenied)?
+    {
+        let entry = entry.map_err(|_| RotationDenied)?;
+        let leaf = entry.file_name();
+        if leaf != name.as_str() && leaf != LOCK {
+            return Err(RotationDenied);
+        }
+    }
+    if exists(&parent, &name)? {
+        let file = File::from(
+            osfs::openat(
+                &parent,
+                name.as_str(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| RotationDenied)?,
+        );
+        let info = file.metadata().map_err(|_| RotationDenied)?;
+        if !info.is_file()
+            || info.uid() != current_uid
+            || info.nlink() != 1
+            || info.mode() & 0o777 != 0o600
+        {
+            return Err(RotationDenied);
+        }
+        remove(&parent, &name)?;
+    }
+    // The fixed reserved name is handled internally rather than weakening
+    // verified_parent's prohibition against user-selected transaction files.
+    remove(&parent, LOCK)?;
+    sync_dir(&parent)
+}
+
 fn rename(dir: &File, src: &str, dest: &str) -> Result<()> {
     osfs::renameat(dir, src, dir, dest).map_err(|_| RotationDenied)
 }
@@ -658,4 +702,69 @@ pub fn recover_local_file(target: &Path) -> Result<RecoveryOutcome> {
     let (dir, name) = verified_parent(target, current_uid)?;
     let _lock = open_lock(&dir, current_uid)?;
     restore_or_finish(&dir, &name, current_uid)
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn fixture() -> (tempfile::TempDir, std::path::PathBuf, u32) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = dir.path().join("control-plane-api-key");
+        let uid = geteuid().as_raw();
+        let (parent, name) = verified_parent(&key, uid).unwrap();
+        let mut file = create_private(&parent, &name).unwrap();
+        file.write_all(b"synthetic-key").unwrap();
+        (dir, key, uid)
+    }
+
+    #[test]
+    fn retirement_removes_credential_and_reserved_lock_without_relaxing_input_guard() {
+        let (dir, key, uid) = fixture();
+        let (parent, _) = verified_parent(&key, uid).unwrap();
+        drop(open_lock(&parent, uid).unwrap());
+        assert!(verified_parent(&dir.path().join(LOCK), uid).is_err());
+        retire_owned_credential(&key, uid).unwrap();
+        assert!(!key.exists());
+        assert!(!dir.path().join(LOCK).exists());
+        // A retry after completed retirement is safe.
+        retire_owned_credential(&key, uid).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn retirement_refuses_busy_or_unfinished_transaction_before_removing_key() {
+        let (dir, key, uid) = fixture();
+        let (parent, _) = verified_parent(&key, uid).unwrap();
+        let busy = open_lock(&parent, uid).unwrap();
+        assert!(retire_owned_credential(&key, uid).is_err());
+        assert!(key.is_file());
+        drop(busy);
+        std::fs::write(
+            dir.path().join(JOURNAL),
+            b"synthetic incomplete transaction",
+        )
+        .unwrap();
+        assert!(retire_owned_credential(&key, uid).is_err());
+        assert!(key.is_file());
+        assert!(dir.path().join(JOURNAL).exists());
+    }
+
+    #[test]
+    fn retirement_refuses_replaced_key_or_lock() {
+        let (dir, key, uid) = fixture();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::remove_file(&key).unwrap();
+        symlink(outside.path(), &key).unwrap();
+        assert!(retire_owned_credential(&key, uid).is_err());
+        assert!(outside.path().is_file());
+        std::fs::remove_file(&key).unwrap();
+        let lock = dir.path().join(LOCK);
+        std::fs::remove_file(&lock).unwrap();
+        symlink(outside.path(), lock).unwrap();
+        assert!(retire_owned_credential(&key, uid).is_err());
+        assert!(outside.path().is_file());
+    }
 }

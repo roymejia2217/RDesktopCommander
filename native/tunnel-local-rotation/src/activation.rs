@@ -1,7 +1,7 @@
 //! Fixed installed split-principal enrollment transaction. Root authorization
 //! is supplied by the local OS policy, not by any MCP route or user argument.
 //! Packaged in unpublished candidates; release requires lifecycle acceptance.
-use crate::linux::verified_parent;
+use crate::linux::{retire_owned_credential, verified_parent};
 use crate::{
     prepare_root_enrollment, DesktopPrincipal, EnrollmentInput, RootPreparation, RotationDenied,
 };
@@ -601,15 +601,21 @@ fn remove_provider_state() -> Result<()> {
 }
 
 fn remove_enrollment() -> Result<()> {
-    quiesce(true)?;
-    for file in [
-        "/etc/rdc/tunnel/private/control-plane-api-key",
-        "/etc/rdc/tunnel/private/.jdc-rot-lock",
-        "/etc/rdc/tunnel/profiles/rdc-managed.yaml",
-        POLICY,
-    ] {
-        remove_root_file(file)?;
+    stage(quiesce(true), "remove_quiesce")?;
+    if !absent(Path::new("/etc/rdc/tunnel/private"))? {
+        stage(
+            retire_owned_credential(
+                Path::new("/etc/rdc/tunnel/private/control-plane-api-key"),
+                0,
+            ),
+            "remove_credential_transaction",
+        )?;
     }
+    stage(
+        remove_root_file("/etc/rdc/tunnel/profiles/rdc-managed.yaml"),
+        "remove_profile",
+    )?;
+    stage(remove_root_file(POLICY), "remove_relay_policy")?;
     for directory in [
         "/etc/rdc/tunnel/private",
         "/etc/rdc/tunnel/profiles",
@@ -617,7 +623,7 @@ fn remove_enrollment() -> Result<()> {
         POLICY_DIR,
         "/run/rdc-mcp-relay",
     ] {
-        remove_root_empty_dir(directory)?;
+        stage(remove_root_empty_dir(directory), "remove_owned_directory")?;
     }
     // /etc/rdc can contain unrelated root-managed content; remove it only
     // when empty, without treating other products' files as our residue.
@@ -626,8 +632,8 @@ fn remove_enrollment() -> Result<()> {
             remove_root_empty_dir("/etc/rdc")?;
         }
     }
-    remove_provider_state()?;
-    systemctl(&["daemon-reload"])?;
+    stage(remove_provider_state(), "remove_provider_identity")?;
+    stage(systemctl(&["daemon-reload"]), "remove_reload")?;
     Ok(())
 }
 
