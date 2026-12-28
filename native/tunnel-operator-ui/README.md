@@ -28,21 +28,45 @@ Displayed fields require exact platform-bound contracts:
 `tunnel_operator_linux_overview_v1` on Linux with `serviceRegistration`.
 Cross-platform field substitution, unknown data and invented remote success
 are rejected before the GUI displays any evidence.
-There is no automatic status polling. The operator clicks **Refresh
-observation**; the UI shows the backend observation timestamp and a separate
-local receive age. A missing, invalid, stale or conflicting observation must
-remain UNKNOWN, not become Healthy. MCP initialization, tool discovery,
-control-plane status, and genuine remote ChatGPT delivery are distinct.
+On Linux, the installed Settings window refreshes the bounded, local-only
+status observation every five seconds while a tunnel view is open. No
+overlapping observation is allowed, and a transient failure can recover on
+the next interval; this neither contacts OpenAI directly nor changes service
+state. On Windows, manual Refresh remains available. The UI shows the backend
+observation timestamp and local receive age. Missing, invalid, stale or
+conflicting observations must remain unverified.
+
+Linux presents **LOCAL CONNECTED** only when the current service-bound health
+snapshot reports readiness and a recent successful control-plane poll. A
+successful request to the configured ChatGPT connector independently proves
+remote delivery; local readiness does not. The underlying read-only contract
+continues to report remote delivery as not observed. A confirmed fault or
+stale observation takes priority over any historical enrollment success.
 
 **Tunnel controls:** the tunnel page is read-only. It cannot start, stop,
 rotate credentials or modify the connected MCP runtime.
 
-**Connection setup:** the Settings navigation provides fixed official links
-for tunnel management, runtime API keys and ChatGPT connector settings. It
-reports the actual available local observation and explicitly does not accept
-credentials or start a service. This is a first-run navigation increment, not
-completion of #270; local credential entry and lifecycle controls remain
-blocked on the independent authorization and transactional backend gates.
+**Connection setup (Linux Debian candidate):** install the package, launch
+RDesktopCommander, use the fixed official links to obtain a tunnel ID and
+runtime key, enter both once, and select Connect. The installed enrollment
+authority obtains local administrator approval through Polkit and configures
+the protected systemd services. The provider runs under its dedicated service
+identity; the desktop MCP process remains under the selected desktop user.
+No long-running terminal, Node installation, or manual service command is
+required for this supported path. After enrollment, the key field is removed
+from the form; closing Settings does not stop the tunnel. Use Diagnostics for
+service faults rather than repeatedly replacing credentials. Disconnect is an
+explicit, confirmed operation removing the local credential, not revoking the
+key at OpenAI. Windows credential entry remains governed separately.
+
+A Linux package candidate was installed through the graphical package
+manager on Mint and enrolled through Settings. Actual remote MCP tool
+execution was observed after the previous foreground tunnel had been closed.
+Hosted Linux acceptance also exercised installation, protected identities,
+official client/relay round trip and package removal using a synthetic
+provider. This evidence does not establish release signing, boot persistence
+on the physical machine, assistive technology or final-head distribution
+acceptance.
 
 **Windows Computer Use:** the same egui window can inspect the fixed managed
 installation's local service state and request the native coordinator to
