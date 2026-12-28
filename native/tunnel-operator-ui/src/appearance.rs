@@ -113,7 +113,10 @@ fn install_palette(ctx: &egui::Context) {
     ] {
         visuals.panel_fill = token_color(&tokens, name, "surface");
         visuals.window_fill = visuals.panel_fill;
+        visuals.widgets.noninteractive.fg_stroke.color = token_color(&tokens, name, "text");
         visuals.hyperlink_color = token_color(&tokens, name, "accent");
+        visuals.selection.bg_fill = visuals.hyperlink_color;
+        visuals.selection.stroke.color = visuals.panel_fill;
         visuals.error_fg_color = token_color(&tokens, name, "error");
         visuals.warn_fg_color = visuals.error_fg_color;
         // Retain egui's state-specific widget colors and disabled semantics.
@@ -155,7 +158,6 @@ impl Appearance {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         ui.heading("Appearance");
-        ui.label("Choose a theme for this application.");
         ui.add_space(8.0);
         let mut next = self.choice;
         // Real buttons expose a stable UIA InvokePattern for all three
@@ -171,9 +173,6 @@ impl Appearance {
                 };
                 if ui.button(label).clicked() {
                     next = choice;
-                }
-                if self.choice == choice {
-                    ui.weak("Current theme");
                 }
             });
         }
@@ -199,7 +198,7 @@ impl Appearance {
             };
         }
         ui.separator();
-        ui.label("Closing this window does not stop the runtime or revoke access.");
+        ui.label("Closing Settings does not stop the tunnel or revoke access.");
         if ui.button("Close window").clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }

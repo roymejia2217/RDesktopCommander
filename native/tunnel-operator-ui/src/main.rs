@@ -206,7 +206,7 @@ impl OperatorApp {
             linux_setup: linux_setup::LinuxSetup::default(),
         };
         #[cfg(target_os = "linux")]
-        if linux_setup::available(app.layout.as_ref()) {
+        if linux_setup::available(app.layout.as_ref()) && !linux_setup::configured() {
             app.screen = Screen::ConnectionSetup;
         }
         app.refresh(ctx);
@@ -608,14 +608,10 @@ impl OperatorApp {
     }
 
     fn show_navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.heading("RDesktopCommander");
-            ui.separator();
-            ui.weak("Settings");
-        });
-        ui.add_space(14.0);
+        ui.heading("Settings");
+        ui.add_space(12.0);
         let mut open_computer = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .selectable_label(self.screen == Screen::Overview, "Tunnel")
                 .clicked()
@@ -671,7 +667,7 @@ impl OperatorApp {
         if open_computer {
             self.refresh_computer(ctx);
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.separator();
     }
 
@@ -687,29 +683,35 @@ impl OperatorApp {
     }
 
     fn show_connection_setup(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Connect to ChatGPT");
-        ui.label("Create the tunnel and runtime key in your OpenAI account.");
-        ui.add_space(12.0);
-
-        for (label, url, detail) in CONNECTION_SETUP_LINKS {
-            ui.hyperlink_to(label, url);
-            ui.label(detail);
-            ui.add_space(8.0);
-        }
-
-        ui.separator();
-        ui.add_space(8.0);
-        ui.heading("Local configuration");
         let configured = self.connection_configured();
+        ui.heading(if configured {
+            "Connection settings"
+        } else {
+            "Connect to ChatGPT"
+        });
+        ui.add_space(8.0);
+
         if !configured {
-            ui.label("Tunnel ID");
+            ui.label("Create a tunnel and runtime API key in your OpenAI account.");
+            for (label, url, detail) in CONNECTION_SETUP_LINKS.iter().take(2) {
+                ui.hyperlink_to(*label, *url);
+                ui.label(*detail);
+            }
+            ui.add_space(16.0);
+            let label = ui.label("Tunnel ID");
+            let field_width = ui.available_width().min(440.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.tunnel_id)
+                    .desired_width(field_width)
                     .char_limit(128)
                     .hint_text("tunnel_…"),
-            );
+            )
+            .labelled_by(label.id);
             if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
-                ui.label("Enter the tunnel ID beginning with tunnel_.");
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Enter a tunnel ID beginning with tunnel_.",
+                );
             }
         }
         #[cfg(target_os = "linux")]
@@ -717,7 +719,23 @@ impl OperatorApp {
             .show(ui, self.layout.as_ref(), &self.tunnel_id);
         #[cfg(not(target_os = "linux"))]
         ui.label("This build does not support protected credential entry on this platform.");
-        ui.label("Do not paste an API key into ChatGPT, a support message, or a command line.");
+        if !configured {
+            ui.label("Never share your API key in ChatGPT, support messages, or a command line.");
+        }
+        ui.add_space(16.0);
+        ui.separator();
+        ui.label("ChatGPT connector");
+        let (label, url, detail) = CONNECTION_SETUP_LINKS[2];
+        ui.hyperlink_to(label, url);
+        ui.label(detail);
+        if configured {
+            ui.collapsing("Manage OpenAI credentials", |ui| {
+                for (label, url, detail) in CONNECTION_SETUP_LINKS.iter().take(2) {
+                    ui.hyperlink_to(*label, *url);
+                    ui.label(*detail);
+                }
+            });
+        }
         ui.add_space(8.0);
         match &self.presentation {
             Presentation::Snapshot { value, received } => {
@@ -750,33 +768,59 @@ impl OperatorApp {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let age = received.elapsed();
         let now = OffsetDateTime::now_utc();
-        let status_label = snapshot_status_label(value, age, now);
-        let stale = status_label == "STALE DATA";
-        let verdict_color = if stale || value.verdict.state == "degraded" {
-            ui.visuals().warn_fg_color
-        } else {
-            ui.visuals().text_color()
-        };
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Status").strong());
-            ui.colored_label(verdict_color, status_label);
-        });
-        if stale {
-            ui.label("The local observation has expired. Refresh to check again.");
-        } else {
-            ui.label(connection_guidance(value, self.connection_configured()));
-        }
-        ui.add_space(8.0);
+        snapshot_view(
+            ui,
+            self.screen,
+            value,
+            age,
+            now,
+            self.connection_configured(),
+        );
+    }
+}
+
+fn snapshot_view(
+    ui: &mut egui::Ui,
+    screen: Screen,
+    value: &Overview,
+    age: Duration,
+    now: OffsetDateTime,
+    configured: bool,
+) {
+    let status_label = snapshot_status_label(value, age, now);
+    let stale = status_label == "STALE DATA";
+    let verdict_color = if stale || value.verdict.state == "degraded" {
+        ui.visuals().warn_fg_color
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.heading(if screen == Screen::Diagnose {
+        "Diagnostics"
+    } else {
+        "Tunnel"
+    });
+    ui.add_space(8.0);
+    ui.colored_label(
+        verdict_color,
+        egui::RichText::new(status_title(status_label))
+            .size(22.0)
+            .strong(),
+    );
+    if stale {
+        ui.label("The local observation has expired. Refresh to check again.");
+    } else if status_label == "LOCAL CONNECTED" && screen == Screen::Overview {
+        ui.label("The local tunnel is running.");
+    } else {
+        ui.label(connection_guidance(value, configured));
+    }
+    ui.add_space(16.0);
+    if screen == Screen::Diagnose {
         ui.small(format!("Observed at: {}", value.observed_at));
-        if self.screen == Screen::Diagnose {
-            ui.small(observation_age_label(value, now));
-        }
-
-        ui.add_space(15.0);
-
+        ui.small(observation_age_label(value, now));
+        ui.add_space(8.0);
         egui::Grid::new("evidence_grid")
             .num_columns(2)
-            .spacing([26.0, 13.0])
+            .spacing([24.0, 8.0])
             .striped(true)
             .show(ui, |ui| {
                 evidence_row(ui, value.registration_label(), &value.task_registration);
@@ -787,17 +831,16 @@ impl OperatorApp {
                 evidence_row(ui, "Remote MCP delivery", &value.remote_delivery);
             });
         ui.add_space(16.0);
-        if self.screen == Screen::Diagnose {
-            ui.heading("Diagnostics");
-            ui.monospace(format!("Reason: {}", value.reason()));
-
-            ui.weak("This view cannot confirm remote desktop access.");
-        } else {
-            ui.heading("Next step");
-            ui.label(
-                "Open Connection setup to find the provider settings, or Diagnostics for local evidence.",
-            );
-        }
+        ui.monospace(format!("Reason: {}", value.reason()));
+        ui.label("Local diagnostics cannot confirm remote access.");
+    } else if status_label == "LOCAL CONNECTED" {
+        ui.separator();
+        ui.strong("Remote access");
+        ui.label("Send a request through your ChatGPT connector to confirm remote access.");
+        ui.hyperlink_to(
+            "Open ChatGPT connector settings",
+            CONNECTION_SETUP_LINKS[2].1,
+        );
     }
 }
 // Only fixed official destinations. No URL or credential supplied by a profile,
@@ -827,6 +870,15 @@ fn valid_tunnel_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn status_title(code: &str) -> &'static str {
+    match code {
+        "LOCAL CONNECTED" => "Connected locally",
+        "STALE DATA" => "Status expired",
+        "DEGRADED" => "Connection needs attention",
+        _ => "Connection not verified",
+    }
 }
 
 fn evidence_row(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -878,8 +930,6 @@ impl eframe::App for OperatorApp {
         self.collect();
         let context = ui.ctx().clone();
         self.collect_computer(&context);
-        ui.add_space(14.0);
-        self.show_navigation(ui, &context);
         #[cfg(target_os = "linux")]
         {
             if self.linux_setup.collect() {
@@ -900,37 +950,61 @@ impl eframe::App for OperatorApp {
                     self.refresh(&context);
                 }
             }
-            if self.screen != Screen::ConnectionSetup {
-                self.linux_setup.clear_secret();
-            }
         }
-        ui.add_space(6.0);
-        if self.screen == Screen::Appearance {
-            self.appearance.show(ui);
-        } else if self.screen == Screen::ComputerUse {
-            self.show_computer(ui, &context);
-        } else if self.screen == Screen::ConnectionSetup {
-            self.show_connection_setup(ui);
-        } else {
-            match &self.presentation {
-                Presentation::Loading => {
-                    ui.spinner();
-                    ui.label("Checking tunnel...");
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(20))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+                let styles = &mut ui.style_mut().text_styles;
+                for (role, size) in [
+                    (egui::TextStyle::Body, 15.0),
+                    (egui::TextStyle::Button, 15.0),
+                    (egui::TextStyle::Heading, 20.0),
+                    (egui::TextStyle::Small, 13.0),
+                ] {
+                    styles.insert(role, egui::FontId::proportional(size));
                 }
-                Presentation::NoInstallation => {
-                    ui.label("Installation layout not found.");
+                self.show_navigation(ui, &context);
+                #[cfg(target_os = "linux")]
+                if self.screen != Screen::ConnectionSetup {
+                    self.linux_setup.clear_secret();
                 }
-                Presentation::Failed(reason) => {
-                    ui.label(
-                        egui::RichText::new("Status unavailable").color(ui.visuals().warn_fg_color),
-                    );
-                    ui.label(reason.display());
-                }
-                Presentation::Snapshot { value, received } => {
-                    self.show_snapshot(ui, value, *received)
-                }
-            }
-        }
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_content")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_max_width(680.0);
+                        if self.screen == Screen::Appearance {
+                            self.appearance.show(ui);
+                        } else if self.screen == Screen::ComputerUse {
+                            self.show_computer(ui, &context);
+                        } else if self.screen == Screen::ConnectionSetup {
+                            self.show_connection_setup(ui);
+                        } else {
+                            match &self.presentation {
+                                Presentation::Loading => {
+                                    ui.spinner();
+                                    ui.label("Checking tunnel...");
+                                }
+                                Presentation::NoInstallation => {
+                                    ui.label("Installation layout not found.");
+                                }
+                                Presentation::Failed(reason) => {
+                                    ui.label(
+                                        egui::RichText::new("Status unavailable")
+                                            .color(ui.visuals().warn_fg_color),
+                                    );
+                                    ui.label(reason.display());
+                                }
+                                Presentation::Snapshot { value, received } => {
+                                    self.show_snapshot(ui, value, *received)
+                                }
+                            }
+                        }
+                    });
+            });
     }
 }
 fn application_icon() -> egui::IconData {
@@ -975,7 +1049,7 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title("RDesktopCommander - Settings")
-            .with_inner_size([930.0, 640.0])
+            .with_inner_size([820.0, 620.0])
             .with_min_inner_size([650.0, 460.0])
             .with_icon(application_icon()),
         ..Default::default()
@@ -1028,6 +1102,69 @@ mod tests {
             br#"{"kind":"tunnel_operator_overview_v1","platform":"win32","capabilities":"read_only","observedAt":"2026-11-06T15:00:00Z","taskRegistration":"observed","localHealth":"not_ready","mcpInitialize":"not_observed","toolDiscovery":"unverified","controlPlane":"unverified","remoteDelivery":"not_observed","verdict":{"state":"degraded","reasonCode":"LOCAL_NOT_READY"}}"#,
         )
         .expect("valid read-only fixture")
+    }
+
+    #[test]
+    fn native_status_view_exposes_remote_action_only_for_current_local_readiness() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut value = sample();
+        value.platform = "linux".into();
+        value.local_health = "ready".into();
+        value.control_plane = "none".into();
+        value.verdict.state = "unverified".into();
+        value.verdict.reason_code = "MCP_HANDSHAKE_UNOBSERVED".into();
+        let now = OffsetDateTime::parse(
+            "2026-11-06T15:00:10Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            for size in [egui::vec2(650.0, 460.0), egui::vec2(820.0, 620.0)] {
+                let harness = Harness::builder()
+                    .with_size(size)
+                    .with_theme(theme)
+                    .build_ui(|ui| {
+                        snapshot_view(ui, Screen::Overview, &value, Duration::ZERO, now, true);
+                    });
+                harness.get_by_label("Open ChatGPT connector settings");
+                harness.get_by_label("Connected locally");
+                assert!(harness.query_by_label("MCP handshake").is_none());
+
+                let stale = Harness::builder()
+                    .with_size(size)
+                    .with_theme(theme)
+                    .build_ui(|ui| {
+                        snapshot_view(
+                            ui,
+                            Screen::Overview,
+                            &value,
+                            Duration::from_secs(31),
+                            now,
+                            true,
+                        );
+                    });
+                stale.get_by_label("Status expired");
+                assert!(
+                    stale
+                        .query_by_label("Open ChatGPT connector settings")
+                        .is_none()
+                );
+
+                let diagnostic = Harness::builder()
+                    .with_size(size)
+                    .with_theme(theme)
+                    .build_ui(|ui| {
+                        snapshot_view(ui, Screen::Diagnose, &value, Duration::ZERO, now, true);
+                    });
+                diagnostic.get_by_label("MCP handshake");
+                assert!(
+                    diagnostic
+                        .query_by_label("Open ChatGPT connector settings")
+                        .is_none()
+                );
+            }
+        }
     }
 
     #[test]

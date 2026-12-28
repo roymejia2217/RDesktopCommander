@@ -346,10 +346,12 @@ impl LinuxSetup {
                 )
             );
         if !configured {
-            ui.label("Runtime API key");
+            let label = ui.label("Runtime API key");
+            let field_width = ui.available_width().min(440.0);
             let edit = ui
                 .add_enabled_ui(!locked, |ui| {
                     egui::TextEdit::singleline(&mut self.secret)
+                        .desired_width(field_width)
                         .password(true)
                         .hint_text("Enter your runtime API key")
                         .show(ui)
@@ -359,7 +361,8 @@ impl LinuxSetup {
             // history for a secret. Clear it every frame.
             let mut state = edit.state;
             state.clear_undoer();
-            egui::TextEdit::store_state(ui.ctx(), edit.response.id, state);
+            let response = egui::Response::clone(&edit.response).labelled_by(label.id);
+            egui::TextEdit::store_state(ui.ctx(), response.id, state);
             let allowed = !locked && super::valid_tunnel_id(id) && self.secret.valid();
             if ui
                 .add_enabled(allowed, egui::Button::new("Connect"))
@@ -381,7 +384,7 @@ impl LinuxSetup {
             }
         } else {
             self.clear_secret();
-            ui.label("Local connection configured. The key is not displayed or requested again.");
+            ui.label("Credentials are configured. The API key is not displayed.");
         }
         if ui
             .add_enabled(

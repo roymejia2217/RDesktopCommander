@@ -32,11 +32,12 @@ On Linux, the installed Settings window refreshes the bounded, local-only
 status observation every five seconds while a tunnel view is open. No
 overlapping observation is allowed, and a transient failure can recover on
 the next interval; this neither contacts OpenAI directly nor changes service
-state. On Windows, manual Refresh remains available. The UI shows the backend
-observation timestamp and local receive age. Missing, invalid, stale or
+state. On Windows, manual Refresh remains available. Diagnostics shows the backend
+observation timestamp and observation age; the Tunnel screen prioritizes
+current local status and the applicable next action. Missing, invalid, stale or
 conflicting observations must remain unverified.
 
-Linux presents **LOCAL CONNECTED** only when the current service-bound health
+Linux presents **Connected locally** only when the current service-bound health
 snapshot reports readiness and a recent successful control-plane poll. A
 successful request to the configured ChatGPT connector independently proves
 remote delivery; local readiness does not. The underlying read-only contract
@@ -64,9 +65,10 @@ manager on Mint and enrolled through Settings. Actual remote MCP tool
 execution was observed after the previous foreground tunnel had been closed.
 Hosted Linux acceptance also exercised installation, protected identities,
 official client/relay round trip and package removal using a synthetic
-provider. This evidence does not establish release signing, boot persistence
-on the physical machine, assistive technology or final-head distribution
-acceptance.
+provider. Physical Mint reboot persistence was verified on ad533f8; graphical
+reinstallation and reconnection without permission repair were verified on
+2cbf686. Neither proves release signing, assistive technology or final-head
+distribution acceptance.
 
 **Windows Computer Use:** the same egui window can inspect the fixed managed
 installation's local service state and request the native coordinator to
@@ -91,6 +93,26 @@ remains mandatory before release.
 ## Local appearance
 
 Appearance supports system, light and dark themes using the versioned RDC design tokens. Preferences are visual only, saved atomically in the current user's LocalAppData or XDG configuration directory under `RDesktopCommander/appearance-v1.json`. Reset removes only the preference file and cannot revoke a remote session. An invalid or unavailable preference falls back to the system theme with an explicit notice. Closing the egui window is not a runtime shutdown or revocation. Per-user preference cleanup during uninstall remains a separately governed acceptance item.
+
+## Native interface design
+
+The interface is an operational settings tool, not a marketing surface.
+Use the existing RDC tokens, native egui controls, deliberate spacing and
+a single primary reading path per page. Keep technical evidence in
+Diagnostics; do not imply verified remote delivery from local readiness.
+Keep enrollment links visible when needed, field labels persistent, and
+destructive actions explicit. Review light/dark and minimum/default window
+sizes; retain keyboard focus and the protected confirmation flow.
+
+Design references used for this refinement (development-only, not included
+in the runtime): Impeccable
+`4216d6b1d942f86182a098b63badabaff4019138` (Operate, Layout, Clarify,
+Craft Floor), UI/UX Pro Max `336a501bafa5d34c3d91f39b45d35636d410252b`,
+[GNOME HIG](https://developer.gnome.org/hig/) and
+[Windows design guidance](https://learn.microsoft.com/en-us/windows/apps/design/).
+The pinned egui_kittest dev dependency exercises the actual status view
+without the provider or a graphical desktop. It complements, not replaces,
+the existing installed Windows UIA and Linux acceptance gates.
 
 ## Acceptance remaining before a distributable user UI
 

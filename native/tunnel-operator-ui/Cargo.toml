@@ -24,3 +24,6 @@ eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "d
 [target.'cfg(target_os = "linux")'.dependencies]
 zeroize = "=1.9.2"
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "links", "clipboard"] }
+
+[dev-dependencies]
+egui_kittest = "=0.37.0"
