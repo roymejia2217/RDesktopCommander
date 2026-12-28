@@ -26,6 +26,6 @@ pub use operator::DesktopPrincipal;
 mod activation;
 #[cfg(target_os = "linux")]
 pub use activation::{
-    check_installed_enrollment_authority, enroll_installed, package_quiesce, package_resume,
-    remove_installed, EnrollmentOutcome,
+    check_installed_enrollment_authority, control_installed, enroll_installed, package_quiesce,
+    package_resume, remove_installed, EnrollmentOutcome, ServiceAction, ServiceOutcome,
 };

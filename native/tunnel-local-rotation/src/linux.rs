@@ -197,7 +197,7 @@ pub(crate) fn verified_parent(path: &Path, current_uid: u32) -> Result<(File, St
     Ok((dir, name.to_owned()))
 }
 
-fn read_private_file(dir: &File, name: &str, current_uid: u32) -> Result<File> {
+pub(crate) fn read_private_file(dir: &File, name: &str, current_uid: u32) -> Result<File> {
     let f = File::from(
         osfs::openat(
             dir,

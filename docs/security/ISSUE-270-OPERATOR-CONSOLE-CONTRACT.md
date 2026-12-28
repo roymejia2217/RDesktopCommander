@@ -85,7 +85,13 @@ operator flow:
 4. Create or verify the ChatGPT connector while the service is running.
    Local health and a recent successful control-plane poll are not remote
    delivery evidence; a separate real MCP invocation is required.
-5. Disconnect through the explicitly confirmed authorized GUI action, or
+5. Start, Stop or Restart through explicitly confirmed local administrator
+   actions. Stop disables automatic startup and preserves credentials; Start
+   restores automatic startup. Restart replaces the service invocation. Stop
+   and Restart interrupt active remote work. Ambiguous results require
+   inspection rather than automatic retries. These actions are serialized with
+   enrollment and package transitions; they are not remotely callable MCP tools.
+6. Disconnect through the explicitly confirmed authorized GUI action, or
    uninstall through the package manager. The controlled retirement stops the
    tunnel, health timer and accepted socket instances, removes the dedicated
    key, profile, policy and provider-owned state; it does not delete desktop

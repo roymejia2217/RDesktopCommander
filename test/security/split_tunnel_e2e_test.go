@@ -211,6 +211,31 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 	wait()
 	t.Log("RDC_SPLIT_INSTALLED_PACKAGE_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE")
 
+	// An ordinary desktop process cannot invoke the privileged controls directly.
+	beforeControl := root(t, "systemctl", "show", "--property=InvocationID", "--value", service)
+	for _, action := range []string{"--start", "--stop", "--restart"} {
+		if _, err := command(t, "sudo", "-n", "-u", account, "/opt/r-desktop-commander/rdc-linux-enrollment", action); err == nil {
+			t.Fatal("unprivileged lifecycle operation succeeded")
+		}
+	}
+	if root(t, "systemctl", "show", "--property=InvocationID", "--value", service) != beforeControl {
+		t.Fatal("denied lifecycle operation changed invocation")
+	}
+	// Exercise the systemd registration contract, not a simulated Polkit approval.
+	root(t, "systemctl", "disable", "--now", service)
+	root(t, "systemctl", "disable", "--now", "rdc-mcp-relay.socket")
+	reinstall()
+	if root(t, "systemctl", "show", "--property=ActiveState", "--value", service) != "inactive" ||
+		root(t, "systemctl", "show", "--property=UnitFileState", "--value", service) != "disabled" {
+		t.Fatal("reinstall changed persistent stop intent")
+	}
+	if err := plane.enqueueAfterIdle(batch("after-disabled-upgrade")); err != nil {
+		t.Fatal(err)
+	}
+	root(t, "systemctl", "enable", "--now", service)
+	wait()
+	t.Log("RDC_SPLIT_INSTALLED_DISABLED_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE")
+
 	found := map[string]bool{}
 	for _, response := range plane.terminalResponses(t) {
 		id := response.RequestID
@@ -251,7 +276,7 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	if len(found) != 12 {
+	if len(found) != 15 {
 		t.Fatal("missing split MCP round-trip evidence")
 	}
 	if _, err := os.ReadFile(secret); !errors.Is(err, os.ErrPermission) {

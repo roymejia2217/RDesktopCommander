@@ -1,7 +1,7 @@
 //! Fixed installed split-principal enrollment transaction. Root authorization
 //! is supplied by the local OS policy, not by any MCP route or user argument.
 //! Packaged in unpublished candidates; release requires lifecycle acceptance.
-use crate::linux::{retire_owned_credential, verified_parent};
+use crate::linux::{read_private_file, retire_owned_credential, verified_parent};
 use crate::{
     prepare_root_enrollment, DesktopPrincipal, EnrollmentInput, RootPreparation, RotationDenied,
 };
@@ -379,6 +379,204 @@ pub fn enroll_installed(input: EnrollmentInput) -> Result<EnrollmentOutcome> {
         EnrollmentOutcome::LocalServiceStartedRemoteUnverified
     } else {
         EnrollmentOutcome::RequiresInspection
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceOutcome {
+    Completed,
+    RequiresInspection,
+}
+
+fn service_action_allowed(action: ServiceAction, active: &str, enabled: &str) -> bool {
+    match (active, enabled) {
+        ("inactive" | "failed", "enabled" | "disabled") => action != ServiceAction::Restart,
+        ("active", "enabled") => action != ServiceAction::Start,
+        _ => false,
+    }
+}
+
+fn parse_service_invocation(output: &str) -> Result<String> {
+    let id = output.strip_suffix('\n').ok_or(RotationDenied)?;
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || id.bytes().all(|b| b == b'0')
+    {
+        return Err(RotationDenied);
+    }
+    Ok(id.to_owned())
+}
+
+fn service_invocation() -> Result<String> {
+    parse_service_invocation(&systemctl(&[
+        "show",
+        TUNNEL,
+        "--property=InvocationID",
+        "--value",
+        "--no-pager",
+    ])?)
+}
+
+fn registered_unit(
+    unit: &str,
+    fragment: &str,
+    dropins: &str,
+    allowed_active: &[&str],
+    allowed_enabled: Option<&[&str]>,
+) -> Result<(String, String)> {
+    let facts = unit_facts(unit)?;
+    let active = facts
+        .lines()
+        .find_map(|s| s.strip_prefix("ActiveState="))
+        .ok_or(RotationDenied)?;
+    let enabled = facts
+        .lines()
+        .find_map(|s| s.strip_prefix("UnitFileState="))
+        .ok_or(RotationDenied)?;
+    if !allowed_active.contains(&active)
+        || allowed_enabled.is_some_and(|states| !states.contains(&enabled))
+    {
+        return Err(RotationDenied);
+    }
+    verify_loaded(&facts, fragment, dropins, active, Some(enabled))?;
+    Ok((active.to_owned(), enabled.to_owned()))
+}
+
+fn verify_enrolled_operator(principal: DesktopPrincipal) -> Result<()> {
+    root_file(Path::new(POLICY), false)?;
+    if std::fs::read_to_string(POLICY).map_err(|_| RotationDenied)? != principal.socket_policy() {
+        return Err(RotationDenied);
+    }
+    root_file(
+        Path::new("/etc/rdc/tunnel/profiles/rdc-managed.yaml"),
+        false,
+    )?;
+    let (parent, name) = verified_parent(
+        Path::new("/etc/rdc/tunnel/private/control-plane-api-key"),
+        0,
+    )?;
+    if parent.metadata().map_err(|_| RotationDenied)?.mode() & 0o777 != 0o700 {
+        return Err(RotationDenied);
+    }
+    // Metadata only. The provider credential is never returned or read here.
+    read_private_file(&parent, &name, 0)?;
+    provider_identity(principal)
+}
+
+/// Fixed installed operation under the same local Polkit and exclusive manager
+/// lease as enrollment/removal. Disabled systemd registration is durable stop
+/// intent; no configuration is removed. Failure after dispatch is uncertain.
+pub fn control_installed(action: ServiceAction) -> Result<ServiceOutcome> {
+    installed_preflight()?;
+    let principal = DesktopPrincipal::from_pkexec()?;
+    let _lease = manager_lease()?;
+    path_absent(PACKAGE_TRANSITION)?;
+    verify_enrolled_operator(principal)?;
+    let (active, enabled) = registered_unit(
+        TUNNEL,
+        &format!("{UNIT_DIR}/{TUNNEL}"),
+        "",
+        &["active", "inactive", "failed"],
+        Some(&["enabled", "disabled"]),
+    )?;
+    if !service_action_allowed(action, &active, &enabled) {
+        return Err(RotationDenied);
+    }
+    registered_unit(
+        SOCKET,
+        &format!("{UNIT_DIR}/{SOCKET}"),
+        "",
+        &["active", "inactive"],
+        Some(&["disabled"]),
+    )?;
+    registered_unit(
+        INSTANCE,
+        &format!("{UNIT_DIR}/{TEMPLATE}"),
+        POLICY,
+        &["inactive"],
+        None,
+    )?;
+    for unit in [HEALTH, TIMER] {
+        registered_unit(
+            unit,
+            &format!("{UNIT_DIR}/{unit}"),
+            "",
+            &["active", "inactive", "activating", "deactivating", "failed"],
+            None,
+        )?;
+    }
+    let prior = if active == "active" {
+        Some(service_invocation()?)
+    } else {
+        None
+    };
+    let result = (|| {
+        // A stable failed unit can be explicitly recovered by its enrolled operator.
+        if active == "failed" {
+            systemctl(&["reset-failed", TUNNEL])?;
+        }
+        quiesce(action == ServiceAction::Stop)?;
+        let expected = if action == ServiceAction::Stop {
+            "disabled"
+        } else {
+            enabled.as_str()
+        };
+        verify_loaded(
+            &unit_facts(TUNNEL)?,
+            &format!("{UNIT_DIR}/{TUNNEL}"),
+            "",
+            "inactive",
+            Some(expected),
+        )?;
+        verify_loaded(
+            &unit_facts(SOCKET)?,
+            &format!("{UNIT_DIR}/{SOCKET}"),
+            "",
+            "inactive",
+            Some("disabled"),
+        )?;
+        verify_health_idle()?;
+        if action == ServiceAction::Stop {
+            return Ok(());
+        }
+        if action == ServiceAction::Start {
+            systemctl(&["enable", "--now", TUNNEL])?;
+        } else {
+            systemctl(&["start", TUNNEL])?;
+        }
+        verify_loaded(
+            &unit_facts(TUNNEL)?,
+            &format!("{UNIT_DIR}/{TUNNEL}"),
+            "",
+            "active",
+            Some("enabled"),
+        )?;
+        verify_loaded(
+            &unit_facts(SOCKET)?,
+            &format!("{UNIT_DIR}/{SOCKET}"),
+            "",
+            "active",
+            Some("disabled"),
+        )?;
+        let current = service_invocation()?;
+        if prior.as_ref() == Some(&current) {
+            return Err(RotationDenied);
+        }
+        Ok(())
+    })();
+    Ok(if result.is_ok() {
+        ServiceOutcome::Completed
+    } else {
+        ServiceOutcome::RequiresInspection
     })
 }
 
@@ -792,6 +990,82 @@ pub fn package_resume() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_actions_require_known_stable_registration() {
+        assert!(service_action_allowed(
+            ServiceAction::Start,
+            "inactive",
+            "disabled"
+        ));
+        assert!(service_action_allowed(
+            ServiceAction::Start,
+            "inactive",
+            "enabled"
+        ));
+        assert!(service_action_allowed(
+            ServiceAction::Stop,
+            "active",
+            "enabled"
+        ));
+        assert!(service_action_allowed(
+            ServiceAction::Stop,
+            "inactive",
+            "disabled"
+        ));
+        assert!(service_action_allowed(
+            ServiceAction::Restart,
+            "active",
+            "enabled"
+        ));
+        assert!(!service_action_allowed(
+            ServiceAction::Restart,
+            "inactive",
+            "enabled"
+        ));
+        assert!(!service_action_allowed(
+            ServiceAction::Start,
+            "active",
+            "enabled"
+        ));
+        assert!(service_action_allowed(
+            ServiceAction::Start,
+            "failed",
+            "enabled"
+        ));
+        assert!(service_action_allowed(
+            ServiceAction::Stop,
+            "failed",
+            "enabled"
+        ));
+        assert!(!service_action_allowed(
+            ServiceAction::Restart,
+            "failed",
+            "enabled"
+        ));
+        for action in [
+            ServiceAction::Start,
+            ServiceAction::Stop,
+            ServiceAction::Restart,
+        ] {
+            assert!(!service_action_allowed(action, "activating", "enabled"));
+            assert!(!service_action_allowed(action, "active", "disabled"));
+            assert!(!service_action_allowed(action, "inactive", "masked"));
+        }
+    }
+
+    #[test]
+    fn invocation_requires_exact_nonzero_id() {
+        assert!(parse_service_invocation("0123456789abcdef0123456789abcdef\n").is_ok());
+        for invalid in [
+            "",
+            "00000000000000000000000000000000\n",
+            "ABCDEF\n",
+            "0123456789abcdef0123456789abcdef\nextra\n",
+        ] {
+            assert!(parse_service_invocation(invalid).is_err());
+        }
+    }
     #[test]
     fn systemd_facts_require_exact_fragment_dropins_and_state() {
         let facts = "LoadState=loaded\nActiveState=inactive\nFragmentPath=/usr/lib/systemd/system/rdc-split-tunnel.service\nDropInPaths=\nUnitFileState=disabled\n";

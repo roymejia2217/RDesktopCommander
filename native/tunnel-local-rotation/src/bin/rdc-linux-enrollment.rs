@@ -4,8 +4,9 @@
 fn main() {
     use std::io::Write;
     use tunnel_local_rotation::{
-        check_installed_enrollment_authority, enroll_installed, package_quiesce, package_resume,
-        remove_installed, EnrollmentInput, EnrollmentOutcome,
+        check_installed_enrollment_authority, control_installed, enroll_installed, package_quiesce,
+        package_resume, remove_installed, EnrollmentInput, EnrollmentOutcome, ServiceAction,
+        ServiceOutcome,
     };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if rustix::process::geteuid().as_raw() != 0 || rustix::process::getuid().as_raw() != 0 {
@@ -15,6 +16,26 @@ fn main() {
         .first()
         .and_then(|v| v.to_str())
         .filter(|_| args.len() == 1);
+    let action = match mode {
+        Some("--start") => Some(ServiceAction::Start),
+        Some("--stop") => Some(ServiceAction::Stop),
+        Some("--restart") => Some(ServiceAction::Restart),
+        _ => None,
+    };
+    if let Some(action) = action {
+        match control_installed(action) {
+            Ok(ServiceOutcome::Completed) => println!("state=operation_complete"),
+            Ok(ServiceOutcome::RequiresInspection) => {
+                println!("state=requires_inspection");
+                std::process::exit(2);
+            }
+            Err(_) => {
+                println!("state=denied");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let result = match mode {
         Some("--disconnect") => Some(remove_installed(false)),
         Some("--package-remove") => Some(remove_installed(true)),

@@ -91,9 +91,13 @@ fn local_connection_ready(value: &Overview) -> bool {
 fn connection_guidance(value: &Overview, configured: bool) -> &'static str {
     if local_connection_ready(value) {
         "Local tunnel connected. Send a request to your ChatGPT connector to test remote access."
-    } else if value.platform == "linux" && value.reason() == "SERVICE_INACTIVE" {
-        if configured {
-            "The configured tunnel is stopped. Open Diagnostics to investigate before replacing credentials."
+    } else if value.platform == "linux"
+        && matches!(value.reason(), "SERVICE_INACTIVE" | "SERVICE_NOT_ENABLED")
+    {
+        if configured && value.reason() == "SERVICE_INACTIVE" {
+            "The configured tunnel is stopped. Select Start to reconnect without replacing credentials."
+        } else if configured {
+            "Automatic startup is disabled. Select Start to reconnect without replacing credentials."
         } else {
             "Tunnel not connected. Enter your tunnel ID and runtime API key, then select Connect."
         }
@@ -1245,6 +1249,10 @@ mod tests {
         assert!(connection_guidance(&value, false).contains("select Connect"));
         assert!(connection_guidance(&value, true).contains("configured tunnel is stopped"));
         assert!(!connection_guidance(&value, true).contains("select Connect"));
+        assert!(connection_guidance(&value, true).contains("Start"));
+        value.verdict.reason_code = "SERVICE_NOT_ENABLED".into();
+        assert!(connection_guidance(&value, true).contains("Automatic startup is disabled"));
+        assert!(connection_guidance(&value, true).contains("Start"));
         let snapshot = Presentation::Snapshot {
             value: Box::new(value),
             received: Instant::now(),

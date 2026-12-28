@@ -136,6 +136,7 @@ enum EnrollmentState {
     Waiting,
     LocalStarted,
     Disconnected,
+    Stopped,
     Denied,
     Unverified,
 }
@@ -258,12 +259,58 @@ fn run_enrollment(
     }
 }
 
-fn run_disconnect(layout: InstalledLayout) -> EnrollmentState {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocalAction {
+    Start,
+    Stop,
+    Restart,
+    Disconnect,
+}
+
+impl LocalAction {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Start => "--start",
+            Self::Stop => "--stop",
+            Self::Restart => "--restart",
+            Self::Disconnect => "--disconnect",
+        }
+    }
+    fn confirmation(self) -> &'static str {
+        match self {
+            Self::Start => "Start the tunnel and enable automatic startup?",
+            Self::Stop => {
+                "Stop the tunnel and disable automatic startup? Credentials are kept. Active remote work will be interrupted."
+            }
+            Self::Restart => "Restart the tunnel? Active remote work will be interrupted.",
+            Self::Disconnect => {
+                "Stop the protected tunnel and remove its local API key? This does not revoke the key in your OpenAI account."
+            }
+        }
+    }
+    fn completed(self) -> EnrollmentState {
+        match self {
+            Self::Start | Self::Restart => EnrollmentState::LocalStarted,
+            Self::Stop => EnrollmentState::Stopped,
+            Self::Disconnect => EnrollmentState::Disconnected,
+        }
+    }
+}
+
+fn local_action_result(action: LocalAction, line: &str, code: Option<i32>) -> EnrollmentState {
+    match (line, code) {
+        ("state=operation_complete\n", Some(0)) => action.completed(),
+        ("state=denied\n", Some(1)) | ("", Some(126 | 127)) => EnrollmentState::Denied,
+        _ => EnrollmentState::Unverified,
+    }
+}
+
+fn run_local_action(layout: InstalledLayout, action: LocalAction) -> EnrollmentState {
     if !available(Some(&layout)) {
         return EnrollmentState::Denied;
     }
     let Ok(mut child) = Command::new("/usr/bin/pkexec")
-        .args(["--disable-internal-agent", HELPER, "--disconnect"])
+        .args(["--disable-internal-agent", HELPER, action.argument()])
         .current_dir(ROOT)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -285,10 +332,7 @@ fn run_disconnect(layout: InstalledLayout) -> EnrollmentState {
         return EnrollmentState::Unverified;
     };
     match child.wait_timeout(Duration::from_secs(5)) {
-        Ok(Some(status)) if line == "state=operation_complete\n" && status.success() => {
-            EnrollmentState::Disconnected
-        }
-        Ok(Some(status)) => result_from(&line, status.code()),
+        Ok(Some(status)) => local_action_result(action, &line, status.code()),
         _ => {
             reap_later(child);
             EnrollmentState::Unverified
@@ -305,7 +349,7 @@ pub struct LinuxSetup {
     secret: SecretBuffer,
     operation: Option<Receiver<EnrollmentState>>,
     state: Option<EnrollmentState>,
-    confirm_disconnect: bool,
+    confirm_action: Option<LocalAction>,
 }
 impl LinuxSetup {
     pub fn clear_secret(&mut self) {
@@ -337,6 +381,7 @@ impl LinuxSetup {
         }
         let configured = configured();
         let locked = configured
+            || self.confirm_action.is_some()
             || matches!(
                 self.state,
                 Some(
@@ -386,8 +431,24 @@ impl LinuxSetup {
         } else {
             self.clear_secret();
             ui.label("Credentials are configured. The API key is not displayed.");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let enabled = self.operation.is_none()
+                    && self.confirm_action.is_none()
+                    && self.state != Some(EnrollmentState::Unverified);
+                for (label, action) in [
+                    ("Start", LocalAction::Start),
+                    ("Stop", LocalAction::Stop),
+                    ("Restart", LocalAction::Restart),
+                ] {
+                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                        self.confirm_action = Some(action);
+                    }
+                }
+            });
         }
-        let can_disconnect = disconnect_eligible(configured, self.state);
+        let can_disconnect =
+            disconnect_eligible(configured, self.state) && self.confirm_action.is_none();
         if (configured || can_disconnect)
             && ui
                 .add_enabled(
@@ -396,13 +457,16 @@ impl LinuxSetup {
                 )
                 .clicked()
         {
-            self.confirm_disconnect = true;
+            self.confirm_action = Some(LocalAction::Disconnect);
         }
-        if self.confirm_disconnect {
-            ui.label("Stop the protected tunnel and remove its local API key? This does not revoke the key in your OpenAI account.");
+        if let Some(action) = self.confirm_action {
+            ui.label(action.confirmation());
             ui.horizontal(|ui| {
-                if ui.button("Confirm disconnect").clicked() {
-                    self.confirm_disconnect = false;
+                if ui
+                    .add_enabled(self.operation.is_none(), egui::Button::new("Confirm"))
+                    .clicked()
+                {
+                    self.confirm_action = None;
                     self.clear_secret();
                     let Some(layout) = layout.cloned() else {
                         return;
@@ -412,12 +476,12 @@ impl LinuxSetup {
                     self.state = Some(EnrollmentState::Waiting);
                     let ctx = ui.ctx().clone();
                     std::thread::spawn(move || {
-                        let _ = sender.send(run_disconnect(layout));
+                        let _ = sender.send(run_local_action(layout, action));
                         ctx.request_repaint();
                     });
                 }
                 if ui.button("Cancel").clicked() {
-                    self.confirm_disconnect = false;
+                    self.confirm_action = None;
                 }
             });
         }
@@ -434,8 +498,15 @@ impl LinuxSetup {
             Some(EnrollmentState::Disconnected) => {
                 ui.label("Local tunnel and stored credential removed.");
             }
+            Some(EnrollmentState::Stopped) => {
+                ui.label("Tunnel stopped. Automatic startup is disabled; credentials are kept.");
+            }
             Some(EnrollmentState::Denied) => {
-                ui.label("Configuration was denied or cancelled. Enter the key again to retry.");
+                ui.label(if configured {
+                    "Operation denied or cancelled. Check service status before retrying."
+                } else {
+                    "Configuration was denied or cancelled. Enter the key again to retry."
+                });
             }
             Some(EnrollmentState::Unverified) => {
                 ui.label("Configuration outcome is unverified. Do not repeat the operation until recovery or diagnostics confirms the state.");
@@ -449,6 +520,40 @@ impl LinuxSetup {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lifecycle_acknowledgements_are_action_specific_and_fail_closed() {
+        for (action, expected) in [
+            (LocalAction::Start, EnrollmentState::LocalStarted),
+            (LocalAction::Stop, EnrollmentState::Stopped),
+            (LocalAction::Restart, EnrollmentState::LocalStarted),
+            (LocalAction::Disconnect, EnrollmentState::Disconnected),
+        ] {
+            assert_eq!(
+                local_action_result(action, "state=operation_complete\n", Some(0)),
+                expected
+            );
+            assert_eq!(
+                local_action_result(action, "state=operation_complete\n", Some(1)),
+                EnrollmentState::Unverified
+            );
+            assert_eq!(
+                local_action_result(
+                    action,
+                    "state=local_service_started_remote_unverified\n",
+                    Some(0)
+                ),
+                EnrollmentState::Unverified
+            );
+            assert_eq!(
+                local_action_result(action, "state=requires_inspection\n", Some(2)),
+                EnrollmentState::Unverified
+            );
+            assert_eq!(
+                local_action_result(action, "", Some(126)),
+                EnrollmentState::Denied
+            );
+        }
+    }
     #[test]
     fn fresh_install_does_not_offer_disconnect_but_uncertain_state_can_recover() {
         assert!(!disconnect_eligible(false, None));
