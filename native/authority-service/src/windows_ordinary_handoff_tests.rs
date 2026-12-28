@@ -22,6 +22,45 @@ impl Drop for OwnedChild {
         let _ = self.0.wait();
     }
 }
+// A closed HANDLE slot may immediately be reused by another thread in the
+// receiving process. Only the kernel object's identity proves that the
+// transferred pipe was retired; numeric invalidity is not a Win32 invariant.
+fn assert_remote_pipe_retired(target: &OwnedHandle, remote: usize, original: &InteractionPipe) {
+    use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
+    assert_ne!(remote, 0, "test must retain the original remote slot");
+    assert_eq!(
+        unsafe { WaitForSingleObject(target.as_raw_handle(), 0) },
+        WAIT_TIMEOUT
+    );
+    let mut candidate = ptr::null_mut();
+    let result = unsafe {
+        DuplicateHandle(
+            target.as_raw_handle(),
+            remote as *mut _,
+            GetCurrentProcess(),
+            &mut candidate,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if result != 0 {
+        assert!(!candidate.is_null());
+        let candidate = unsafe { OwnedHandle::from_raw_handle(candidate) };
+        assert_eq!(
+            unsafe {
+                CompareObjectHandles(original.handle().as_raw_handle(), candidate.as_raw_handle())
+            },
+            0,
+            "retired slot must not still refer to the transferred pipe"
+        );
+    }
+    assert_eq!(
+        unsafe { WaitForSingleObject(target.as_raw_handle(), 0) },
+        WAIT_TIMEOUT
+    );
+}
+
 #[test]
 fn native_server_pipe_is_transferred_to_a_live_process_without_exporting_the_original() {
     // Nonrelease same-token kernel acceptance. The installed service also
@@ -104,22 +143,8 @@ fn native_server_pipe_is_transferred_to_a_live_process_without_exporting_the_ori
     ticket
         .retire()
         .expect("remote service copy must be closed after owned handoff");
-    let mut stale = ptr::null_mut();
-    assert_eq!(
-        unsafe {
-            DuplicateHandle(
-                target.as_raw_handle(),
-                ticket.remote_value() as *mut _,
-                GetCurrentProcess(),
-                &mut stale,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
-        },
-        0,
-        "retired host service cannot reuse transferred handle number"
-    );
+    assert_eq!(ticket.remote_value(), 0);
+    assert_remote_pipe_retired(&target, remote, &server);
     drop(echoed);
     let regular = OpenOptions::new()
         .read(true)
@@ -218,22 +243,14 @@ fn native_transfer_ownership_has_one_ack_and_no_issuer_double_close() {
         },
         0
     );
-    drop(unsafe { OwnedHandle::from_raw_handle(reclaimed) });
-    let mut stale = ptr::null_mut();
-    assert_eq!(
-        unsafe {
-            DuplicateHandle(
-                target.as_raw_handle(),
-                remote as *mut _,
-                GetCurrentProcess(),
-                &mut stale,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
-        },
-        0
+    let reclaimed = unsafe { OwnedHandle::from_raw_handle(reclaimed) };
+    assert_ne!(
+        unsafe { CompareObjectHandles(server.handle().as_raw_handle(), reclaimed.as_raw_handle()) },
+        0,
+        "the receiver must reclaim the exact original pipe"
     );
+    assert_remote_pipe_retired(&target, remote, &server);
+    drop(reclaimed);
 }
 
 #[test]
