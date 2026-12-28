@@ -296,6 +296,10 @@ fn run_disconnect(layout: InstalledLayout) -> EnrollmentState {
     }
 }
 
+pub fn configured() -> bool {
+    fs::symlink_metadata("/etc/rdc/tunnel").is_ok()
+}
+
 #[derive(Default)]
 pub struct LinuxSetup {
     secret: SecretBuffer,
@@ -331,7 +335,7 @@ impl LinuxSetup {
             ui.weak("Protected connection setup is not installed in this build.");
             return;
         }
-        let configured = fs::symlink_metadata("/etc/rdc/tunnel").is_ok();
+        let configured = configured();
         let locked = configured
             || matches!(
                 self.state,
@@ -341,41 +345,43 @@ impl LinuxSetup {
                         | EnrollmentState::Unverified
                 )
             );
-        ui.label("Runtime API key");
-        let edit = ui
-            .add_enabled_ui(!locked, |ui| {
-                egui::TextEdit::singleline(&mut self.secret)
-                    .password(true)
-                    .hint_text("Enter your runtime API key")
-                    .show(ui)
-            })
-            .inner;
-        // Only masked text reached the undoer, but there is no useful undo
-        // history for a secret. Clear it every frame.
-        let mut state = edit.state;
-        state.clear_undoer();
-        egui::TextEdit::store_state(ui.ctx(), edit.response.id, state);
-        let allowed = !locked && super::valid_tunnel_id(id) && self.secret.valid();
-        if ui
-            .add_enabled(allowed, egui::Button::new("Connect"))
-            .clicked()
-        {
-            let Some(layout) = layout.cloned() else {
-                return;
-            };
-            let id = id.to_owned();
-            let secret = self.secret.take_secret();
-            let (sender, receiver) = mpsc::sync_channel(1);
-            self.operation = Some(receiver);
-            self.state = Some(EnrollmentState::Waiting);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = sender.send(run_enrollment(layout, id, secret));
-                ctx.request_repaint();
-            });
-        }
-        if configured {
-            ui.weak("A local connection is already configured. Disconnect before replacing credentials.");
+        if !configured {
+            ui.label("Runtime API key");
+            let edit = ui
+                .add_enabled_ui(!locked, |ui| {
+                    egui::TextEdit::singleline(&mut self.secret)
+                        .password(true)
+                        .hint_text("Enter your runtime API key")
+                        .show(ui)
+                })
+                .inner;
+            // Only masked text reached the undoer, but there is no useful undo
+            // history for a secret. Clear it every frame.
+            let mut state = edit.state;
+            state.clear_undoer();
+            egui::TextEdit::store_state(ui.ctx(), edit.response.id, state);
+            let allowed = !locked && super::valid_tunnel_id(id) && self.secret.valid();
+            if ui
+                .add_enabled(allowed, egui::Button::new("Connect"))
+                .clicked()
+            {
+                let Some(layout) = layout.cloned() else {
+                    return;
+                };
+                let id = id.to_owned();
+                let secret = self.secret.take_secret();
+                let (sender, receiver) = mpsc::sync_channel(1);
+                self.operation = Some(receiver);
+                self.state = Some(EnrollmentState::Waiting);
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = sender.send(run_enrollment(layout, id, secret));
+                    ctx.request_repaint();
+                });
+            }
+        } else {
+            self.clear_secret();
+            ui.label("Local connection configured. The key is not displayed or requested again.");
         }
         if ui
             .add_enabled(
@@ -417,9 +423,8 @@ impl LinuxSetup {
                 );
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
-            Some(EnrollmentState::LocalStarted) => {
-                ui.label("Local tunnel service started. Verify the connector in ChatGPT; remote delivery is not yet confirmed.");
-            }
+            // Current health is rendered by the parent observation, not historical enrollment.
+            Some(EnrollmentState::LocalStarted) => {}
             Some(EnrollmentState::Disconnected) => {
                 ui.label("Local tunnel and stored credential removed.");
             }

@@ -68,12 +68,37 @@ enum Presentation {
 // Background connection checks must not erase the last local observation
 // or make an unconfigured first-run form look indefinitely busy.
 fn replace_with_loading(screen: Screen, presentation: &Presentation) -> bool {
-    screen != Screen::ConnectionSetup || !matches!(presentation, Presentation::Snapshot { .. })
+    !matches!(
+        screen,
+        Screen::ConnectionSetup | Screen::Overview | Screen::Diagnose
+    ) || !matches!(presentation, Presentation::Snapshot { .. })
 }
 
-fn connection_guidance(value: &Overview) -> &'static str {
-    if value.platform == "linux" && value.reason() == "SERVICE_INACTIVE" {
-        "Tunnel not connected. Enter your tunnel ID and runtime API key, then select Connect."
+// Local readiness is a separate fact from observing a remote response.
+fn local_connection_ready(value: &Overview) -> bool {
+    value.platform == "linux"
+        && value.local_health == "ready"
+        && value.control_plane == "none"
+        && value.verdict.state != "degraded"
+        && matches!(
+            value.reason(),
+            "MCP_HANDSHAKE_UNOBSERVED"
+                | "MCP_TOOLS_LIST_UNVERIFIED"
+                | "REMOTE_ROUND_TRIP_UNVERIFIED"
+        )
+}
+
+fn connection_guidance(value: &Overview, configured: bool) -> &'static str {
+    if local_connection_ready(value) {
+        "Local tunnel connected. Send a request to your ChatGPT connector to test remote access."
+    } else if value.platform == "linux" && value.reason() == "SERVICE_INACTIVE" {
+        if configured {
+            "The configured tunnel is stopped. Open Diagnostics to investigate before replacing credentials."
+        } else {
+            "Tunnel not connected. Enter your tunnel ID and runtime API key, then select Connect."
+        }
+    } else if value.platform == "linux" && value.reason() == "CONTROL_PLANE_UNVERIFIED" {
+        "Waiting for confirmation from OpenAI. Credentials are not known to be invalid."
     } else {
         guidance(value.reason())
     }
@@ -100,6 +125,16 @@ fn snapshot_stale(value: &Overview, received_age: Duration, now: OffsetDateTime)
     received_age > Duration::from_secs(30) || observation_is_stale(&value.observed_at, now)
 }
 
+#[cfg(target_os = "linux")]
+fn local_refresh_due(screen: Screen, pending: bool, elapsed: Option<Duration>) -> bool {
+    !pending
+        && matches!(
+            screen,
+            Screen::ConnectionSetup | Screen::Overview | Screen::Diagnose
+        )
+        && elapsed.is_none_or(|age| age >= Duration::from_secs(5))
+}
+
 fn snapshot_status_label(
     value: &Overview,
     received_age: Duration,
@@ -107,6 +142,8 @@ fn snapshot_status_label(
 ) -> &'static str {
     if snapshot_stale(value, received_age, now) {
         "STALE DATA"
+    } else if local_connection_ready(value) {
+        "LOCAL CONNECTED"
     } else if value.verdict.state == "degraded" {
         "DEGRADED"
     } else {
@@ -120,6 +157,8 @@ struct OperatorApp {
     screen: Screen,
     presentation: Presentation,
     receiver: Option<Receiver<Result<Overview, BackendError>>>,
+    #[cfg(target_os = "linux")]
+    last_refresh: Option<Instant>,
     computer_presentation: ComputerPresentation,
     computer_observation: Option<Receiver<Result<ComputerUseState, ManagementError>>>,
     computer_operation: Option<Receiver<Result<ManagementOutcome, ManagementError>>>,
@@ -150,6 +189,8 @@ impl OperatorApp {
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
             receiver: None,
+            #[cfg(target_os = "linux")]
+            last_refresh: None,
             computer_presentation: ComputerPresentation::Failed(ManagementError::Unavailable),
             computer_observation: None,
             computer_operation: None,
@@ -179,6 +220,10 @@ impl OperatorApp {
         };
         if self.receiver.is_some() {
             return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.last_refresh = Some(Instant::now());
         }
         if replace_with_loading(self.screen, &self.presentation) {
             self.presentation = Presentation::Loading;
@@ -630,6 +675,17 @@ impl OperatorApp {
         ui.separator();
     }
 
+    fn connection_configured(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            linux_setup::configured()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     fn show_connection_setup(&mut self, ui: &mut egui::Ui) {
         ui.heading("Connect to ChatGPT");
         ui.label("Create the tunnel and runtime key in your OpenAI account.");
@@ -644,14 +700,17 @@ impl OperatorApp {
         ui.separator();
         ui.add_space(8.0);
         ui.heading("Local configuration");
-        ui.label("Tunnel ID");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.tunnel_id)
-                .char_limit(128)
-                .hint_text("tunnel_…"),
-        );
-        if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
-            ui.label("Enter the tunnel ID beginning with tunnel_.");
+        let configured = self.connection_configured();
+        if !configured {
+            ui.label("Tunnel ID");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tunnel_id)
+                    .char_limit(128)
+                    .hint_text("tunnel_…"),
+            );
+            if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
+                ui.label("Enter the tunnel ID beginning with tunnel_.");
+            }
         }
         #[cfg(target_os = "linux")]
         self.linux_setup
@@ -666,14 +725,7 @@ impl OperatorApp {
                 if snapshot_stale(value, received.elapsed(), OffsetDateTime::now_utc()) {
                     ui.label("Local evidence is stale. Refresh to check again.");
                 } else {
-                    if value.platform == "linux"
-                        && value.local_health == "ready"
-                        && value.control_plane == "none"
-                    {
-                        ui.label("Local tunnel is healthy and OpenAI polling was observed. Create or verify the ChatGPT connector using the link above.");
-                    } else {
-                        ui.label(connection_guidance(value));
-                    }
+                    ui.label(connection_guidance(value, self.connection_configured()));
                 }
             }
             Presentation::Loading => {
@@ -689,7 +741,7 @@ impl OperatorApp {
                 ui.label(reason.display());
             }
         }
-        ui.weak("Remote MCP delivery is not verified by this page.");
+        ui.weak("Remote access is confirmed by a successful request in ChatGPT, not by local health checks.");
     }
 
     fn show_snapshot(&self, ui: &mut egui::Ui, value: &Overview, received: Instant) {
@@ -712,7 +764,7 @@ impl OperatorApp {
         if stale {
             ui.label("The local observation has expired. Refresh to check again.");
         } else {
-            ui.label(guidance(value.reason()));
+            ui.label(connection_guidance(value, self.connection_configured()));
         }
         ui.add_space(8.0);
         ui.small(format!("Observed at: {}", value.observed_at));
@@ -833,11 +885,20 @@ impl eframe::App for OperatorApp {
             if self.linux_setup.collect() {
                 self.refresh(&context);
             }
-            if self.screen == Screen::ConnectionSetup
-                && linux_setup::available(self.layout.as_ref())
-                && matches!(&self.presentation, Presentation::Snapshot { received, .. } if received.elapsed() >= Duration::from_secs(5))
+            if matches!(
+                self.screen,
+                Screen::ConnectionSetup | Screen::Overview | Screen::Diagnose
+            ) && linux_setup::available(self.layout.as_ref())
             {
-                self.refresh(&context);
+                // Only read locally published status, including after transient failures.
+                context.request_repaint_after(Duration::from_secs(1));
+                if local_refresh_due(
+                    self.screen,
+                    self.receiver.is_some(),
+                    self.last_refresh.map(|last| last.elapsed()),
+                ) {
+                    self.refresh(&context);
+                }
             }
             if self.screen != Screen::ConnectionSetup {
                 self.linux_setup.clear_secret();
@@ -974,17 +1035,79 @@ mod tests {
         let mut value = sample();
         value.platform = "linux".into();
         value.verdict.reason_code = "SERVICE_INACTIVE".into();
-        assert!(connection_guidance(&value).contains("select Connect"));
+        assert!(connection_guidance(&value, false).contains("select Connect"));
+        assert!(connection_guidance(&value, true).contains("configured tunnel is stopped"));
+        assert!(!connection_guidance(&value, true).contains("select Connect"));
         let snapshot = Presentation::Snapshot {
             value: Box::new(value),
             received: Instant::now(),
         };
         assert!(!replace_with_loading(Screen::ConnectionSetup, &snapshot));
-        assert!(replace_with_loading(Screen::Overview, &snapshot));
+        assert!(!replace_with_loading(Screen::Overview, &snapshot));
         assert!(replace_with_loading(
             Screen::ConnectionSetup,
             &Presentation::NoInstallation
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_refresh_recovers_without_overlapping_requests() {
+        assert!(local_refresh_due(Screen::ConnectionSetup, false, None));
+        assert!(!local_refresh_due(Screen::ConnectionSetup, true, None));
+        assert!(!local_refresh_due(
+            Screen::Overview,
+            false,
+            Some(Duration::from_secs(4))
+        ));
+        assert!(local_refresh_due(
+            Screen::Overview,
+            false,
+            Some(Duration::from_secs(5))
+        ));
+        assert!(local_refresh_due(
+            Screen::Diagnose,
+            false,
+            Some(Duration::from_secs(5))
+        ));
+        assert!(!local_refresh_due(Screen::Appearance, false, None));
+    }
+
+    #[test]
+    fn healthy_linux_status_is_not_a_remote_claim_or_a_failure() {
+        let mut value = sample();
+        value.platform = "linux".into();
+        value.local_health = "ready".into();
+        value.control_plane = "none".into();
+        value.verdict.state = "unverified".into();
+        value.verdict.reason_code = "MCP_HANDSHAKE_UNOBSERVED".into();
+        let now = OffsetDateTime::parse(
+            "2026-11-06T15:00:10Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot_status_label(&value, Duration::ZERO, now),
+            "LOCAL CONNECTED"
+        );
+        assert_eq!(value.remote_delivery, "not_observed");
+        assert!(connection_guidance(&value, false).contains("test remote access"));
+        assert_eq!(
+            snapshot_status_label(&value, Duration::from_secs(31), now),
+            "STALE DATA"
+        );
+        value.control_plane = "unverified".into();
+        value.verdict.reason_code = "CONTROL_PLANE_UNVERIFIED".into();
+        assert!(!local_connection_ready(&value));
+        assert!(connection_guidance(&value, false).contains("Waiting for confirmation"));
+        value.verdict.state = "degraded".into();
+        value.control_plane = "credential_rejected".into();
+        value.verdict.reason_code = "CONTROL_PLANE_CREDENTIAL_REJECTED".into();
+        assert_eq!(
+            snapshot_status_label(&value, Duration::ZERO, now),
+            "DEGRADED"
+        );
+        assert!(connection_guidance(&value, false).contains("HTTP 401"));
     }
 
     #[test]
@@ -1116,6 +1239,8 @@ mod tests {
             screen: Screen::Overview,
             presentation: Presentation::NoInstallation,
             receiver: None,
+            #[cfg(target_os = "linux")]
+            last_refresh: None,
             computer_presentation: ComputerPresentation::Failed(ManagementError::Unavailable),
             computer_observation: None,
             computer_operation: None,
@@ -1203,6 +1328,8 @@ mod tests {
             screen: Screen::ComputerUse,
             presentation: Presentation::NoInstallation,
             receiver: None,
+            #[cfg(target_os = "linux")]
+            last_refresh: None,
             computer_presentation: ComputerPresentation::Observed(ComputerUseState::Prepared),
             computer_observation: None,
             computer_operation: Some(receiver),
@@ -1238,6 +1365,8 @@ mod tests {
             screen: Screen::ComputerUse,
             presentation: Presentation::NoInstallation,
             receiver: None,
+            #[cfg(target_os = "linux")]
+            last_refresh: None,
             computer_presentation: ComputerPresentation::Observed(ComputerUseState::NotConfigured),
             computer_observation: None,
             computer_operation: Some(receiver),
