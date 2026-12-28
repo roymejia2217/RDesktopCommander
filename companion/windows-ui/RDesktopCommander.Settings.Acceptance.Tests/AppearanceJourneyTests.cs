@@ -46,7 +46,7 @@ public sealed class AppearanceJourneyTests
             "E_UI_APPEARANCE_NATIVE_WINDOW_MISSING");
         var controls = new NativeUiNavigation(_process.Id);
         controls.Activate("Appearance");
-        controls.Required("Choose a theme for this application.");
+        controls.Required("Reset appearance");
         return controls;
     }
 
@@ -66,7 +66,7 @@ public sealed class AppearanceJourneyTests
     private void CloseUsingApplicationControl(NativeUiNavigation controls)
     {
         Assert.IsNotNull(_process);
-        controls.Required("Closing this window does not stop the runtime or revoke access.");
+        controls.Required("Closing Settings does not stop the tunnel or revoke access.");
         controls.Activate("Close window");
         Assert.IsTrue(_process.WaitForExit(10000), "E_UI_APPEARANCE_CLOSE_DID_NOT_EXIT");
         _process.Dispose();

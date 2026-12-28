@@ -262,6 +262,44 @@ mod tests {
     }
 
     #[test]
+    fn appearance_journey_exposes_semantic_controls_and_persists_changes() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("appearance-v1.json");
+        let mut appearance = Appearance {
+            choice: ThemeChoice::System,
+            path: Some(path.clone()),
+            notice: None,
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(650.0, 460.0))
+            .build_ui(|ui| appearance.show(ui));
+        harness.get_by_label("Reset appearance");
+        harness.get_by_label("Close window");
+        harness.get_by_label("Closing Settings does not stop the tunnel or revoke access.");
+        harness.get_by_label("Selected theme: System");
+        assert!(!path.exists());
+        for (label, selected, expected) in [
+            ("Light", "Selected theme: Light", ThemeChoice::Light),
+            ("Dark", "Selected theme: Dark", ThemeChoice::Dark),
+            (
+                "Use system theme",
+                "Selected theme: System",
+                ThemeChoice::System,
+            ),
+        ] {
+            harness.get_by_label(label).click_accesskit();
+            harness.run();
+            harness.get_by_label(selected);
+            assert_eq!(read_choice(&path).unwrap(), expected);
+        }
+        harness.get_by_label("Reset appearance").click_accesskit();
+        harness.run();
+        harness.get_by_label("Selected theme: System");
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn explicit_theme_selects_the_governed_visuals() {
         let ctx = egui::Context::default();
         install_palette(&ctx);
