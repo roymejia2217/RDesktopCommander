@@ -10,6 +10,17 @@ import {
 
 const sha = 'a'.repeat(40);
 
+test('Windows native clipboard licenses are included in the exact overlay', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/windows-operator-ui-bundle.yml', import.meta.url), 'utf8');
+  const policy = await readFile(new URL('../native/tunnel-operator-ui/deny.toml', import.meta.url), 'utf8');
+  for (const [crate, version] of [['clipboard-win', '5.4.3'], ['error-code', '3.4.0']]) {
+    assert.ok(OPERATOR_UI_FILES.includes('licenses/operator-ui/' + crate + '-' + version + '/LICENSE'));
+    assert.ok(workflow.includes(crate + '-' + version));
+    assert.ok(policy.includes('name = "' + crate + '"\nversion = "=' + version + '"\nallow = ["BSL-1.0"]'));
+  }
+});
+
+
 test('unpublished operator workflows bind every checkout and artifact to the event commit', async () => {
   const candidateText = await readFile(
     new URL('../.github/workflows/distribution-candidate.yml', import.meta.url), 'utf8');

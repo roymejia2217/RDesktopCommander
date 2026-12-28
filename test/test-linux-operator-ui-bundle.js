@@ -112,6 +112,9 @@ test('Debian UI packaging uses pinned overlay provenance, desktop launcher and u
   assert.match(native, /cargo \+1\.95\.0 build --release --locked/);
   assert.match(native, /epaint_default_fonts-0\.37\.0/);
   assert.match(native, /foldhash-0\.2\.0/);
+  assert.match(native, /foldhash-0\.1\.5/);
+  assert.ok(LINUX_OPERATOR_UI_FILES.includes('licenses/operator-ui/foldhash-0.1.5/LICENSE'));
+
   assert.match(wf, /linux-operator-ui-bundle\.yml/);
   assert.match(wf, /UNPUBLISHED-jdc-operator-ui-linux-x64/);
   assert.match(wf, /operator-ui-bundle\.mjs verify/);

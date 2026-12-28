@@ -21,8 +21,15 @@ const licenseFiles = Object.freeze([
   font + 'emoji-icon-font-mit-license.txt',
   'licenses/operator-ui/foldhash-0.2.0/LICENSE',
 ]);
-export const OPERATOR_UI_FILES = Object.freeze(['jdc-tunnel-operator-ui.exe', ...licenseFiles].sort());
-export const LINUX_OPERATOR_UI_FILES = Object.freeze(['jdc-tunnel-operator-ui', ...licenseFiles].sort());
+export const OPERATOR_UI_FILES = Object.freeze([
+  'jdc-tunnel-operator-ui.exe', ...licenseFiles,
+  'licenses/operator-ui/clipboard-win-5.4.3/LICENSE',
+  'licenses/operator-ui/error-code-3.4.0/LICENSE',
+].sort());
+export const LINUX_OPERATOR_UI_FILES = Object.freeze([
+  'jdc-tunnel-operator-ui', ...licenseFiles,
+  'licenses/operator-ui/foldhash-0.1.5/LICENSE',
+].sort());
 function targetFiles(target) {
   if (target === 'win32-x64') return OPERATOR_UI_FILES;
   if (target === 'linux-x64') return LINUX_OPERATOR_UI_FILES;

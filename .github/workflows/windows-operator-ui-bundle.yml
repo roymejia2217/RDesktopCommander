@@ -65,6 +65,18 @@ jobs:
           $foldDst = Join-Path $stage 'licenses/operator-ui/foldhash-0.2.0'
           New-Item -ItemType Directory -Path $foldDst -Force | Out-Null
           Copy-Item -LiteralPath $foldLicense -Destination (Join-Path $foldDst 'LICENSE')
+          $clipboard = @($metadata.packages | Where-Object { $_.name -eq 'clipboard-win' -and $_.version -eq '5.4.3' -and $_.license -eq 'BSL-1.0' })
+          $errorCode = @($metadata.packages | Where-Object { $_.name -eq 'error-code' -and $_.version -eq '3.4.0' -and $_.license -eq 'BSL-1.0' })
+          if ($clipboard.Count -ne 1 -or $errorCode.Count -ne 1) { throw 'Clipboard license identity mismatch' }
+          # clipboard-win declares BSL-1.0 but its crate contains no separate
+          # LICENSE file. error-code ships the identical standard license text.
+          $boost = Join-Path (Split-Path -Parent $errorCode[0].manifest_path) 'LICENSE'
+          if (!(Test-Path -LiteralPath $boost -PathType Leaf)) { throw 'Boost license text missing' }
+          foreach ($crate in @('clipboard-win-5.4.3', 'error-code-3.4.0')) {
+            $licenseDst = Join-Path $stage "licenses/operator-ui/$crate"
+            New-Item -ItemType Directory -Path $licenseDst -Force | Out-Null
+            Copy-Item -LiteralPath $boost -Destination (Join-Path $licenseDst 'LICENSE')
+          }
           node scripts/operator-ui-bundle.mjs create $stage $env:JDC_CANDIDATE_SOURCE_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Native GUI staging rejected' }
           node scripts/operator-ui-bundle.mjs verify $stage $env:JDC_CANDIDATE_SOURCE_SHA

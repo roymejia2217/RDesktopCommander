@@ -79,6 +79,13 @@ jobs:
           done
           test -f "$(dirname "$fold")/LICENSE"
           cp -- "$(dirname "$fold")/LICENSE" "$fold_dst/LICENSE"
+          clipboard_fold="$(printf '%s' "$metadata" | jq -er '.packages |
+            map(select(.name == "foldhash" and .version == "0.1.5" and .license == "Zlib")) |
+            if length == 1 then .[0].manifest_path else error("Clipboard hash dependency mismatch") end')"
+          clipboard_fold_dst="$stage/licenses/operator-ui/foldhash-0.1.5"
+          mkdir -p "$clipboard_fold_dst"
+          test -f "$(dirname "$clipboard_fold")/LICENSE"
+          cp -- "$(dirname "$clipboard_fold")/LICENSE" "$clipboard_fold_dst/LICENSE"
           node scripts/operator-ui-bundle.mjs create "$stage" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
           node scripts/operator-ui-bundle.mjs verify "$stage" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
 

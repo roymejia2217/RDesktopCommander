@@ -134,7 +134,7 @@ round trip, installable packaging or Linux parity. Those remain release gates.
 
 The first exact-SHA GitHub Windows/Linux supply-chain audits failed legitimately:
 `epaint_default_fonts 0.37.0` combines MIT/Apache code with OFL-1.1 and
-Ubuntu-font-1.0 font licenses; `foldhash 0.2.0` uses Zlib; this local crate
+Ubuntu-font-1.0 font licenses; `foldhash 0.2.0` and the Linux clipboard dependency `foldhash 0.1.5` use Zlib; Windows clipboard dependencies `clipboard-win 5.4.3` and `error-code 3.4.0` use BSL-1.0; this local crate
 initially lacked the repository's MIT license declaration. These are
 corrected with the root MIT declaration and a **crate-local exact-version**
 `deny.toml` covering the actual allowed license terms; the repository's
