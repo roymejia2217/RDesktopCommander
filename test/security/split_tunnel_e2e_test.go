@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +146,68 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 	if second := root(t, "systemctl", "show", "--property=InvocationID", "--value", service); second == first {
 		t.Fatal("restart did not replace invocation")
 	}
+	// Reinstall the exact verified package through dpkg, not direct helper
+	// calls, with the real enrolled provider and desktop MCP connection.
+	deb := os.Getenv("JDC_ACCEPTANCE_DEB")
+	runnerTemp := os.Getenv("RUNNER_TEMP")
+	expected := filepath.Join(runnerTemp, "jdc-installer-output", "UNPUBLISHED-jdc-installer-linux-x64.deb")
+	if !filepath.IsAbs(runnerTemp) || deb != expected {
+		t.Fatal("exact hosted candidate path required for package lifecycle")
+	}
+	if info, err := os.Lstat(deb); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("candidate package missing or not regular")
+	}
+	beforeProfile := root(t, "sha256sum", envelope+"/profiles/rdc-managed.yaml")
+	beforePolicy := root(t, "sha256sum", policy+"/10-rdc-desktop.conf")
+	reinstall := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sudo", "-n", "/usr/bin/dpkg", "-i", deb)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("candidate reinstall failed: %v: %s", err, output)
+		}
+		if got := must(t, "dpkg-query", "-W", "-f=${Status}", "r-desktop-commander"); got != "install ok installed" {
+			t.Fatal("package did not finish configuration")
+		}
+		root(t, "test", "!", "-e", "/run/rdc-package-transition")
+		root(t, "cmp", "--silent", filepath.Join(dir, "key"), secret)
+		if root(t, "sha256sum", envelope+"/profiles/rdc-managed.yaml") != beforeProfile ||
+			root(t, "sha256sum", policy+"/10-rdc-desktop.conf") != beforePolicy {
+			t.Fatal("package reinstall changed enrolled profile or desktop identity")
+		}
+		if _, err := command(t, "sudo", "-n", "-u", account, "test", "-r", secret); err == nil {
+			t.Fatal("reinstall exposed the protected key")
+		}
+	}
+	// Reinstall must restore the previously active service with its existing
+	// authority. Enqueue only after dpkg returns to avoid racing old delivery.
+	preUpgrade := root(t, "systemctl", "show", "--property=InvocationID", "--value", service)
+	reinstall()
+	root(t, "systemctl", "is-enabled", "--quiet", service)
+	root(t, "systemctl", "is-active", "--quiet", service)
+	if err := plane.enqueueAfterIdle(batch("upgrade")); err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	if postUpgrade := root(t, "systemctl", "show", "--property=InvocationID", "--value", service); postUpgrade == preUpgrade {
+		t.Fatal("active package reinstall did not replace the running invocation")
+	}
+
+	// A stopped but enabled service must not be silently reactivated.
+	root(t, "systemctl", "stop", service)
+	reinstall()
+	root(t, "systemctl", "is-enabled", "--quiet", service)
+	if got := root(t, "systemctl", "show", "--property=ActiveState", "--value", service); got != "inactive" {
+		t.Fatal("package reinstall restarted an intentionally stopped tunnel")
+	}
+	if err := plane.enqueueAfterIdle(batch("after-stopped-upgrade")); err != nil {
+		t.Fatal(err)
+	}
+	root(t, "systemctl", "start", service)
+	wait()
+	t.Log("RDC_SPLIT_INSTALLED_PACKAGE_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE")
+
 	found := map[string]bool{}
 	for _, response := range plane.terminalResponses(t) {
 		id := response.RequestID
@@ -184,7 +248,7 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	if len(found) != 6 {
+	if len(found) != 12 {
 		t.Fatal("missing split MCP round-trip evidence")
 	}
 	if _, err := os.ReadFile(secret); !errors.Is(err, os.ErrPermission) {
