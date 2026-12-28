@@ -111,12 +111,15 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 		for time.Now().Before(deadline) {
 			raw, err := os.ReadFile(status)
 			var v struct {
-				Kind, Invocation, LocalHealth string
-				ControlPlanePoll              *bool
+				Kind, Invocation, LocalHealth           string
+				ControlPlanePoll, McpInitializeObserved *bool
+				ToolDiscovery, ControlPlaneProblem      string
 			}
 			if err == nil && json.Unmarshal(raw, &v) == nil &&
-				v.Kind == "rdc_split_health_v1" && v.LocalHealth == "ready" &&
-				v.ControlPlanePoll != nil && *v.ControlPlanePoll {
+				v.Kind == "rdc_split_health_v2" && v.LocalHealth == "ready" &&
+				v.ControlPlanePoll != nil && *v.ControlPlanePoll &&
+				v.McpInitializeObserved != nil && *v.McpInitializeObserved &&
+				v.ToolDiscovery == "observed_complete" && v.ControlPlaneProblem == "none" {
 				current := root(t, "systemctl", "show", "--property=InvocationID", "--value", service)
 				if current == v.Invocation {
 					return
@@ -124,7 +127,7 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 			}
 			time.Sleep(time.Second)
 		}
-		t.Fatal("no current ready health and successful poll from installed observer")
+		t.Fatal("no current ready health, successful poll and observed MCP catalog from installed observer")
 	}
 	wait := func() {
 		t.Helper()

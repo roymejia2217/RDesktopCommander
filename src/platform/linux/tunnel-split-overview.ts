@@ -33,9 +33,14 @@ export function parseSplitUnitFacts(value: string, unit: string): UnitFacts | nu
 export function parseSplitSnapshot(value: unknown, invocation: string, now: Date): SplitHealthSnapshot | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string,unknown>;
-  if (Object.keys(row).length !== 5 || row.kind !== 'rdc_split_health_v1' || row.invocation !== invocation ||
+  if (Object.keys(row).length !== 8 || row.kind !== 'rdc_split_health_v2' || row.invocation !== invocation ||
       (typeof row.localHealth !== 'string' || !['ready','not_ready','unverified'].includes(row.localHealth)) ||
       (row.controlPlanePoll !== null && typeof row.controlPlanePoll !== 'boolean') ||
+      ![true,false,null].includes(row.mcpInitializeObserved as boolean | null) ||
+      !['observed_complete','observed_incomplete','unverified'].includes(row.toolDiscovery as string) ||
+      !['none','credential_rejected','permission_denied','rate_limited','server_error','other_http_error','unverified']
+        .includes(row.controlPlaneProblem as string) ||
+      (row.toolDiscovery !== 'unverified' && row.mcpInitializeObserved !== true) ||
       typeof row.observedAt !== 'string') return null;
   const timestamp = Date.parse(row.observedAt);
   if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== row.observedAt ||
@@ -68,9 +73,16 @@ export function projectSplitOverview(tunnel: UnitFacts | null, socket: UnitFacts
     return basic;
   }
   basic.localHealth = sample.localHealth;
-  if (sample.localHealth === 'ready' && sample.controlPlanePoll === true) basic.controlPlane = 'none';
-  const verdict = assessLocalTunnelOperability({localHealth: basic.localHealth, mcpInitializeObserved:null,
-    toolDiscovery:'unverified',controlPlaneProblem:basic.controlPlane});
+  basic.mcpInitialize = sample.mcpInitializeObserved === true ? 'observed' :
+    sample.mcpInitializeObserved === false ? 'not_observed' : 'unverified';
+  basic.toolDiscovery = sample.toolDiscovery;
+  // A recent successful poll must not mask a subsequent explicit provider error.
+  basic.controlPlane = sample.controlPlaneProblem === 'none' &&
+    (sample.localHealth !== 'ready' || sample.controlPlanePoll !== true)
+    ? 'unverified' : sample.controlPlaneProblem;
+  const verdict = assessLocalTunnelOperability({localHealth: basic.localHealth,
+    mcpInitializeObserved:sample.mcpInitializeObserved,
+    toolDiscovery:sample.toolDiscovery,controlPlaneProblem:basic.controlPlane});
   basic.verdict = {state:verdict.state,reasonCode:verdict.reasonCode};
   return basic;
 }

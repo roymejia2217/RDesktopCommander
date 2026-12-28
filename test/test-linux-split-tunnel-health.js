@@ -22,7 +22,17 @@ test('split health Unix projection never returns provider response bodies or URL
   const dir = await mkdtemp(join(tmpdir(), 'rdc-split-health-'));
   const socket = join(dir, 'health.sock');
   let ready = true;
+  const detail = { schema_version: 1, snapshot_at: now.toISOString(), live: true, ready: true,
+    components: {
+      mcp: { details: { evidence: 'same_child', child_state: 'running', channel: 'main', transport: 'stdio',
+        initialize: { ok: true, observed_at: now.toISOString() },
+        tools_list: { ok: true, complete: true, partial: false, limited: false,
+          observed_at: now.toISOString(), retained_count: 1, tool_names: ['PRIVATE_TOOL'] } } },
+      dispatcher: { details: {} }, queue: { details: {} },
+      'control-plane': { status: 'ok', details: { consecutive_failures: 0 } },
+    } };
   const server = createServer((req,res) => {
+    if (req.url === '/health?details=true') { res.end(JSON.stringify(detail)); return; }
     if (req.url === '/metrics') { res.end('commands_poll_last_successful_timestamp_seconds ' + now.getTime()/1000); return; }
     res.statusCode = req.url === '/readyz' && !ready ? 503 : 200;
     res.end('raw fixture provider output; never project');
@@ -32,7 +42,27 @@ test('split health Unix projection never returns provider response bodies or URL
   await listening;
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(dir,{recursive:true,force:true}); });
   const sample = await sampleSplitHealth(socket, invocation, now);
-  assert.deepEqual(sample,{kind:'rdc_split_health_v1', observedAt:now.toISOString(), invocation, localHealth:'ready', controlPlanePoll:true});
+  assert.deepEqual(sample,{kind:'rdc_split_health_v2', observedAt:now.toISOString(), invocation,
+    localHealth:'ready', controlPlanePoll:true, mcpInitializeObserved:true,
+    toolDiscovery:'observed_complete', controlPlaneProblem:'none'});
+  assert.doesNotMatch(JSON.stringify(sample), /PRIVATE_TOOL/);
+  detail.components['control-plane'] = {status:'degraded', reason_code:'http_error',
+    details:{consecutive_failures:1, http_status:401}};
+  assert.equal((await sampleSplitHealth(socket, invocation, now)).controlPlaneProblem,'credential_rejected');
+  detail.schema_version = 2;
+  const unknown = await sampleSplitHealth(socket, invocation, now);
+  assert.equal(unknown.mcpInitializeObserved,null);
+  assert.equal(unknown.toolDiscovery,'unverified');
+  assert.equal(unknown.controlPlaneProblem,'unverified');
+  detail.schema_version = 1;
+  detail.snapshot_at = new Date(now.getTime() - 6000).toISOString();
+  assert.equal((await sampleSplitHealth(socket, invocation, now)).mcpInitializeObserved,null);
+  detail.snapshot_at = now.toISOString();
+  detail.components.mcp.details.child_state = 'stopped';
+  assert.equal((await sampleSplitHealth(socket, invocation, now)).toolDiscovery,'unverified');
+  detail.components.mcp.details.child_state = 'running';
+  detail.components.mcp.details.tools_list.complete = false;
+  assert.equal((await sampleSplitHealth(socket, invocation, now)).toolDiscovery,'observed_incomplete');
   ready = false;
   assert.equal((await sampleSplitHealth(socket, invocation, now)).localHealth,'not_ready');
 });
@@ -45,7 +75,8 @@ test('system split overview binds local snapshot to active invocation without cl
   const socket = parseSplitUnitFacts(facts('rdc-mcp-relay.socket'),'rdc-mcp-relay.socket');
   assert.ok(tunnel && socket);
   assert.equal(parseSplitUnitFacts(facts('rdc-split-tunnel.service').replace('DropInPaths=','DropInPaths=/tmp/other'),'rdc-split-tunnel.service'),null);
-  const raw = {kind:'rdc_split_health_v1',observedAt:now.toISOString(),invocation,localHealth:'ready',controlPlanePoll:true};
+  const raw = {kind:'rdc_split_health_v2',observedAt:now.toISOString(),invocation,localHealth:'ready',controlPlanePoll:true,
+    mcpInitializeObserved:true,toolDiscovery:'observed_complete',controlPlaneProblem:'none'};
   const snapshot = parseSplitSnapshot(raw,invocation,now);
   assert.ok(snapshot);
   assert.equal(parseSplitSnapshot(raw,'b'.repeat(32),now),null);
@@ -55,6 +86,21 @@ test('system split overview binds local snapshot to active invocation without cl
   assert.equal(result.localHealth,'ready');
   assert.equal(result.controlPlane,'none');
   assert.equal(result.remoteDelivery,'not_observed');
+  assert.equal(result.mcpInitialize,'observed');
+  assert.equal(result.toolDiscovery,'observed_complete');
   assert.equal(result.verdict.state,'unverified');
+  assert.equal(result.verdict.reasonCode,'REMOTE_ROUND_TRIP_UNVERIFIED');
+  const missing = {...raw,mcpInitializeObserved:null,toolDiscovery:'unverified'};
+  assert.equal(projectSplitOverview(tunnel,socket,parseSplitSnapshot(missing,invocation,now),now)
+    .verdict.reasonCode,'MCP_HANDSHAKE_UNOBSERVED');
+  const rejected = {...raw,controlPlaneProblem:'credential_rejected'};
+  assert.equal(projectSplitOverview(tunnel,socket,parseSplitSnapshot(rejected,invocation,now),now)
+    .verdict.reasonCode,'CONTROL_PLANE_CREDENTIAL_REJECTED');
+  const stalePoll = {...raw,controlPlanePoll:false};
+  assert.equal(projectSplitOverview(tunnel,socket,parseSplitSnapshot(stalePoll,invocation,now),now)
+    .controlPlane,'unverified');
+  assert.equal(parseSplitSnapshot({...raw,mcpInitializeObserved:null},invocation,now),null);
+  assert.equal(parseSplitSnapshot({...raw,kind:'rdc_split_health_v1'},invocation,now),null);
+  assert.equal(parseSplitSnapshot({...raw,controlPlaneProblem:'secret'},invocation,now),null);
   assert.equal(projectSplitOverview(tunnel,socket,null,now).localHealth,'unverified');
 });

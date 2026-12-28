@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { parseTunnelFunctionalHealth, type TunnelFunctionalDiagnostics } from '../tunnel-functional-diagnostics.js';
 
 export const SPLIT_TUNNEL_UNIT = 'rdc-split-tunnel.service';
 export const SPLIT_SOCKET_UNIT = 'rdc-mcp-relay.socket';
@@ -15,11 +16,14 @@ const healthSocket = '/run/rdc-split-tunnel/health.sock';
 const execute = promisify(execFile);
 
 export interface SplitHealthSnapshot {
-  kind: 'rdc_split_health_v1';
+  kind: 'rdc_split_health_v2';
   observedAt: string;
   invocation: string;
   localHealth: 'ready' | 'not_ready' | 'unverified';
   controlPlanePoll: boolean | null;
+  mcpInitializeObserved: boolean | null;
+  toolDiscovery: TunnelFunctionalDiagnostics['toolDiscovery'];
+  controlPlaneProblem: TunnelFunctionalDiagnostics['controlPlaneProblem'];
 }
 
 export function parseInvocation(value: string): string {
@@ -55,7 +59,7 @@ export function recentControlPlanePoll(body: string, now: number): boolean | nul
   return values[0] > 0 && values[0] <= seconds + 5 && seconds - values[0] <= 300;
 }
 
-function probe(socketPath: string, endpoint: '/healthz' | '/readyz' | '/metrics', limit: number):
+function probe(socketPath: string, endpoint: '/healthz' | '/readyz' | '/metrics' | '/health?details=true', limit: number):
 Promise<{ status: number; body: string } | null> {
   return new Promise(resolve => {
     let finished = false;
@@ -83,16 +87,42 @@ Promise<{ status: number; body: string } | null> {
   });
 }
 
+// Use the pinned client's documented passive component schema, not admin UI
+// endpoints or an additional MCP session. Return only the closed vocabulary.
+function parseDetailedEvidence(body: string, now: Date): Pick<SplitHealthSnapshot,
+  'mcpInitializeObserved' | 'toolDiscovery' | 'controlPlaneProblem'> {
+  const unknown = { mcpInitializeObserved: null, toolDiscovery: 'unverified',
+    controlPlaneProblem: 'unverified' } as const;
+  try {
+    const raw = JSON.parse(body);
+    const timestamp = typeof raw?.snapshot_at === 'string' ? Date.parse(raw.snapshot_at) : NaN;
+    if (raw?.schema_version !== 1 || !Number.isFinite(timestamp) ||
+        Math.abs(timestamp - now.getTime()) > 5000) return unknown;
+    const diagnostic = parseTunnelFunctionalHealth(raw);
+    const mcp = raw.components?.mcp?.details;
+    const sameChild = mcp?.channel === 'main' && mcp.transport === 'stdio' &&
+      mcp.child_state === 'running' && mcp.evidence === 'same_child';
+    const initialize = sameChild ? diagnostic.mcpInitializeObserved : null;
+    return {
+      mcpInitializeObserved: initialize,
+      toolDiscovery: initialize === true ? diagnostic.toolDiscovery : 'unverified',
+      controlPlaneProblem: diagnostic.controlPlaneProblem,
+    };
+  } catch { return unknown; }
+}
+
 export async function sampleSplitHealth(socketPath: string, invocation: string, now = new Date()): Promise<SplitHealthSnapshot> {
   if (!/^[a-f0-9]{32}$/.test(invocation) || invocation === '0'.repeat(32)) throw new Error('Invalid invocation.');
-  const [live, ready, metrics] = await Promise.all([
+  const [live, ready, metrics, detail] = await Promise.all([
     probe(socketPath, '/healthz', 65536), probe(socketPath, '/readyz', 65536), probe(socketPath, '/metrics', 1048576),
+    probe(socketPath, '/health?details=true', 256 * 1024),
   ]);
   const localHealth = !live || !ready ? 'unverified' :
     live.status === 200 && ready.status === 200 ? 'ready' : 'not_ready';
   return {
-    kind: 'rdc_split_health_v1', observedAt: now.toISOString(), invocation, localHealth,
+    kind: 'rdc_split_health_v2', observedAt: now.toISOString(), invocation, localHealth,
     controlPlanePoll: metrics?.status === 200 ? recentControlPlanePoll(metrics.body, now.getTime()) : null,
+    ...parseDetailedEvidence(detail?.status === 200 ? detail.body : '', now),
   };
 }
 

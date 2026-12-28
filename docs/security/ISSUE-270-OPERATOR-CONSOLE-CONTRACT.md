@@ -108,8 +108,15 @@ without replacement, anchors private parents and serializes lifecycle
 operations. Unknown partial mutations require inspection. The GUI masks the
 credential and clears owned mutable bytes; this does not claim the OS
 clipboard or input method can be erased. The health observer emits only a
-bounded status projection, bound to the current service invocation; no
-provider response bodies, credentials or remote success claims.
+bounded v2 status projection, bound to the current service invocation.
+It reads the pinned client's documented `/health?details=true` over the
+existing private Unix socket, reuses the cross-platform functional diagnostics
+parser, and projects historical same-child stdio initialize/catalog evidence
+and classified control-plane errors. Unsupported, stale or missing detail
+remains unverified; an observed provider error takes precedence over a
+recent successful poll. No active MCP probes, provider response bodies, tool
+names, credentials or remote success claims are published. An old v1
+projection is rejected until the timer produces the current v2 schema.
 
 The native producer builds the helper from the exact event source in a
 separate artifact retained for one day. The package consumer verifies its
