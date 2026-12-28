@@ -925,6 +925,11 @@ fn guidance(reason: &str) -> &'static str {
     }
 }
 
+fn settings_panel(ui: &egui::Ui) -> egui::CentralPanel {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::same(20)))
+}
+
 impl eframe::App for OperatorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect();
@@ -951,60 +956,58 @@ impl eframe::App for OperatorApp {
                 }
             }
         }
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::same(20))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
-                let styles = &mut ui.style_mut().text_styles;
-                for (role, size) in [
-                    (egui::TextStyle::Body, 15.0),
-                    (egui::TextStyle::Button, 15.0),
-                    (egui::TextStyle::Heading, 20.0),
-                    (egui::TextStyle::Small, 13.0),
-                ] {
-                    styles.insert(role, egui::FontId::proportional(size));
-                }
-                self.show_navigation(ui, &context);
-                #[cfg(target_os = "linux")]
-                if self.screen != Screen::ConnectionSetup {
-                    self.linux_setup.clear_secret();
-                }
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("settings_content")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(680.0);
-                        if self.screen == Screen::Appearance {
-                            self.appearance.show(ui);
-                        } else if self.screen == Screen::ComputerUse {
-                            self.show_computer(ui, &context);
-                        } else if self.screen == Screen::ConnectionSetup {
-                            self.show_connection_setup(ui);
-                        } else {
-                            match &self.presentation {
-                                Presentation::Loading => {
-                                    ui.spinner();
-                                    ui.label("Checking tunnel...");
-                                }
-                                Presentation::NoInstallation => {
-                                    ui.label("Installation layout not found.");
-                                }
-                                Presentation::Failed(reason) => {
-                                    ui.label(
-                                        egui::RichText::new("Status unavailable")
-                                            .color(ui.visuals().warn_fg_color),
-                                    );
-                                    ui.label(reason.display());
-                                }
-                                Presentation::Snapshot { value, received } => {
-                                    self.show_snapshot(ui, value, *received)
-                                }
+        settings_panel(ui).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+            let styles = &mut ui.style_mut().text_styles;
+            for (role, size) in [
+                (egui::TextStyle::Body, 15.0),
+                (egui::TextStyle::Button, 15.0),
+                (egui::TextStyle::Heading, 20.0),
+                (egui::TextStyle::Small, 13.0),
+            ] {
+                styles.insert(role, egui::FontId::proportional(size));
+            }
+            self.show_navigation(ui, &context);
+            #[cfg(target_os = "linux")]
+            if self.screen != Screen::ConnectionSetup {
+                self.linux_setup.clear_secret();
+            }
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .id_salt("settings_content")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_max_width(680.0);
+                    if self.screen == Screen::Appearance {
+                        self.appearance.show(ui);
+                    } else if self.screen == Screen::ComputerUse {
+                        self.show_computer(ui, &context);
+                    } else if self.screen == Screen::ConnectionSetup {
+                        self.show_connection_setup(ui);
+                    } else {
+                        match &self.presentation {
+                            Presentation::Loading => {
+                                ui.spinner();
+                                ui.label("Checking tunnel...");
+                            }
+                            Presentation::NoInstallation => {
+                                ui.label("Installation layout not found.");
+                            }
+                            Presentation::Failed(reason) => {
+                                ui.label(
+                                    egui::RichText::new("Status unavailable")
+                                        .color(ui.visuals().warn_fg_color),
+                                );
+                                ui.label(reason.display());
+                            }
+                            Presentation::Snapshot { value, received } => {
+                                self.show_snapshot(ui, value, *received)
                             }
                         }
-                    });
-            });
+                    }
+                });
+        });
     }
 }
 fn application_icon() -> egui::IconData {
@@ -1102,6 +1105,37 @@ mod tests {
             br#"{"kind":"tunnel_operator_overview_v1","platform":"win32","capabilities":"read_only","observedAt":"2026-11-06T15:00:00Z","taskRegistration":"observed","localHealth":"not_ready","mcpInitialize":"not_observed","toolDiscovery":"unverified","controlPlane":"unverified","remoteDelivery":"not_observed","verdict":{"state":"degraded","reasonCode":"LOCAL_NOT_READY"}}"#,
         )
         .expect("valid read-only fixture")
+    }
+
+    #[test]
+    fn settings_panel_paints_an_opaque_surface_across_the_viewport() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let context = egui::Context::default();
+            context.set_theme(match theme {
+                egui::Theme::Light => egui::ThemePreference::Light,
+                egui::Theme::Dark => egui::ThemePreference::Dark,
+            });
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(650.0, 460.0));
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let surface = context.style_of(theme).visuals.panel_fill;
+            assert_eq!(surface.a(), 255);
+            let mut output = context.run_ui(input, |ui| {
+                settings_panel(ui).show(ui, |ui| {
+                    ui.label("Settings");
+                });
+            });
+            output.textures_delta.clear();
+            assert!(
+                output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Rect(rect)
+                    if rect.fill == surface && rect.rect.contains_rect(viewport))
+                }),
+                "the native settings panel must paint its complete theme surface"
+            );
+        }
     }
 
     #[test]
