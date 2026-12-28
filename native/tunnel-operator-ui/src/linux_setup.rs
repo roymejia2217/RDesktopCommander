@@ -350,6 +350,7 @@ impl LinuxSetup {
             let field_width = ui.available_width().min(440.0);
             let edit = ui
                 .add_enabled_ui(!locked, |ui| {
+                    super::appearance::credential_field_style(ui);
                     egui::TextEdit::singleline(&mut self.secret)
                         .desired_width(field_width)
                         .password(true)
@@ -386,12 +387,14 @@ impl LinuxSetup {
             self.clear_secret();
             ui.label("Credentials are configured. The API key is not displayed.");
         }
-        if ui
-            .add_enabled(
-                disconnect_eligible(configured, self.state),
-                egui::Button::new("Disconnect and remove local credentials"),
-            )
-            .clicked()
+        let can_disconnect = disconnect_eligible(configured, self.state);
+        if (configured || can_disconnect)
+            && ui
+                .add_enabled(
+                    can_disconnect,
+                    egui::Button::new("Disconnect and remove local credentials"),
+                )
+                .clicked()
         {
             self.confirm_disconnect = true;
         }
@@ -438,7 +441,7 @@ impl LinuxSetup {
                 ui.label("Configuration outcome is unverified. Do not repeat the operation until recovery or diagnostics confirms the state.");
             }
             None => {
-                ui.label("Your key is stored by the protected tunnel service; the desktop MCP process runs under your account.");
+                ui.label("The protected service stores the key. MCP runs under your account.");
             }
         }
     }

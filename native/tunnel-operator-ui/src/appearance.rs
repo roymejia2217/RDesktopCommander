@@ -124,6 +124,16 @@ fn install_palette(ctx: &egui::Context) {
     }
 }
 
+/// Distinguishable input boundaries on both governed surfaces. Keep egui's
+/// native state-driven border, with an accent focus ring only for text fields.
+pub(crate) fn credential_field_style(ui: &mut egui::Ui) {
+    let visuals = ui.visuals_mut();
+    let accent = visuals.hyperlink_color;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_gray(120));
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+    visuals.selection.stroke = egui::Stroke::new(2.0, accent);
+}
+
 pub(crate) struct Appearance {
     choice: ThemeChoice,
     path: Option<PathBuf>,

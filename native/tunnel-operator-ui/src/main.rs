@@ -692,20 +692,23 @@ impl OperatorApp {
         ui.add_space(8.0);
 
         if !configured {
-            ui.label("Create a tunnel and runtime API key in your OpenAI account.");
             for (label, url, detail) in CONNECTION_SETUP_LINKS.iter().take(2) {
                 ui.hyperlink_to(*label, *url);
                 ui.label(*detail);
             }
-            ui.add_space(16.0);
+            ui.add_space(8.0);
             let label = ui.label("Tunnel ID");
             let field_width = ui.available_width().min(440.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.tunnel_id)
-                    .desired_width(field_width)
-                    .char_limit(128)
-                    .hint_text("tunnel_…"),
-            )
+            ui.scope(|ui| {
+                appearance::credential_field_style(ui);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.tunnel_id)
+                        .desired_width(field_width)
+                        .char_limit(128)
+                        .hint_text("tunnel_…"),
+                )
+            })
+            .inner
             .labelled_by(label.id);
             if !self.tunnel_id.is_empty() && !valid_tunnel_id(&self.tunnel_id) {
                 ui.colored_label(
@@ -930,6 +933,16 @@ fn settings_panel(ui: &egui::Ui) -> egui::CentralPanel {
         .frame(egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::same(20)))
 }
 
+fn settings_content(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt("settings_content")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(680.0));
+            content(ui);
+        });
+}
+
 impl eframe::App for OperatorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect();
@@ -974,39 +987,35 @@ impl eframe::App for OperatorApp {
                 self.linux_setup.clear_secret();
             }
             ui.add_space(8.0);
-            egui::ScrollArea::vertical()
-                .id_salt("settings_content")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_max_width(680.0);
-                    if self.screen == Screen::Appearance {
-                        self.appearance.show(ui);
-                    } else if self.screen == Screen::ComputerUse {
-                        self.show_computer(ui, &context);
-                    } else if self.screen == Screen::ConnectionSetup {
-                        self.show_connection_setup(ui);
-                    } else {
-                        match &self.presentation {
-                            Presentation::Loading => {
-                                ui.spinner();
-                                ui.label("Checking tunnel...");
-                            }
-                            Presentation::NoInstallation => {
-                                ui.label("Installation layout not found.");
-                            }
-                            Presentation::Failed(reason) => {
-                                ui.label(
-                                    egui::RichText::new("Status unavailable")
-                                        .color(ui.visuals().warn_fg_color),
-                                );
-                                ui.label(reason.display());
-                            }
-                            Presentation::Snapshot { value, received } => {
-                                self.show_snapshot(ui, value, *received)
-                            }
+            settings_content(ui, |ui| {
+                if self.screen == Screen::Appearance {
+                    self.appearance.show(ui);
+                } else if self.screen == Screen::ComputerUse {
+                    self.show_computer(ui, &context);
+                } else if self.screen == Screen::ConnectionSetup {
+                    self.show_connection_setup(ui);
+                } else {
+                    match &self.presentation {
+                        Presentation::Loading => {
+                            ui.spinner();
+                            ui.label("Checking tunnel...");
+                        }
+                        Presentation::NoInstallation => {
+                            ui.label("Installation layout not found.");
+                        }
+                        Presentation::Failed(reason) => {
+                            ui.label(
+                                egui::RichText::new("Status unavailable")
+                                    .color(ui.visuals().warn_fg_color),
+                            );
+                            ui.label(reason.display());
+                        }
+                        Presentation::Snapshot { value, received } => {
+                            self.show_snapshot(ui, value, *received)
                         }
                     }
-                });
+                }
+            });
         });
     }
 }
@@ -1108,6 +1117,30 @@ mod tests {
     }
 
     #[test]
+    fn settings_content_wraps_long_text_at_supported_window_sizes() {
+        let message = "Your key is stored by the protected tunnel service; the desktop MCP process runs under your account.";
+        for size in [egui::vec2(650.0, 460.0), egui::vec2(820.0, 620.0)] {
+            let ctx = egui::Context::default();
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                settings_panel(ui).show(ui, |ui| {
+                    settings_content(ui, |ui| {
+                        let available = ui.available_rect_before_wrap();
+                        let label = ui.label(message);
+                        assert!(label.rect.right() <= available.right() + 0.5);
+                        assert!(label.rect.right() <= viewport.right() - 19.0);
+                    });
+                });
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn settings_panel_paints_an_opaque_surface_across_the_viewport() {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let context = egui::Context::default();
@@ -1189,9 +1222,12 @@ mod tests {
                     .with_size(size)
                     .with_theme(theme)
                     .build_ui(|ui| {
-                        snapshot_view(ui, Screen::Diagnose, &value, Duration::ZERO, now, true);
+                        settings_content(ui, |ui| {
+                            snapshot_view(ui, Screen::Diagnose, &value, Duration::ZERO, now, true);
+                        });
                     });
-                diagnostic.get_by_label("MCP handshake");
+                let handshake = diagnostic.get_by_label("MCP handshake");
+                assert!(handshake.rect().width() >= 80.0 && handshake.rect().height() <= 30.0);
                 assert!(
                     diagnostic
                         .query_by_label("Open ChatGPT connector settings")
