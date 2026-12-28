@@ -13,7 +13,8 @@ def main():
                 not (member.isdir() or member.isfile())
                 or member.uid != 0
                 or member.gid != 0
-                or member.mode & 0o022
+                or (member.isdir() and member.mode != 0o755)
+                or (member.isfile() and member.mode not in (0o644, 0o755))
             ):
                 # repr prevents embedded archive names from forging log lines.
                 print(f"Unsafe Debian data entry: {member.name!r}", file=sys.stderr)

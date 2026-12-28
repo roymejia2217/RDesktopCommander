@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm, appendFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, appendFile, chmod, stat } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { parse } from 'yaml';
@@ -125,4 +127,39 @@ test('Debian UI packaging uses pinned overlay provenance, desktop launcher and u
   assert.doesNotMatch(nfpm, /systemctl|curl .*\| *sh/);
   assert.match(native, /--bin rdc-linux-enrollment/);
   assert.match(wf, /needs.linux-operator-ui.outputs.enrollment_sha256/);
+});
+
+test('Debian public runtime remains readable after staging with restrictive permissions', { skip: process.platform !== 'linux' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'rdc-deb-permissions-'));
+  const normalizer = fileURLToPath(new URL('../packaging/linux/normalize-stage-permissions.sh', import.meta.url));
+  const verifier = fileURLToPath(new URL('../packaging/linux/verify-deb-custody.py', import.meta.url));
+  const dist = join(root, 'dist');
+  const runtime = join(root, 'runtime');
+  const entry = join(dist, 'index.js');
+  const executable = join(runtime, 'node');
+  function verifyArchive() {
+    const tar = spawnSync('tar', ['--owner=0', '--group=0', '-cf', '-', '-C', root, '.']);
+    assert.equal(tar.status, 0, tar.stderr?.toString());
+    return spawnSync('python3', [verifier], { input: tar.stdout });
+  }
+  try {
+    await mkdir(dist, { mode: 0o700 });
+    await mkdir(runtime, { mode: 0o700 });
+    await writeFile(entry, 'fixture', { mode: 0o600 });
+    await writeFile(executable, 'fixture', { mode: 0o700 });
+    assert.notEqual(verifyArchive().status, 0, 'private staging must fail archive admission');
+    const result = spawnSync('sh', [normalizer, root]);
+    assert.equal(result.status, 0, result.stderr?.toString());
+    for (const [path, mode] of [[root, 0o755], [dist, 0o755], [runtime, 0o755], [entry, 0o644], [executable, 0o755]]) {
+      assert.equal((await stat(path)).mode & 0o7777, mode);
+    }
+    assert.equal(verifyArchive().status, 0);
+    await chmod(entry, 0o600);
+    assert.notEqual(verifyArchive().status, 0, 'a single unreadable runtime file must fail admission');
+    await chmod(entry, 0o644);
+    await chmod(executable, 0o4755);
+    assert.notEqual(verifyArchive().status, 0, 'setuid payload must fail admission');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
