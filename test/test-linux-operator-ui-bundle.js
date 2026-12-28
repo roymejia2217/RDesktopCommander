@@ -72,6 +72,21 @@ test('Linux GUI manifest and installed bytes cannot claim an approved release', 
   });
 });
 
+test('native connection setup bundles browser links and clipboard on both desktop targets', async () => {
+  const base = new URL('../', import.meta.url);
+  const manifest = await readFile(new URL('native/tunnel-operator-ui/Cargo.toml', base), 'utf8');
+  const lock = await readFile(new URL('native/tunnel-operator-ui/Cargo.lock', base), 'utf8');
+  const eframe = manifest.split('\n').filter(line => line.startsWith('eframe ='));
+  assert.equal(eframe.length, 2);
+  for (const entry of eframe) {
+    assert.match(entry, /"links"/, 'egui hyperlink dispatch must not be compiled out');
+    assert.match(entry, /"clipboard"/, 'tunnel ID and runtime key must be pasteable');
+  }
+  for (const dependency of ['webbrowser', 'arboard', 'smithay-clipboard']) {
+    assert.ok(lock.includes('name = "' + dependency + '"'), dependency + ' must be locked');
+  }
+});
+
 test('Debian UI packaging uses pinned overlay provenance, desktop launcher and uninstall smoke', async () => {
   const base = new URL('../', import.meta.url);
   const nfpm = await readFile(new URL('packaging/linux/nfpm.yaml', base), 'utf8');
