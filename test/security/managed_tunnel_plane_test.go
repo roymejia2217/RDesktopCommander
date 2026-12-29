@@ -31,19 +31,21 @@ func rpcCommand(id, payload string) json.RawMessage {
 // wire contract. Unlike the fixed-count upstream mock, it treats notifications
 // as nonterminal frames and advances only on a correlated terminal response.
 type managedPlane struct {
-	key, prefix   string
-	commands      []json.RawMessage
-	server        *httptest.Server
-	mu            sync.Mutex
-	next          int
-	delivered     bool
-	paused        bool
-	firstPoll     chan struct{}
-	polled        bool
-	notifications int
-	responses     []wiretypes.TunnelResponsePayload
-	done          chan struct{}
-	err           error
+	key, prefix                      string
+	rotationKey, rejectedRotationKey string
+	rotationPolls                    map[string]int
+	commands                         []json.RawMessage
+	server                           *httptest.Server
+	mu                               sync.Mutex
+	next                             int
+	delivered                        bool
+	paused                           bool
+	firstPoll                        chan struct{}
+	polled                           bool
+	notifications                    int
+	responses                        []wiretypes.TunnelResponsePayload
+	done                             chan struct{}
+	err                              error
 }
 
 func newManagedPlane(t *testing.T, key, tunnelID string, commands []json.RawMessage) *managedPlane {
@@ -97,6 +99,20 @@ func (p *managedPlane) terminalResponses(t *testing.T) []wiretypes.TunnelRespons
 	return append([]wiretypes.TunnelResponsePayload(nil), p.responses...)
 }
 
+// Enable two explicit synthetic credential outcomes only in the rotation fixture.
+func (p *managedPlane) configureRotationKeys(accepted, rejected string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rotationKey, p.rejectedRotationKey = accepted, rejected
+	p.rotationPolls = make(map[string]int)
+}
+
+func (p *managedPlane) rotationPollCount(key string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rotationPolls[key]
+}
+
 // Called under mu. Unexpected frames are a test failure, not silently dropped.
 func (p *managedPlane) reject(w http.ResponseWriter, reason string) {
 	if p.err == nil {
@@ -115,12 +131,23 @@ func (p *managedPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+p.key || r.Header.Get("Accept") != "application/json" {
+	auth := r.Header.Get("Authorization")
+	isPoll := r.URL.Path == p.prefix+"/poll" && r.Method == http.MethodGet
+	if p.rejectedRotationKey != "" && auth == "Bearer "+p.rejectedRotationKey &&
+		isPoll && r.Header.Get("Accept") == "application/json" {
+		p.rotationPolls[p.rejectedRotationKey]++
+		http.Error(w, "fixture credential denied", http.StatusUnauthorized)
+		return
+	}
+	if (auth != "Bearer "+p.key && (p.rotationKey == "" || auth != "Bearer "+p.rotationKey)) || r.Header.Get("Accept") != "application/json" {
 		p.reject(w, "invalid control-plane authentication or accept header")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if r.URL.Path == p.prefix+"/poll" && r.Method == http.MethodGet {
+	if isPoll {
+		if p.rotationPolls != nil {
+			p.rotationPolls[strings.TrimPrefix(auth, "Bearer ")]++
+		}
 		if !p.polled {
 			close(p.firstPoll)
 			p.polled = true

@@ -96,6 +96,8 @@ jobs:
           test -x "$binary"
           sudo env RUNNER_ENVIRONMENT=github-hosted "$binary" --ignored --exact enrollment::tests::root_fixture_publishes_only_private_key_and_refuses_overwrite | tee "$RUNNER_TEMP/rdc-root-enrollment-proof.log"
           grep -F '1 passed; 0 failed' "$RUNNER_TEMP/rdc-root-enrollment-proof.log"
+          sudo env RUNNER_ENVIRONMENT=github-hosted "$binary" --ignored --exact linux::retirement_tests::root_fixture_managed_rotation_recovers_confirms_and_rejects_unknown_custody | tee "$RUNNER_TEMP/rdc-root-rotation-proof.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/rdc-root-rotation-proof.log"
 
       - name: Deny warnings in native Linux local rotation crate
         if: matrix.target == 'linux-x64'

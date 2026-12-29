@@ -99,6 +99,14 @@ impl DesktopPrincipal {
         parse_desktop_account(uid, &passwd, &login)
     }
 
+    #[cfg(test)]
+    pub(crate) fn hosted_fixture(uid: u32, gid: u32) -> Result<Self> {
+        if uid == 0 || gid == 0 || uid == u32::MAX || gid == u32::MAX {
+            return Err(RotationDenied);
+        }
+        Ok(Self { uid, gid })
+    }
+
     pub fn uid(self) -> u32 {
         self.uid
     }

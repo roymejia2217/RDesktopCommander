@@ -23,9 +23,17 @@ mod operator;
 pub use operator::DesktopPrincipal;
 
 #[cfg(target_os = "linux")]
+mod rotation_intent;
+
+#[cfg(target_os = "linux")]
+mod rotation_evidence;
+
+#[cfg(target_os = "linux")]
 mod activation;
 #[cfg(target_os = "linux")]
 pub use activation::{
-    check_installed_enrollment_authority, control_installed, enroll_installed, package_quiesce,
-    package_resume, remove_installed, EnrollmentOutcome, ServiceAction, ServiceOutcome,
+    check_installed_enrollment_authority, check_installed_rotation_authority, control_installed,
+    enroll_installed, package_quiesce, package_resume, recover_installed_rotation,
+    remove_installed, rotate_installed, EnrollmentOutcome, RotationOutcome, ServiceAction,
+    ServiceOutcome,
 };

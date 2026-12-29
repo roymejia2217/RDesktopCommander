@@ -399,7 +399,7 @@ fn publish_initial_as(
 }
 
 // The caller validates content and holds the lease on the pinned parent.
-fn durable_unnamed_file(dir: &File, bytes: &[u8], current_uid: u32) -> Result<File> {
+pub(crate) fn durable_unnamed_file(dir: &File, bytes: &[u8], current_uid: u32) -> Result<File> {
     let mut candidate = File::from(
         osfs::openat(
             dir,
@@ -423,7 +423,7 @@ fn durable_unnamed_file(dir: &File, bytes: &[u8], current_uid: u32) -> Result<Fi
     Ok(candidate)
 }
 
-fn link_unnamed_file(dir: &File, name: &str, candidate: &File) -> Result<()> {
+pub(crate) fn link_unnamed_file(dir: &File, name: &str, candidate: &File) -> Result<()> {
     use std::os::fd::AsRawFd;
     // Linux documents proc-fd publication for unprivileged O_TMPFILE.
     // The source is our still-open descriptor; linkat never replaces a name.
@@ -575,12 +575,159 @@ fn restore_or_finish(dir: &File, target: &str, uid: u32) -> Result<RecoveryOutco
     Ok(RecoveryOutcome::PriorFileRestoredProviderUnverified)
 }
 
+const MANAGED_KEY: &str = "/etc/rdc/tunnel/private/control-plane-api-key";
+const MANAGED_INTENT: &str = ".rdc-rotation-intent";
+
+#[derive(Clone, Copy)]
+enum RotationAuthority {
+    Ordinary(u32),
+    ManagedRoot,
+}
+
+impl RotationAuthority {
+    fn checked_uid(self) -> Result<u32> {
+        match self {
+            Self::Ordinary(expected) if uid()? == expected => Ok(expected),
+            Self::ManagedRoot
+                if geteuid().as_raw() == 0 && rustix::process::getuid().as_raw() == 0 =>
+            {
+                Ok(0)
+            }
+            _ => Err(RotationDenied),
+        }
+    }
+
+    fn parent(self, target: &Path) -> Result<(File, String)> {
+        let (parent, name) = verified_parent(target, self.checked_uid()?)?;
+        if matches!(self, Self::ManagedRoot)
+            && parent.metadata().map_err(|_| RotationDenied)?.mode() & 0o7777 != 0o700
+        {
+            return Err(RotationDenied);
+        }
+        Ok((parent, name))
+    }
+}
+
+/// A clean file is not proof of provider acceptance. Pending means only that
+/// a transaction journal exists and its private directory is accounted for.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(crate) enum ManagedCredentialState {
+    Clean,
+    Pending,
+}
+
+fn inspect_managed_locked(dir: &File, target: &str) -> Result<ManagedCredentialState> {
+    use std::os::fd::AsRawFd;
+    read_private_file(dir, target, 0)?;
+    let journal = if exists(dir, JOURNAL)? {
+        let journal = read_journal(dir, 0)?;
+        if journal.target != target {
+            return Err(RotationDenied);
+        }
+        inspect_stage(dir, &journal.stage, 0)?;
+        // A crash writing NEXT may leave it empty or partial. It cannot be
+        // interpreted as authority: recovery uses only the committed journal.
+        if let Some(next) = inspect_stage(dir, NEXT, 0)? {
+            if next.metadata().map_err(|_| RotationDenied)?.len() > MAX_JOURNAL {
+                return Err(RotationDenied);
+            }
+        }
+        Some(journal)
+    } else {
+        None
+    };
+    // Only these fixed transaction files may coexist with the credential.
+    // Enumerate the pinned descriptor, not a separately resolved pathname.
+    let entries = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+        .map_err(|_| RotationDenied)?;
+    for entry in entries {
+        let name = entry.map_err(|_| RotationDenied)?.file_name();
+        if name == target || name == LOCK || name == MANAGED_INTENT {
+            if name == MANAGED_INTENT {
+                read_private_file(dir, MANAGED_INTENT, 0)?;
+            }
+            continue;
+        }
+        if journal
+            .as_ref()
+            .is_some_and(|j| name == JOURNAL || name == NEXT || name == j.stage.as_str())
+        {
+            continue;
+        }
+        return Err(RotationDenied);
+    }
+    Ok(if journal.is_some() {
+        ManagedCredentialState::Pending
+    } else {
+        ManagedCredentialState::Clean
+    })
+}
+
+fn inspect_managed_at(target: &Path) -> Result<ManagedCredentialState> {
+    let (dir, name) = RotationAuthority::ManagedRoot.parent(target)?;
+    let _lease = open_lock(&dir, 0)?;
+    inspect_managed_locked(&dir, &name)
+}
+
+pub(crate) fn inspect_managed_credential() -> Result<ManagedCredentialState> {
+    inspect_managed_at(Path::new(MANAGED_KEY))
+}
+
+fn recover_managed_at(target: &Path) -> Result<Option<RecoveryOutcome>> {
+    let (dir, name) = RotationAuthority::ManagedRoot.parent(target)?;
+    let _lease = open_lock(&dir, 0)?;
+    match inspect_managed_locked(&dir, &name)? {
+        ManagedCredentialState::Clean => Ok(None),
+        ManagedCredentialState::Pending => {
+            let outcome = restore_or_finish(&dir, &name, 0)?;
+            if inspect_managed_locked(&dir, &name)? != ManagedCredentialState::Clean {
+                return Err(RotationDenied);
+            }
+            Ok(Some(outcome))
+        }
+    }
+}
+
+pub(crate) fn recover_managed_credential() -> Result<Option<RecoveryOutcome>> {
+    recover_managed_at(Path::new(MANAGED_KEY))
+}
+
+/// Fixed-path, root-only adapter. The installed operator's authorization
+/// and authenticated provider evidence remain the caller's responsibility.
+pub(crate) struct ManagedCredentialRotation(LocalFileRotation);
+
+impl ManagedCredentialRotation {
+    pub(crate) fn begin(secret: &mut [u8]) -> Result<Self> {
+        Self::begin_at(Path::new(MANAGED_KEY), secret)
+    }
+
+    fn begin_at(target: &Path, secret: &mut [u8]) -> Result<Self> {
+        let result = LocalFileRotation::begin_inner(target, secret, RotationAuthority::ManagedRoot)
+            .map(Self);
+        secret.fill(0);
+        result
+    }
+
+    pub(crate) fn publish(&mut self) -> Result<()> {
+        self.0.publish()
+    }
+
+    pub(crate) fn confirm(&mut self) -> Result<()> {
+        self.0.confirm()
+    }
+
+    pub(crate) fn rollback(&mut self) -> Result<()> {
+        self.0.rollback()
+    }
+}
+
 /// Handle-based Linux file transaction, isolated from operator CLI and MCP.
 ///
 /// Nothing here authenticates the installed systemd unit, provider identity,
 /// or UI caller. A privileged product adapter MUST supply that authority
 /// before calling this primitive. Passing an absolute path isn't authority.
 pub struct LocalFileRotation {
+    authority: RotationAuthority,
     parent: File,
     _lease: File,
     target: String,
@@ -592,21 +739,26 @@ impl LocalFileRotation {
     /// Prepare a private candidate and a durable journal *before* publishing.
     /// The borrowed byte slice is always best-effort erased before returning.
     pub fn begin(target: &Path, secret: &mut [u8]) -> Result<Self> {
-        let result = Self::begin_inner(target, secret);
+        let result = uid()
+            .and_then(|uid| Self::begin_inner(target, secret, RotationAuthority::Ordinary(uid)));
         secret.fill(0);
         result
     }
-    fn begin_inner(target: &Path, secret: &[u8]) -> Result<Self> {
+    fn begin_inner(target: &Path, secret: &[u8], authority: RotationAuthority) -> Result<Self> {
         if secret.is_empty()
             || secret.len() > MAX_KEY
             || secret.iter().any(|b| *b < 0x20 || *b == 0x7f)
         {
             return Err(RotationDenied);
         }
-        let current_uid = uid()?;
-        let (parent, target) = verified_parent(target, current_uid)?;
+        let current_uid = authority.checked_uid()?;
+        let (parent, target) = authority.parent(target)?;
         let lease = open_lock(&parent, current_uid)?;
-        if exists(&parent, JOURNAL)? || exists(&parent, NEXT)? {
+        if matches!(authority, RotationAuthority::ManagedRoot) {
+            if inspect_managed_locked(&parent, &target)? != ManagedCredentialState::Clean {
+                return Err(RotationDenied);
+            }
+        } else if exists(&parent, JOURNAL)? || exists(&parent, NEXT)? {
             return Err(RotationDenied);
         }
         let prior = read_private_file(&parent, &target, current_uid)?;
@@ -644,6 +796,7 @@ impl LocalFileRotation {
         journal.phase = Phase::Prepared;
         replace_journal(&parent, &journal)?;
         Ok(Self {
+            authority,
             parent,
             _lease: lease,
             target,
@@ -659,7 +812,7 @@ impl LocalFileRotation {
         if self.terminal || self.published {
             return Err(RotationDenied);
         }
-        let current_uid = uid()?;
+        let current_uid = self.authority.checked_uid()?;
         let old = read_private_file(&self.parent, &self.target, current_uid)?;
         let new = read_private_file(&self.parent, &self.j.stage, current_uid)?;
         if !same_inode(&old, self.j.old_dev, self.j.old_ino)?
@@ -678,7 +831,7 @@ impl LocalFileRotation {
         if self.terminal || !self.published {
             return Err(RotationDenied);
         }
-        let current_uid = uid()?;
+        let current_uid = self.authority.checked_uid()?;
         let target = read_private_file(&self.parent, &self.target, current_uid)?;
         let old = read_private_file(&self.parent, &self.j.stage, current_uid)?;
         if !same_inode(&target, self.j.new_dev, self.j.new_ino)?
@@ -703,7 +856,7 @@ impl LocalFileRotation {
         if self.terminal {
             return Err(RotationDenied);
         }
-        match restore_or_finish(&self.parent, &self.target, uid()?)? {
+        match restore_or_finish(&self.parent, &self.target, self.authority.checked_uid()?)? {
             RecoveryOutcome::PriorFileRestoredProviderUnverified => {
                 self.terminal = true;
                 Ok(())
@@ -736,6 +889,124 @@ mod retirement_tests {
         let mut file = create_private(&parent, &name).unwrap();
         file.write_all(b"synthetic-key").unwrap();
         (dir, key, uid)
+    }
+
+    #[test]
+    fn managed_rotation_refuses_ordinary_principal_without_retaining_input() {
+        if geteuid().as_raw() == 0 {
+            return;
+        }
+        let mut candidate = b"synthetic-candidate".to_vec();
+        assert!(ManagedCredentialRotation::begin(&mut candidate).is_err());
+        assert!(candidate.iter().all(|&byte| byte == 0));
+        assert!(inspect_managed_credential().is_err());
+        assert!(recover_managed_credential().is_err());
+    }
+
+    #[test]
+    #[ignore = "requires explicit disposable hosted root fixture"]
+    fn root_fixture_managed_rotation_recovers_confirms_and_rejects_unknown_custody() {
+        assert_eq!(
+            std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
+        assert_eq!(geteuid().as_raw(), 0);
+        assert_eq!(rustix::process::getuid().as_raw(), 0);
+        // This test never uses the installed key path. Only the private,
+        // absolute path constructor is exercised against disposable data.
+        let (dir, key, _) = fixture();
+        let prior = std::fs::metadata(&key).unwrap().ino();
+        let mut forbidden = b"synthetic-forbidden".to_vec();
+        assert!(LocalFileRotation::begin(&key, &mut forbidden).is_err());
+        assert!(forbidden.iter().all(|&byte| byte == 0));
+        assert!(recover_local_file(&key).is_err());
+        assert_eq!(inspect_managed_at(&key), Ok(ManagedCredentialState::Clean));
+        assert_eq!(recover_managed_at(&key), Ok(None));
+        assert_eq!(std::fs::metadata(&key).unwrap().ino(), prior);
+
+        let (parent, _) = verified_parent(&key, 0).unwrap();
+        let mut intent = create_private(&parent, MANAGED_INTENT).unwrap();
+        intent.write_all(b"synthetic-intent").unwrap();
+        intent.sync_all().unwrap();
+        drop(intent);
+
+        let mut candidate = b"synthetic-candidate".to_vec();
+        let mut prepared = ManagedCredentialRotation::begin_at(&key, &mut candidate).unwrap();
+        assert!(candidate.iter().all(|&byte| byte == 0));
+        assert!(inspect_managed_at(&key).is_err()); // exclusive lease
+        prepared.publish().unwrap();
+        assert_eq!(std::fs::read(&key).unwrap(), b"synthetic-candidate");
+        prepared.rollback().unwrap();
+        drop(prepared);
+        assert_eq!(std::fs::metadata(&key).unwrap().ino(), prior);
+        assert_eq!(std::fs::read(&key).unwrap(), b"synthetic-key");
+
+        let mut candidate = b"synthetic-recovery".to_vec();
+        let mut prepared = ManagedCredentialRotation::begin_at(&key, &mut candidate).unwrap();
+        prepared.publish().unwrap();
+        drop(prepared); // crash after exchange, before confirmation
+        create_private(&parent, NEXT).unwrap(); // crash while creating NEXT
+        assert_eq!(
+            inspect_managed_at(&key),
+            Ok(ManagedCredentialState::Pending)
+        );
+        assert_eq!(
+            recover_managed_at(&key),
+            Ok(Some(RecoveryOutcome::PriorFileRestoredProviderUnverified))
+        );
+        assert_eq!(std::fs::metadata(&key).unwrap().ino(), prior);
+        assert!(!dir.path().join(NEXT).exists());
+
+        let mut candidate = b"synthetic-confirmed".to_vec();
+        let mut prepared = ManagedCredentialRotation::begin_at(&key, &mut candidate).unwrap();
+        prepared.publish().unwrap();
+        prepared.confirm().unwrap();
+        drop(prepared);
+        assert_eq!(recover_managed_at(&key), Ok(None));
+        assert_eq!(std::fs::read(&key).unwrap(), b"synthetic-confirmed");
+        // A committed journal is the durable decision point. Crash before
+        // deleting the prior stage must retain the authenticated candidate.
+        let mut candidate = b"synthetic-durable-confirmation".to_vec();
+        let mut prepared = ManagedCredentialRotation::begin_at(&key, &mut candidate).unwrap();
+        prepared.publish().unwrap();
+        let mut committed = prepared.0.j.clone();
+        committed.phase = Phase::Committed;
+        replace_journal(&prepared.0.parent, &committed).unwrap();
+        drop(prepared);
+        assert_eq!(
+            recover_managed_at(&key),
+            Ok(Some(
+                RecoveryOutcome::ConfirmedCredentialRetainedProviderUnverified
+            ))
+        );
+        assert_eq!(
+            std::fs::read(&key).unwrap(),
+            b"synthetic-durable-confirmation"
+        );
+        assert_eq!(recover_managed_at(&key), Ok(None));
+        assert_eq!(
+            std::fs::read(dir.path().join(MANAGED_INTENT)).unwrap(),
+            b"synthetic-intent"
+        );
+
+        let residue = dir.path().join(format!("{PREFIX}{}", "a".repeat(32)));
+        create_private(&parent, residue.file_name().unwrap().to_str().unwrap()).unwrap();
+        assert!(inspect_managed_at(&key).is_err());
+        assert!(recover_managed_at(&key).is_err());
+        assert!(residue.exists());
+        std::fs::remove_file(residue).unwrap();
+
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(inspect_managed_at(&key).is_err());
+        assert!(recover_managed_at(&key).is_err());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::remove_file(&key).unwrap();
+        symlink(outside.path(), &key).unwrap();
+        assert!(inspect_managed_at(&key).is_err());
+        assert!(recover_managed_at(&key).is_err());
+        assert!(outside.path().is_file());
     }
 
     #[test]

@@ -33,7 +33,7 @@ export function parseSplitUnitFacts(value: string, unit: string): UnitFacts | nu
 export function parseSplitSnapshot(value: unknown, invocation: string, now: Date): SplitHealthSnapshot | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string,unknown>;
-  if (Object.keys(row).length !== 8 || row.kind !== 'rdc_split_health_v2' || row.invocation !== invocation ||
+  if (Object.keys(row).length !== 10 || row.kind !== 'rdc_split_health_v3' || row.invocation !== invocation ||
       (typeof row.localHealth !== 'string' || !['ready','not_ready','unverified'].includes(row.localHealth)) ||
       (row.controlPlanePoll !== null && typeof row.controlPlanePoll !== 'boolean') ||
       ![true,false,null].includes(row.mcpInitializeObserved as boolean | null) ||
@@ -43,8 +43,14 @@ export function parseSplitSnapshot(value: unknown, invocation: string, now: Date
       (row.toolDiscovery !== 'unverified' && row.mcpInitializeObserved !== true) ||
       typeof row.observedAt !== 'string') return null;
   const timestamp = Date.parse(row.observedAt);
-  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== row.observedAt ||
+  if (!Number.isSafeInteger(timestamp) || timestamp <= 0 || row.observedAtMs !== timestamp ||
+      new Date(timestamp).toISOString() !== row.observedAt ||
       timestamp > now.getTime() + 1000 || now.getTime() - timestamp > 15000) return null;
+  const pollAtMs = row.controlPlanePollAtMs;
+  if (row.controlPlanePoll === true) {
+    if (typeof pollAtMs !== 'number' || !Number.isSafeInteger(pollAtMs) ||
+        pollAtMs <= 0 || pollAtMs > timestamp || timestamp - pollAtMs > 300000) return null;
+  } else if (pollAtMs !== null) return null;
   return row as unknown as SplitHealthSnapshot;
 }
 
