@@ -139,6 +139,13 @@ enum EnrollmentState {
     Stopped,
     Denied,
     Unverified,
+    RotationConfirmed,
+    RotationRejectedPriorRestored,
+    RotationUnverifiedPriorRestored,
+    RotationRecovered,
+    RotationNeedsRecovery,
+    RotationDenied,
+    RecoveryDenied,
 }
 
 fn disconnect_eligible(configured: bool, state: Option<EnrollmentState>) -> bool {
@@ -150,13 +157,62 @@ fn disconnect_eligible(configured: bool, state: Option<EnrollmentState>) -> bool
             ))
 }
 
-fn result_from(line: &str, code: Option<i32>) -> EnrollmentState {
-    match (line, code) {
-        ("state=local_service_started_remote_unverified\n", Some(0)) => {
+enum SecretAction {
+    Enroll(String),
+    Rotate,
+}
+impl SecretAction {
+    fn argument(&self) -> &'static str {
+        match self {
+            Self::Enroll(_) => "--enroll",
+            Self::Rotate => "--rotate",
+        }
+    }
+    fn denied(&self) -> EnrollmentState {
+        match self {
+            Self::Enroll(_) => EnrollmentState::Denied,
+            Self::Rotate => EnrollmentState::RotationDenied,
+        }
+    }
+    fn uncertain(&self) -> EnrollmentState {
+        match self {
+            Self::Enroll(_) => EnrollmentState::Unverified,
+            Self::Rotate => EnrollmentState::RotationNeedsRecovery,
+        }
+    }
+    fn valid(&self, secret: &[u8]) -> bool {
+        (match self {
+            Self::Enroll(id) => super::valid_tunnel_id(id),
+            Self::Rotate => true,
+        }) && !secret.is_empty()
+            && secret.len() <= MAX_KEY
+            && secret.iter().all(u8::is_ascii_graphic)
+    }
+    fn write_input(&self, mut input: impl Write, secret: &[u8]) -> std::io::Result<()> {
+        if let Self::Enroll(id) = self {
+            input.write_all(id.as_bytes())?;
+            input.write_all(b"\n")?;
+        }
+        input.write_all(secret)
+    }
+}
+
+fn secret_result(action: &SecretAction, line: &str, code: Option<i32>) -> EnrollmentState {
+    match (action, line, code) {
+        (SecretAction::Enroll(_), "state=local_service_started_remote_unverified\n", Some(0)) => {
             EnrollmentState::LocalStarted
         }
-        ("state=denied\n", Some(1)) | ("", Some(126 | 127)) => EnrollmentState::Denied,
-        _ => EnrollmentState::Unverified,
+        (SecretAction::Rotate, "state=rotation_confirmed_remote_unverified\n", Some(0)) => {
+            EnrollmentState::RotationConfirmed
+        }
+        (SecretAction::Rotate, "state=rotation_rejected_prior_restored\n", Some(2)) => {
+            EnrollmentState::RotationRejectedPriorRestored
+        }
+        (SecretAction::Rotate, "state=rotation_unverified_prior_restored\n", Some(2)) => {
+            EnrollmentState::RotationUnverifiedPriorRestored
+        }
+        (_, "state=denied\n", Some(1)) | (_, "", Some(126 | 127)) => action.denied(),
+        _ => action.uncertain(),
     }
 }
 
@@ -180,21 +236,16 @@ fn read_bounded_line(reader: &mut impl BufRead) -> Option<String> {
     Some(line)
 }
 
-fn run_enrollment(
+fn run_secret_operation(
     layout: InstalledLayout,
-    id: String,
+    action: SecretAction,
     secret: Zeroizing<Vec<u8>>,
 ) -> EnrollmentState {
-    if !available(Some(&layout))
-        || !super::valid_tunnel_id(&id)
-        || secret.is_empty()
-        || secret.len() > MAX_KEY
-        || !secret.iter().all(u8::is_ascii_graphic)
-    {
-        return EnrollmentState::Denied;
+    if !available(Some(&layout)) || !action.valid(&secret) {
+        return action.denied();
     }
     let Ok(mut child) = Command::new("/usr/bin/pkexec")
-        .args(["--disable-internal-agent", HELPER, "--enroll"])
+        .args(["--disable-internal-agent", HELPER, action.argument()])
         .current_dir(ROOT)
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
@@ -203,11 +254,11 @@ fn run_enrollment(
         .stderr(Stdio::null())
         .spawn()
     else {
-        return EnrollmentState::Denied;
+        return action.denied();
     };
     let Some(stdout) = child.stdout.take() else {
         reap_later(child);
-        return EnrollmentState::Unverified;
+        return action.uncertain();
     };
     let (send, receive) = mpsc::sync_channel(2);
     std::thread::spawn(move || {
@@ -221,40 +272,45 @@ fn run_enrollment(
     let Ok(Some(first)) = receive.recv_timeout(Duration::from_secs(120)) else {
         drop(child.stdin.take());
         reap_later(child);
-        return EnrollmentState::Unverified;
+        return action.uncertain();
     };
     if first != READY {
         drop(child.stdin.take());
         let result = match child.wait_timeout(Duration::from_secs(5)) {
-            Ok(Some(status)) => result_from(&first, status.code()),
+            Ok(Some(status))
+                if matches!(
+                    (first.as_str(), status.code()),
+                    ("state=denied\n", Some(1)) | ("", Some(126 | 127))
+                ) =>
+            {
+                action.denied()
+            }
+            Ok(Some(_)) => action.uncertain(),
             _ => {
                 reap_later(child);
-                EnrollmentState::Unverified
+                action.uncertain()
             }
         };
         return result;
     }
-    let wrote = child.stdin.take().is_some_and(|mut stdin| {
-        stdin
-            .write_all(id.as_bytes())
-            .and_then(|_| stdin.write_all(b"\n"))
-            .and_then(|_| stdin.write_all(&secret))
-            .is_ok()
-    });
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|stdin| action.write_input(stdin, &secret).is_ok());
     drop(secret);
     if !wrote {
         reap_later(child);
-        return EnrollmentState::Unverified;
+        return action.uncertain();
     }
     let Ok(Some(last)) = receive.recv_timeout(Duration::from_secs(360)) else {
         reap_later(child);
-        return EnrollmentState::Unverified;
+        return action.uncertain();
     };
     match child.wait_timeout(Duration::from_secs(5)) {
-        Ok(Some(status)) => result_from(&last, status.code()),
+        Ok(Some(status)) => secret_result(&action, &last, status.code()),
         _ => {
             reap_later(child);
-            EnrollmentState::Unverified
+            action.uncertain()
         }
     }
 }
@@ -265,6 +321,7 @@ enum LocalAction {
     Stop,
     Restart,
     Disconnect,
+    Recover,
 }
 
 impl LocalAction {
@@ -274,6 +331,7 @@ impl LocalAction {
             Self::Stop => "--stop",
             Self::Restart => "--restart",
             Self::Disconnect => "--disconnect",
+            Self::Recover => "--recover",
         }
     }
     fn confirmation(self) -> &'static str {
@@ -286,6 +344,9 @@ impl LocalAction {
             Self::Disconnect => {
                 "Stop the protected tunnel and remove its local API key? This does not revoke the key in your OpenAI account."
             }
+            Self::Recover => {
+                "Recover the interrupted key change? Active remote work may be interrupted."
+            }
         }
     }
     fn completed(self) -> EnrollmentState {
@@ -293,21 +354,43 @@ impl LocalAction {
             Self::Start | Self::Restart => EnrollmentState::LocalStarted,
             Self::Stop => EnrollmentState::Stopped,
             Self::Disconnect => EnrollmentState::Disconnected,
+            Self::Recover => EnrollmentState::RotationRecovered,
+        }
+    }
+    fn uncertain(self) -> EnrollmentState {
+        if self == Self::Recover {
+            EnrollmentState::RotationNeedsRecovery
+        } else {
+            EnrollmentState::Unverified
+        }
+    }
+    fn denied(self) -> EnrollmentState {
+        if self == Self::Recover {
+            EnrollmentState::RecoveryDenied
+        } else {
+            EnrollmentState::Denied
         }
     }
 }
 
 fn local_action_result(action: LocalAction, line: &str, code: Option<i32>) -> EnrollmentState {
     match (line, code) {
-        ("state=operation_complete\n", Some(0)) => action.completed(),
-        ("state=denied\n", Some(1)) | ("", Some(126 | 127)) => EnrollmentState::Denied,
-        _ => EnrollmentState::Unverified,
+        ("state=operation_complete\n", Some(0)) if action != LocalAction::Recover => {
+            action.completed()
+        }
+        ("state=rotation_recovered_provider_unverified\n", Some(0))
+            if action == LocalAction::Recover =>
+        {
+            action.completed()
+        }
+        ("state=denied\n", Some(1)) | ("", Some(126 | 127)) => action.denied(),
+        _ => action.uncertain(),
     }
 }
 
 fn run_local_action(layout: InstalledLayout, action: LocalAction) -> EnrollmentState {
     if !available(Some(&layout)) {
-        return EnrollmentState::Denied;
+        return action.denied();
     }
     let Ok(mut child) = Command::new("/usr/bin/pkexec")
         .args(["--disable-internal-agent", HELPER, action.argument()])
@@ -317,11 +400,11 @@ fn run_local_action(layout: InstalledLayout, action: LocalAction) -> EnrollmentS
         .stderr(Stdio::null())
         .spawn()
     else {
-        return EnrollmentState::Denied;
+        return action.denied();
     };
     let Some(stdout) = child.stdout.take() else {
         reap_later(child);
-        return EnrollmentState::Unverified;
+        return action.uncertain();
     };
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -329,13 +412,13 @@ fn run_local_action(layout: InstalledLayout, action: LocalAction) -> EnrollmentS
     });
     let Ok(Some(line)) = receive.recv_timeout(Duration::from_secs(300)) else {
         reap_later(child);
-        return EnrollmentState::Unverified;
+        return action.uncertain();
     };
     match child.wait_timeout(Duration::from_secs(5)) {
         Ok(Some(status)) => local_action_result(action, &line, status.code()),
         _ => {
             reap_later(child);
-            EnrollmentState::Unverified
+            action.uncertain()
         }
     }
 }
@@ -344,71 +427,140 @@ pub fn configured() -> bool {
     fs::symlink_metadata("/etc/rdc/tunnel").is_ok()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Confirmation {
+    Local(LocalAction),
+    Rotate,
+}
+
+impl Confirmation {
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Local(action) => action.confirmation(),
+            Self::Rotate => {
+                "Replace the runtime API key? The tunnel will be temporarily interrupted. The old key is kept if the replacement cannot be verified."
+            }
+        }
+    }
+}
+
+// An uncertain rotation remains recoverable even if a later authorization
+// prompt is denied. Never clear this flag on ordinary status refresh or denial.
+fn rotation_needs_recovery(previous: bool, state: EnrollmentState) -> bool {
+    match state {
+        EnrollmentState::RotationNeedsRecovery => true,
+        EnrollmentState::RotationConfirmed
+        | EnrollmentState::RotationRejectedPriorRestored
+        | EnrollmentState::RotationUnverifiedPriorRestored
+        | EnrollmentState::RotationRecovered => false,
+        _ => previous,
+    }
+}
+
 #[derive(Default)]
 pub struct LinuxSetup {
     secret: SecretBuffer,
     operation: Option<Receiver<EnrollmentState>>,
+    uncertain_result: Option<EnrollmentState>,
     state: Option<EnrollmentState>,
-    confirm_action: Option<LocalAction>,
+    confirm_action: Option<Confirmation>,
+    rotation_open: bool,
+    needs_recovery: bool,
 }
+
 impl LinuxSetup {
     pub fn clear_secret(&mut self) {
         self.secret.clear();
+        self.rotation_open = false;
+        if self.confirm_action == Some(Confirmation::Rotate) {
+            self.confirm_action = None;
+        }
     }
+
     pub fn collect(&mut self) -> bool {
         let Some(receiver) = &self.operation else {
             return false;
         };
-        match receiver.try_recv() {
-            Ok(result) => {
-                self.state = Some(result);
-                self.operation = None;
-                true
-            }
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
             Err(TryRecvError::Disconnected) => {
-                self.state = Some(EnrollmentState::Unverified);
-                self.operation = None;
-                true
+                self.uncertain_result.unwrap_or(EnrollmentState::Unverified)
             }
-            Err(TryRecvError::Empty) => false,
-        }
+            Err(TryRecvError::Empty) => return false,
+        };
+        self.state = Some(result);
+        self.needs_recovery = rotation_needs_recovery(self.needs_recovery, result);
+        self.operation = None;
+        self.uncertain_result = None;
+        true
     }
+
+    fn launch(
+        &mut self,
+        ctx: &egui::Context,
+        uncertain: EnrollmentState,
+        operation: impl FnOnce() -> EnrollmentState + Send + 'static,
+    ) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.operation = Some(receiver);
+        self.uncertain_result = Some(uncertain);
+        self.state = Some(EnrollmentState::Waiting);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(operation());
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_secret_field(&mut self, ui: &mut egui::Ui, label: &str, enabled: bool) {
+        let label = ui.label(label);
+        let field_width = ui.available_width().min(440.0);
+        let edit = ui
+            .add_enabled_ui(enabled, |ui| {
+                super::appearance::credential_field_style(ui);
+                egui::TextEdit::singleline(&mut self.secret)
+                    .desired_width(field_width)
+                    .password(true)
+                    .hint_text("Enter your runtime API key")
+                    .show(ui)
+            })
+            .inner;
+        // Only masked text reached the undoer, but there is no useful undo
+        // history for a secret. Clear it every frame.
+        let mut state = edit.state;
+        state.clear_undoer();
+        let response = egui::Response::clone(&edit.response).labelled_by(label.id);
+        egui::TextEdit::store_state(ui.ctx(), response.id, state);
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, layout: Option<&InstalledLayout>, id: &str) {
         if !available(layout) {
             self.clear_secret();
             ui.weak("Protected connection setup is not installed in this build.");
             return;
         }
-        let configured = configured();
-        let locked = configured
-            || self.confirm_action.is_some()
-            || matches!(
-                self.state,
-                Some(
-                    EnrollmentState::Waiting
-                        | EnrollmentState::LocalStarted
-                        | EnrollmentState::Unverified
-                )
-            );
+        self.show_available(ui, layout, id, configured());
+    }
+
+    fn show_available(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: Option<&InstalledLayout>,
+        id: &str,
+        configured: bool,
+    ) {
+        let busy = self.operation.is_some() || self.confirm_action.is_some();
         if !configured {
-            let label = ui.label("Runtime API key");
-            let field_width = ui.available_width().min(440.0);
-            let edit = ui
-                .add_enabled_ui(!locked, |ui| {
-                    super::appearance::credential_field_style(ui);
-                    egui::TextEdit::singleline(&mut self.secret)
-                        .desired_width(field_width)
-                        .password(true)
-                        .hint_text("Enter your runtime API key")
-                        .show(ui)
-                })
-                .inner;
-            // Only masked text reached the undoer, but there is no useful undo
-            // history for a secret. Clear it every frame.
-            let mut state = edit.state;
-            state.clear_undoer();
-            let response = egui::Response::clone(&edit.response).labelled_by(label.id);
-            egui::TextEdit::store_state(ui.ctx(), response.id, state);
+            let locked =
+                busy || matches!(
+                    self.state,
+                    Some(
+                        EnrollmentState::LocalStarted
+                            | EnrollmentState::Unverified
+                            | EnrollmentState::RotationNeedsRecovery
+                    )
+                ) || self.needs_recovery;
+            self.show_secret_field(ui, "Runtime API key", !locked);
             let allowed = !locked && super::valid_tunnel_id(id) && self.secret.valid();
             if ui
                 .add_enabled(allowed, egui::Button::new("Connect"))
@@ -417,38 +569,86 @@ impl LinuxSetup {
                 let Some(layout) = layout.cloned() else {
                     return;
                 };
-                let id = id.to_owned();
+                let action = SecretAction::Enroll(id.to_owned());
                 let secret = self.secret.take_secret();
-                let (sender, receiver) = mpsc::sync_channel(1);
-                self.operation = Some(receiver);
-                self.state = Some(EnrollmentState::Waiting);
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = sender.send(run_enrollment(layout, id, secret));
-                    ctx.request_repaint();
+                self.launch(ui.ctx(), action.uncertain(), move || {
+                    run_secret_operation(layout, action, secret)
                 });
             }
         } else {
-            self.clear_secret();
+            if !self.rotation_open {
+                self.clear_secret();
+            }
             ui.label("Credentials are configured. The API key is not displayed.");
             ui.add_space(6.0);
+            let routine_enabled = !busy
+                && !self.needs_recovery
+                && self.state != Some(EnrollmentState::Unverified)
+                && !self.rotation_open;
             ui.horizontal_wrapped(|ui| {
-                let enabled = self.operation.is_none()
-                    && self.confirm_action.is_none()
-                    && self.state != Some(EnrollmentState::Unverified);
                 for (label, action) in [
                     ("Start", LocalAction::Start),
                     ("Stop", LocalAction::Stop),
                     ("Restart", LocalAction::Restart),
                 ] {
-                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                        self.confirm_action = Some(action);
+                    if ui
+                        .add_enabled(routine_enabled, egui::Button::new(label))
+                        .clicked()
+                    {
+                        self.confirm_action = Some(Confirmation::Local(action));
                     }
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        routine_enabled && self.confirm_action.is_none(),
+                        egui::Button::new("Replace API key"),
+                    )
+                    .clicked()
+                {
+                    self.rotation_open = true;
+                    self.secret.clear();
+                }
+                // The transaction marker is intentionally root-only. Leave
+                // recovery reachable after GUI restarts, even if it cannot
+                // see whether a transaction is pending.
+                if ui
+                    .add_enabled(
+                        !busy && self.confirm_action.is_none(),
+                        egui::Button::new("Recover interrupted key change"),
+                    )
+                    .clicked()
+                {
+                    self.clear_secret();
+                    self.confirm_action = Some(Confirmation::Local(LocalAction::Recover));
+                }
+            });
+            if self.rotation_open {
+                self.show_secret_field(ui, "New runtime API key", !busy);
+                if self.confirm_action.is_none() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !busy && self.secret.valid(),
+                                egui::Button::new("Review key replacement"),
+                            )
+                            .clicked()
+                        {
+                            self.confirm_action = Some(Confirmation::Rotate);
+                        }
+                        if ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked() {
+                            self.clear_secret();
+                        }
+                    });
+                }
+            }
         }
-        let can_disconnect =
-            disconnect_eligible(configured, self.state) && self.confirm_action.is_none();
+
+        let can_disconnect = disconnect_eligible(configured, self.state)
+            && self.confirm_action.is_none()
+            && !self.rotation_open
+            && !self.needs_recovery;
         if (configured || can_disconnect)
             && ui
                 .add_enabled(
@@ -457,31 +657,49 @@ impl LinuxSetup {
                 )
                 .clicked()
         {
-            self.confirm_action = Some(LocalAction::Disconnect);
+            self.confirm_action = Some(Confirmation::Local(LocalAction::Disconnect));
         }
-        if let Some(action) = self.confirm_action {
-            ui.label(action.confirmation());
+        if let Some(confirmation) = self.confirm_action {
+            ui.label(confirmation.prompt());
             ui.horizontal(|ui| {
+                let ready = self.operation.is_none()
+                    && match confirmation {
+                        Confirmation::Rotate => {
+                            self.secret.valid() && self.rotation_open && !self.needs_recovery
+                        }
+                        Confirmation::Local(_) => true,
+                    };
                 if ui
-                    .add_enabled(self.operation.is_none(), egui::Button::new("Confirm"))
+                    .add_enabled(ready, egui::Button::new("Confirm"))
                     .clicked()
                 {
                     self.confirm_action = None;
-                    self.clear_secret();
                     let Some(layout) = layout.cloned() else {
                         return;
                     };
-                    let (sender, receiver) = mpsc::sync_channel(1);
-                    self.operation = Some(receiver);
-                    self.state = Some(EnrollmentState::Waiting);
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let _ = sender.send(run_local_action(layout, action));
-                        ctx.request_repaint();
-                    });
+                    match confirmation {
+                        Confirmation::Rotate => {
+                            let secret = self.secret.take_secret();
+                            self.rotation_open = false;
+                            self.launch(
+                                ui.ctx(),
+                                EnrollmentState::RotationNeedsRecovery,
+                                move || run_secret_operation(layout, SecretAction::Rotate, secret),
+                            );
+                        }
+                        Confirmation::Local(action) => {
+                            self.clear_secret();
+                            self.launch(ui.ctx(), action.uncertain(), move || {
+                                run_local_action(layout, action)
+                            });
+                        }
+                    }
                 }
                 if ui.button("Cancel").clicked() {
                     self.confirm_action = None;
+                    if confirmation == Confirmation::Rotate {
+                        self.clear_secret();
+                    }
                 }
             });
         }
@@ -489,7 +707,7 @@ impl LinuxSetup {
             Some(EnrollmentState::Waiting) => {
                 ui.spinner();
                 ui.label(
-                    "Approve the local administrator prompt. Configuration may take a moment.",
+                    "Approve the local administrator prompt. This operation may take a moment.",
                 );
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
@@ -503,17 +721,44 @@ impl LinuxSetup {
             }
             Some(EnrollmentState::Denied) => {
                 ui.label(if configured {
-                    "Operation denied or cancelled. Check service status before retrying."
+                    "Operation denied or cancelled. If a key change was interrupted, use recovery."
                 } else {
                     "Configuration was denied or cancelled. Enter the key again to retry."
                 });
             }
             Some(EnrollmentState::Unverified) => {
-                ui.label("Configuration outcome is unverified. Do not repeat the operation until recovery or diagnostics confirms the state.");
+                ui.label("Configuration outcome is unverified. Check current diagnostics before retrying.");
+            }
+            Some(EnrollmentState::RotationConfirmed) => {
+                ui.label("Replacement key verified by the provider. Test the ChatGPT connector to confirm remote access.");
+            }
+            Some(EnrollmentState::RotationRejectedPriorRestored) => {
+                ui.label("The provider rejected the replacement. The previous local key and service settings were restored; its provider validity is unverified.");
+            }
+            Some(EnrollmentState::RotationUnverifiedPriorRestored) => {
+                ui.label("The replacement could not be verified. The previous local key and service settings were restored; its provider validity is unverified.");
+            }
+            Some(EnrollmentState::RotationRecovered) => {
+                ui.label("Interrupted key change recovered. Check current tunnel status; provider validity is unverified.");
+            }
+            Some(EnrollmentState::RotationNeedsRecovery) => {
+                ui.colored_label(ui.visuals().error_fg_color, "Key change outcome is uncertain. Recover the interrupted change before starting another operation.");
+            }
+            Some(EnrollmentState::RotationDenied) => {
+                ui.label("Key replacement denied or cancelled. Enter the new key again to retry.");
+            }
+            Some(EnrollmentState::RecoveryDenied) => {
+                ui.label("Recovery denied, cancelled, or no interrupted change exists. Check current status.");
             }
             None => {
                 ui.label("The protected service stores the key. MCP runs under your account.");
             }
+        }
+        if self.needs_recovery && self.state == Some(EnrollmentState::RecoveryDenied) {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "The earlier key change still needs recovery.",
+            );
         }
     }
 }
@@ -587,18 +832,250 @@ mod tests {
         assert_eq!(buffer.insert_text("test\n", CharIndex(0)), 0);
     }
     #[test]
+    fn rotation_receipts_are_exact_and_distinguish_rollback_from_uncertainty() {
+        let action = SecretAction::Rotate;
+        for (receipt, code, expected) in [
+            (
+                "state=rotation_confirmed_remote_unverified\n",
+                0,
+                EnrollmentState::RotationConfirmed,
+            ),
+            (
+                "state=rotation_rejected_prior_restored\n",
+                2,
+                EnrollmentState::RotationRejectedPriorRestored,
+            ),
+            (
+                "state=rotation_unverified_prior_restored\n",
+                2,
+                EnrollmentState::RotationUnverifiedPriorRestored,
+            ),
+            (
+                "state=requires_inspection\n",
+                2,
+                EnrollmentState::RotationNeedsRecovery,
+            ),
+            ("state=denied\n", 1, EnrollmentState::RotationDenied),
+            (
+                "state=local_service_started_remote_unverified\n",
+                0,
+                EnrollmentState::RotationNeedsRecovery,
+            ),
+            (
+                "state=rotation_confirmed_remote_unverified\n",
+                2,
+                EnrollmentState::RotationNeedsRecovery,
+            ),
+            (
+                "state=rotation_rejected_prior_restored\n",
+                0,
+                EnrollmentState::RotationNeedsRecovery,
+            ),
+            (
+                "state=operation_complete\n",
+                0,
+                EnrollmentState::RotationNeedsRecovery,
+            ),
+        ] {
+            assert_eq!(secret_result(&action, receipt, Some(code)), expected);
+        }
+        assert_eq!(
+            secret_result(&action, "", Some(126)),
+            EnrollmentState::RotationDenied
+        );
+        assert_eq!(
+            local_action_result(
+                LocalAction::Recover,
+                "state=rotation_recovered_provider_unverified\n",
+                Some(0)
+            ),
+            EnrollmentState::RotationRecovered
+        );
+        assert_eq!(
+            local_action_result(LocalAction::Recover, "state=operation_complete\n", Some(0)),
+            EnrollmentState::RotationNeedsRecovery
+        );
+        assert_eq!(
+            local_action_result(LocalAction::Recover, "state=denied\n", Some(1)),
+            EnrollmentState::RecoveryDenied
+        );
+        assert_eq!(
+            local_action_result(
+                LocalAction::Start,
+                "state=rotation_recovered_provider_unverified\n",
+                Some(0)
+            ),
+            EnrollmentState::Unverified
+        );
+    }
+
+    #[test]
+    fn rotate_only_writes_valid_key_bytes_without_tunnel_id_or_delimiter() {
+        let mut input = Vec::new();
+        let action = SecretAction::Rotate;
+        assert!(action.valid(b"synthetic-key"));
+        assert!(!action.valid(b""));
+        assert!(!action.valid(b"invalid key"));
+        assert!(!action.valid(b"invalid\nkey"));
+        assert!(action.valid(&vec![b'x'; MAX_KEY]));
+        assert!(!action.valid(&vec![b'x'; MAX_KEY + 1]));
+        action.write_input(&mut input, b"synthetic-key").unwrap();
+        assert_eq!(input, b"synthetic-key");
+        input.clear();
+        SecretAction::Enroll("tunnel_fixture".to_owned())
+            .write_input(&mut input, b"synthetic-key")
+            .unwrap();
+        assert_eq!(input, b"tunnel_fixture\nsynthetic-key");
+    }
+
+    #[test]
+    fn uncertain_rotation_stays_blocked_after_recovery_is_denied() {
+        let pending = rotation_needs_recovery(false, EnrollmentState::RotationNeedsRecovery);
+        assert!(pending);
+        assert!(rotation_needs_recovery(
+            pending,
+            EnrollmentState::RecoveryDenied
+        ));
+        assert!(!rotation_needs_recovery(
+            false,
+            EnrollmentState::RecoveryDenied
+        ));
+        for terminal in [
+            EnrollmentState::RotationConfirmed,
+            EnrollmentState::RotationRejectedPriorRestored,
+            EnrollmentState::RotationUnverifiedPriorRestored,
+            EnrollmentState::RotationRecovered,
+        ] {
+            assert!(!rotation_needs_recovery(pending, terminal));
+        }
+    }
+
+    #[test]
+    fn native_rotation_editor_requires_confirmation_and_hides_secret() {
+        use egui::Role;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT as _, Queryable as _},
+        };
+        let mut setup = LinuxSetup::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(650.0, 460.0))
+            .build_ui(|ui| setup.show_available(ui, None, "", true));
+        assert!(harness.query_by_role(Role::PasswordInput).is_none());
+        harness.get_by_label("Replace API key").click_accesskit();
+        harness.run();
+        assert!(
+            harness
+                .get_by_label("Review key replacement")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_role(Role::PasswordInput).focus();
+        harness.run();
+        harness
+            .get_by_role(Role::PasswordInput)
+            .type_text("synthetic-key");
+        harness.run();
+        let field = harness.get_by_role(Role::PasswordInput);
+        assert!(!field.value().unwrap_or_default().contains("synthetic-key"));
+        assert!(
+            !harness
+                .get_by_label("Review key replacement")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(harness.query_by_label("Confirm").is_none());
+        harness
+            .get_by_label("Review key replacement")
+            .click_accesskit();
+        harness.run();
+        harness.get_by_label(Confirmation::Rotate.prompt());
+        harness.get_by_label("Confirm");
+        harness.get_by_label("Cancel").click_accesskit();
+        harness.run();
+        assert!(harness.query_by_role(Role::PasswordInput).is_none());
+        assert!(harness.query_by_label("Confirm").is_none());
+        drop(harness);
+        assert!(!setup.secret.valid());
+        assert!(setup.operation.is_none());
+    }
+
+    #[test]
+    fn native_uncertain_rotation_keeps_recovery_reachable_and_blocks_mutations() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT as _, Queryable as _},
+        };
+        let mut setup = LinuxSetup {
+            state: Some(EnrollmentState::RotationNeedsRecovery),
+            needs_recovery: true,
+            ..Default::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(650.0, 460.0))
+            .build_ui(|ui| setup.show_available(ui, None, "", true));
+        for label in [
+            "Start",
+            "Stop",
+            "Restart",
+            "Replace API key",
+            "Disconnect and remove local credentials",
+        ] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
+        }
+        assert!(
+            !harness
+                .get_by_label("Recover interrupted key change")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness
+            .get_by_label("Recover interrupted key change")
+            .click_accesskit();
+        harness.run();
+        harness.get_by_label(LocalAction::Recover.confirmation());
+        harness.get_by_label("Confirm");
+        assert!(harness.query_by_label("New runtime API key").is_none());
+        harness.get_by_label("Cancel").click_accesskit();
+        harness.run();
+        assert!(harness.query_by_label("Confirm").is_none());
+    }
+
+    #[test]
     fn only_exact_backend_result_confirms_local_start() {
         assert_eq!(
-            result_from("state=local_service_started_remote_unverified\n", Some(0)),
+            secret_result(
+                &SecretAction::Enroll("tunnel_fixture".to_owned()),
+                "state=local_service_started_remote_unverified\n",
+                Some(0)
+            ),
             EnrollmentState::LocalStarted
         );
         assert_eq!(
-            result_from("state=local_service_started_remote_unverified\n", Some(1)),
+            secret_result(
+                &SecretAction::Enroll("tunnel_fixture".to_owned()),
+                "state=local_service_started_remote_unverified\n",
+                Some(1)
+            ),
             EnrollmentState::Unverified
         );
-        assert_eq!(result_from("", Some(126)), EnrollmentState::Denied);
         assert_eq!(
-            result_from("state=requires_inspection\n", Some(2)),
+            secret_result(
+                &SecretAction::Enroll("tunnel_fixture".to_owned()),
+                "",
+                Some(126)
+            ),
+            EnrollmentState::Denied
+        );
+        assert_eq!(
+            secret_result(
+                &SecretAction::Enroll("tunnel_fixture".to_owned()),
+                "state=requires_inspection\n",
+                Some(2)
+            ),
             EnrollmentState::Unverified
         );
     }

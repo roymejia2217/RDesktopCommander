@@ -113,11 +113,17 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 			var v struct {
 				Kind, Invocation, LocalHealth           string
 				ControlPlanePoll, McpInitializeObserved *bool
+				ControlPlanePollAtMs, ObservedAtMs      *int64
 				ToolDiscovery, ControlPlaneProblem      string
 			}
 			if err == nil && json.Unmarshal(raw, &v) == nil &&
-				v.Kind == "rdc_split_health_v2" && v.LocalHealth == "ready" &&
+				v.Kind == "rdc_split_health_v3" && v.LocalHealth == "ready" &&
 				v.ControlPlanePoll != nil && *v.ControlPlanePoll &&
+				v.ControlPlanePollAtMs != nil && v.ObservedAtMs != nil &&
+				*v.ControlPlanePollAtMs > 0 && *v.ControlPlanePollAtMs <= *v.ObservedAtMs &&
+				*v.ObservedAtMs-*v.ControlPlanePollAtMs <= 300000 &&
+				*v.ObservedAtMs <= time.Now().UnixMilli()+1000 &&
+				time.Now().UnixMilli()-*v.ObservedAtMs <= 15000 &&
 				v.McpInitializeObserved != nil && *v.McpInitializeObserved &&
 				v.ToolDiscovery == "observed_complete" && v.ControlPlaneProblem == "none" {
 				current := root(t, "systemctl", "show", "--property=InvocationID", "--value", service)
@@ -213,7 +219,7 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 
 	// An ordinary desktop process cannot invoke the privileged controls directly.
 	beforeControl := root(t, "systemctl", "show", "--property=InvocationID", "--value", service)
-	for _, action := range []string{"--start", "--stop", "--restart"} {
+	for _, action := range []string{"--start", "--stop", "--restart", "--rotate", "--recover"} {
 		if _, err := command(t, "sudo", "-n", "-u", account, "/opt/r-desktop-commander/rdc-linux-enrollment", action); err == nil {
 			t.Fatal("unprivileged lifecycle operation succeeded")
 		}
@@ -235,6 +241,52 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 	root(t, "systemctl", "enable", "--now", service)
 	wait()
 	t.Log("RDC_SPLIT_INSTALLED_DISABLED_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE")
+
+	// The root-only test binary shares the production rotation transaction and
+	// operates solely against the disposable installed package and fixture plane.
+	const rotated = "rdc-synthetic-split-key-rotated"
+	const rejected = "rdc-synthetic-split-key-rejected"
+	plane.configureRotationKeys(rotated, rejected)
+	rotationBinary := filepath.Join(runnerTemp, "rdc-rotation-service-fixture")
+	if os.Getenv("JDC_ROTATION_TEST_BINARY") != rotationBinary {
+		t.Fatal("exact hosted rotation fixture path required")
+	}
+	if info, err := os.Lstat(rotationBinary); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		t.Fatal("rotation fixture missing or not executable")
+	}
+	runRotation := func(scenario, expectedPollKey string) {
+		t.Helper()
+		before := plane.rotationPollCount(expectedPollKey)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted", "RUNNER_OS=Linux", "GITHUB_REPOSITORY=roymejia2217/RDesktopCommander", "RDC_ROTATION_SCENARIO="+scenario, rotationBinary, "--ignored", "--exact", "activation::tests::hosted_rotation_service_fixture")
+		output, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "1 passed; 0 failed") {
+			t.Fatalf("rotation fixture %s failed: %v: %s", scenario, err, output)
+		}
+		if expectedPollKey != "" && plane.rotationPollCount(expectedPollKey) <= before {
+			t.Fatalf("rotation fixture %s lacks provider authentication evidence", scenario)
+		}
+	}
+	runRotation("accepted", rotated)
+	runRotation("rejected", rejected)
+	root(t, "systemctl", "disable", "--now", service)
+	root(t, "systemctl", "disable", "--now", socket)
+	runRotation("stopped", key)
+	if err := plane.enqueueAfterIdle(batch("rotation-before-recovery")); err != nil {
+		t.Fatal(err)
+	}
+	root(t, "systemctl", "enable", "--now", service)
+	wait()
+	runRotation("recovered", "")
+	// Recovery must restore a usable MCP path, not merely the key bytes.
+	root(t, "systemctl", "stop", service)
+	if err := plane.enqueueAfterIdle(batch("rotation-after-recovery")); err != nil {
+		t.Fatal(err)
+	}
+	root(t, "systemctl", "start", service)
+	wait()
+	t.Log("RDC_SPLIT_ROTATION_ACCEPTANCE_PASS_NONRELEASE")
 
 	found := map[string]bool{}
 	for _, response := range plane.terminalResponses(t) {
@@ -258,7 +310,7 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 			t.Fatal("invalid response envelope")
 		}
 		body := string(response.JSONResponse)
-		if strings.Contains(body, key) {
+		if strings.Contains(body, key) || strings.Contains(body, rotated) || strings.Contains(body, rejected) {
 			t.Fatal("protected key leaked through desktop MCP")
 		}
 		switch {
@@ -276,7 +328,7 @@ func TestSplitOfficialTunnelDesktopRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	if len(found) != 15 {
+	if len(found) != 21 {
 		t.Fatal("missing split MCP round-trip evidence")
 	}
 	if _, err := os.ReadFile(secret); !errors.Is(err, os.ErrPermission) {

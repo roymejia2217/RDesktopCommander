@@ -16,11 +16,15 @@ const healthSocket = '/run/rdc-split-tunnel/health.sock';
 const execute = promisify(execFile);
 
 export interface SplitHealthSnapshot {
-  kind: 'rdc_split_health_v2';
+  kind: 'rdc_split_health_v3';
   observedAt: string;
+  observedAtMs: number;
   invocation: string;
   localHealth: 'ready' | 'not_ready' | 'unverified';
   controlPlanePoll: boolean | null;
+  // Exact timestamp of the last successful official control-plane poll, only
+  // when recent and not in the future. Never substitute our observation time.
+  controlPlanePollAtMs: number | null;
   mcpInitializeObserved: boolean | null;
   toolDiscovery: TunnelFunctionalDiagnostics['toolDiscovery'];
   controlPlaneProblem: TunnelFunctionalDiagnostics['controlPlaneProblem'];
@@ -44,19 +48,36 @@ export async function readInvocation(): Promise<string> {
   return parseInvocation(stdout);
 }
 
-export function recentControlPlanePoll(body: string, now: number): boolean | null {
+type PollEvidence = Pick<SplitHealthSnapshot, 'controlPlanePoll' | 'controlPlanePollAtMs'>;
+
+export function successfulControlPlanePoll(body: string, now: number): PollEvidence {
+  const unknownPoll: PollEvidence = { controlPlanePoll: null, controlPlanePollAtMs: null };
+  const unsuccessfulPoll: PollEvidence = { controlPlanePoll: false, controlPlanePollAtMs: null };
   const metric = 'commands_poll_last_successful_timestamp_seconds';
-  const values: number[] = [];
+  const sample = /^commands_poll_last_successful_timestamp_seconds(?:\{[^{}]*\})?[ \t]+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[ \t\r]*$/;
+  let found: number | null = null;
+  if (!Number.isSafeInteger(now) || now <= 0) return unknownPoll;
   for (const line of body.split('\n')) {
-    if (!line.startsWith(metric + ' ') && !line.startsWith(metric + '{')) continue;
-    const parts = line.trim().split(/\s+/);
-    const value = Number(parts[parts.length - 1]);
-    if (!Number.isFinite(value) || value < 0) return null;
-    values.push(value);
+    if (!line.startsWith(metric + ' ') && !line.startsWith(metric + '\t') &&
+        !line.startsWith(metric + '{') && line !== metric) continue;
+    // Exactly one official sample, no optional Prometheus scrape timestamp.
+    // A duplicate or malformed sample must not supply successful evidence.
+    if (found !== null) return unknownPoll;
+    const value = sample.exec(line);
+    if (!value) return unknownPoll;
+    const seconds = Number(value[1]);
+    const milliseconds = Math.floor(seconds * 1000);
+    if (!Number.isFinite(seconds) || seconds < 0 ||
+        !Number.isSafeInteger(milliseconds)) return unknownPoll;
+    found = milliseconds;
   }
-  if (values.length !== 1) return null;
-  const seconds = now / 1000;
-  return values[0] > 0 && values[0] <= seconds + 5 && seconds - values[0] <= 300;
+  if (found === null) return unknownPoll;
+  if (found <= 0 || found > now || now - found > 300000) return unsuccessfulPoll;
+  return { controlPlanePoll: true, controlPlanePollAtMs: found };
+}
+
+export function recentControlPlanePoll(body: string, now: number): boolean | null {
+  return successfulControlPlanePoll(body, now).controlPlanePoll;
 }
 
 function probe(socketPath: string, endpoint: '/healthz' | '/readyz' | '/metrics' | '/health?details=true', limit: number):
@@ -111,18 +132,22 @@ function parseDetailedEvidence(body: string, now: Date): Pick<SplitHealthSnapsho
   } catch { return unknown; }
 }
 
-export async function sampleSplitHealth(socketPath: string, invocation: string, now = new Date()): Promise<SplitHealthSnapshot> {
+export async function sampleSplitHealth(socketPath: string, invocation: string, now?: Date): Promise<SplitHealthSnapshot> {
   if (!/^[a-f0-9]{32}$/.test(invocation) || invocation === '0'.repeat(32)) throw new Error('Invalid invocation.');
   const [live, ready, metrics, detail] = await Promise.all([
     probe(socketPath, '/healthz', 65536), probe(socketPath, '/readyz', 65536), probe(socketPath, '/metrics', 1048576),
     probe(socketPath, '/health?details=true', 256 * 1024),
   ]);
+  // Observe after metric collection so a poll during the request is not
+  // classified as future evidence. Tests may inject a deterministic clock.
+  const observedAt = now ?? new Date();
+  const observedAtMs = observedAt.getTime();
   const localHealth = !live || !ready ? 'unverified' :
     live.status === 200 && ready.status === 200 ? 'ready' : 'not_ready';
   return {
-    kind: 'rdc_split_health_v2', observedAt: now.toISOString(), invocation, localHealth,
-    controlPlanePoll: metrics?.status === 200 ? recentControlPlanePoll(metrics.body, now.getTime()) : null,
-    ...parseDetailedEvidence(detail?.status === 200 ? detail.body : '', now),
+    kind: 'rdc_split_health_v3', observedAt: observedAt.toISOString(), observedAtMs, invocation, localHealth,
+    ...successfulControlPlanePoll(metrics?.status === 200 ? metrics.body : '', observedAtMs),
+    ...parseDetailedEvidence(detail?.status === 200 ? detail.body : '', observedAt),
   };
 }
 

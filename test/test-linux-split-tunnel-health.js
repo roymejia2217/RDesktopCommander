@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { parseInvocation, recentControlPlanePoll, sampleSplitHealth } from '../dist/platform/linux/tunnel-split-health.js';
+import { parseInvocation, recentControlPlanePoll, sampleSplitHealth, successfulControlPlanePoll } from '../dist/platform/linux/tunnel-split-health.js';
 const invocation = 'a'.repeat(32);
 const now = new Date('2026-12-27T12:00:00Z');
 test('split health requires one active systemd invocation and a recent actual control plane poll', () => {
@@ -17,6 +17,18 @@ test('split health requires one active systemd invocation and a recent actual co
   assert.equal(recentControlPlanePoll(metric + '0', now.getTime()), false);
   assert.equal(recentControlPlanePoll(metric + '1\n' + metric + '2', now.getTime()), null);
   assert.equal(recentControlPlanePoll('unrelated 42', now.getTime()), null);
+  assert.deepEqual(successfulControlPlanePoll(metric + (now.getTime() / 1000 - 1.25), now.getTime()),
+    {controlPlanePoll:true, controlPlanePollAtMs:now.getTime()-1250});
+  for (const value of ['NaN', 'Infinity', '0x123', '1 2', '-1', '1e400']) {
+    assert.deepEqual(successfulControlPlanePoll(metric + value, now.getTime()),
+      {controlPlanePoll:null, controlPlanePollAtMs:null});
+  }
+  for (const value of [now.getTime()/1000 + 1, now.getTime()/1000 - 301, 0]) {
+    assert.deepEqual(successfulControlPlanePoll(metric + value, now.getTime()),
+      {controlPlanePoll:false, controlPlanePollAtMs:null});
+  }
+  assert.deepEqual(successfulControlPlanePoll(metric + '0\n' + metric + '1', now.getTime()),
+    {controlPlanePoll:null, controlPlanePollAtMs:null});
 });
 test('split health Unix projection never returns provider response bodies or URLs', {skip: process.platform !== 'linux', timeout: 5000}, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'rdc-split-health-'));
@@ -42,13 +54,15 @@ test('split health Unix projection never returns provider response bodies or URL
   await listening;
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(dir,{recursive:true,force:true}); });
   const sample = await sampleSplitHealth(socket, invocation, now);
-  assert.deepEqual(sample,{kind:'rdc_split_health_v2', observedAt:now.toISOString(), invocation,
-    localHealth:'ready', controlPlanePoll:true, mcpInitializeObserved:true,
+  assert.deepEqual(sample,{kind:'rdc_split_health_v3', observedAt:now.toISOString(), observedAtMs:now.getTime(), invocation,
+    localHealth:'ready', controlPlanePoll:true, controlPlanePollAtMs:now.getTime(), mcpInitializeObserved:true,
     toolDiscovery:'observed_complete', controlPlaneProblem:'none'});
   assert.doesNotMatch(JSON.stringify(sample), /PRIVATE_TOOL/);
   detail.components['control-plane'] = {status:'degraded', reason_code:'http_error',
     details:{consecutive_failures:1, http_status:401}};
-  assert.equal((await sampleSplitHealth(socket, invocation, now)).controlPlaneProblem,'credential_rejected');
+  const rejected = await sampleSplitHealth(socket, invocation, now);
+  assert.equal(rejected.controlPlaneProblem,'credential_rejected');
+  assert.equal(rejected.controlPlanePollAtMs,now.getTime(), 'historical successful poll does not negate explicit rejection');
   detail.schema_version = 2;
   const unknown = await sampleSplitHealth(socket, invocation, now);
   assert.equal(unknown.mcpInitializeObserved,null);
@@ -75,7 +89,8 @@ test('system split overview binds local snapshot to active invocation without cl
   const socket = parseSplitUnitFacts(facts('rdc-mcp-relay.socket'),'rdc-mcp-relay.socket');
   assert.ok(tunnel && socket);
   assert.equal(parseSplitUnitFacts(facts('rdc-split-tunnel.service').replace('DropInPaths=','DropInPaths=/tmp/other'),'rdc-split-tunnel.service'),null);
-  const raw = {kind:'rdc_split_health_v2',observedAt:now.toISOString(),invocation,localHealth:'ready',controlPlanePoll:true,
+  const raw = {kind:'rdc_split_health_v3',observedAt:now.toISOString(),observedAtMs:now.getTime(),invocation,
+    localHealth:'ready',controlPlanePoll:true,controlPlanePollAtMs:now.getTime(),
     mcpInitializeObserved:true,toolDiscovery:'observed_complete',controlPlaneProblem:'none'};
   const snapshot = parseSplitSnapshot(raw,invocation,now);
   assert.ok(snapshot);
@@ -96,11 +111,17 @@ test('system split overview binds local snapshot to active invocation without cl
   const rejected = {...raw,controlPlaneProblem:'credential_rejected'};
   assert.equal(projectSplitOverview(tunnel,socket,parseSplitSnapshot(rejected,invocation,now),now)
     .verdict.reasonCode,'CONTROL_PLANE_CREDENTIAL_REJECTED');
-  const stalePoll = {...raw,controlPlanePoll:false};
+  const stalePoll = {...raw,controlPlanePoll:false,controlPlanePollAtMs:null};
   assert.equal(projectSplitOverview(tunnel,socket,parseSplitSnapshot(stalePoll,invocation,now),now)
     .controlPlane,'unverified');
   assert.equal(parseSplitSnapshot({...raw,mcpInitializeObserved:null},invocation,now),null);
-  assert.equal(parseSplitSnapshot({...raw,kind:'rdc_split_health_v1'},invocation,now),null);
+  assert.equal(parseSplitSnapshot({...raw,kind:'rdc_split_health_v2'},invocation,now),null);
+  assert.equal(parseSplitSnapshot({...raw,observedAtMs:now.getTime()-1},invocation,now),null);
+  for (const pollAt of [null, 0, now.getTime()+1, now.getTime()-300001, now.getTime()-0.5]) {
+    assert.equal(parseSplitSnapshot({...raw,controlPlanePollAtMs:pollAt},invocation,now),null);
+  }
+  assert.equal(parseSplitSnapshot({...raw,controlPlanePoll:false},invocation,now),null);
+  assert.equal(parseSplitSnapshot({...raw,controlPlanePoll:null},invocation,now),null);
   assert.equal(parseSplitSnapshot({...raw,controlPlaneProblem:'secret'},invocation,now),null);
   assert.equal(projectSplitOverview(tunnel,socket,null,now).localHealth,'unverified');
 });

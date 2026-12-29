@@ -4,9 +4,10 @@
 fn main() {
     use std::io::Write;
     use tunnel_local_rotation::{
-        check_installed_enrollment_authority, control_installed, enroll_installed, package_quiesce,
-        package_resume, remove_installed, EnrollmentInput, EnrollmentOutcome, ServiceAction,
-        ServiceOutcome,
+        check_installed_enrollment_authority, check_installed_rotation_authority,
+        control_installed, enroll_installed, package_quiesce, package_resume,
+        recover_installed_rotation, remove_installed, rotate_installed, EnrollmentInput,
+        EnrollmentOutcome, ServiceAction, ServiceOutcome,
     };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if rustix::process::geteuid().as_raw() != 0 || rustix::process::getuid().as_raw() != 0 {
@@ -34,6 +35,38 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        return;
+    }
+    if mode == Some("--recover") {
+        emit_rotation(recover_installed_rotation());
+        return;
+    }
+    if mode == Some("--rotate") {
+        use std::io::Read;
+        if check_installed_rotation_authority().is_err() {
+            println!("state=denied");
+            std::process::exit(1);
+        }
+        println!("state=awaiting_input");
+        if std::io::stdout().flush().is_err() {
+            std::process::exit(1);
+        }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut key = zeroize::Zeroizing::new(Vec::with_capacity(8193));
+            let result = std::io::stdin()
+                .lock()
+                .take(8193)
+                .read_to_end(&mut key)
+                .map(|_| key)
+                .map_err(|_| tunnel_local_rotation::RotationDenied);
+            let _ = sender.send(result);
+        });
+        let result = match receiver.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(Ok(key)) => rotate_installed(key),
+            _ => Err(tunnel_local_rotation::RotationDenied),
+        };
+        emit_rotation(result);
         return;
     }
     let result = match mode {
@@ -83,6 +116,23 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn emit_rotation(
+    result: Result<tunnel_local_rotation::RotationOutcome, tunnel_local_rotation::RotationDenied>,
+) {
+    use tunnel_local_rotation::RotationOutcome::*;
+    let (state, status) = match result {
+        Ok(ConfirmedRemoteUnverified) => ("rotation_confirmed_remote_unverified", 0),
+        Ok(RecoveredProviderUnverified) => ("rotation_recovered_provider_unverified", 0),
+        Ok(RejectedPriorRestored) => ("rotation_rejected_prior_restored", 2),
+        Ok(UnverifiedPriorRestored) => ("rotation_unverified_prior_restored", 2),
+        Ok(RequiresInspection) => ("requires_inspection", 2),
+        Err(_) => ("denied", 1),
+    };
+    println!("state={state}");
+    std::process::exit(status);
 }
 
 #[cfg(not(target_os = "linux"))]

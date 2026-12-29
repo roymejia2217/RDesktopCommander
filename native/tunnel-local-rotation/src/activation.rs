@@ -1,7 +1,13 @@
 //! Fixed installed split-principal enrollment transaction. Root authorization
 //! is supplied by the local OS policy, not by any MCP route or user argument.
 //! Packaged in unpublished candidates; release requires lifecycle acceptance.
+use crate::linux::{
+    inspect_managed_credential, recover_managed_credential, ManagedCredentialRotation,
+    ManagedCredentialState,
+};
 use crate::linux::{read_private_file, retire_owned_credential, verified_parent};
+use crate::rotation_evidence::{self, ProviderEvidence};
+use crate::rotation_intent::{require_no_rotation, IntentStore, PriorIntent};
 use crate::{
     prepare_root_enrollment, DesktopPrincipal, EnrollmentInput, RootPreparation, RotationDenied,
 };
@@ -68,6 +74,10 @@ fn installed_preflight() -> Result<()> {
     {
         return stage(Err(RotationDenied), "installed_identity");
     }
+    installed_package_custody()
+}
+
+fn installed_package_custody() -> Result<()> {
     for (executable, code) in [
         (HELPER, "helper_custody"),
         (&format!("{ROOT}/runtime/node"), "runtime_custody"),
@@ -121,6 +131,8 @@ fn manager_lease() -> Result<File> {
     }
     osfs::flock(&file, osfs::FlockOperation::NonBlockingLockExclusive)
         .map_err(|_| RotationDenied)?;
+    // Preserve exclusion in fixed child commands if the helper dies.
+    rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).map_err(|_| RotationDenied)?;
     Ok(file)
 }
 
@@ -141,7 +153,9 @@ fn command(executable: &str, args: &[&str], time: &str) -> Result<String> {
     String::from_utf8(output.stdout).map_err(|_| RotationDenied)
 }
 fn systemctl(args: &[&str]) -> Result<String> {
-    command("/usr/bin/systemctl", args, "45s")
+    let mut fixed = vec!["--job-mode=fail"];
+    fixed.extend_from_slice(args);
+    command("/usr/bin/systemctl", &fixed, "45s")
 }
 
 fn unit_facts(unit: &str) -> Result<String> {
@@ -265,7 +279,7 @@ fn publish_desktop_policy(principal: DesktopPrincipal) -> Result<()> {
     root_file(Path::new(POLICY), false)
 }
 
-fn provider_identity(desktop: DesktopPrincipal) -> Result<()> {
+fn provider_identity(desktop: DesktopPrincipal) -> Result<u32> {
     let passwd = command("/usr/bin/getent", &["passwd", "rdc-tunnel-provider"], "5s")?;
     let line = passwd.strip_suffix('\n').ok_or(RotationDenied)?;
     let fields: Vec<_> = line.split(':').collect();
@@ -305,7 +319,7 @@ fn provider_identity(desktop: DesktopPrincipal) -> Result<()> {
     {
         return Err(RotationDenied);
     }
-    Ok(())
+    Ok(uid)
 }
 
 /// Read-only installed authorization check before the operator sends a key.
@@ -451,7 +465,7 @@ fn registered_unit(
     Ok((active.to_owned(), enabled.to_owned()))
 }
 
-fn verify_enrolled_operator(principal: DesktopPrincipal) -> Result<()> {
+fn verify_enrolled_operator(principal: DesktopPrincipal) -> Result<u32> {
     root_file(Path::new(POLICY), false)?;
     if std::fs::read_to_string(POLICY).map_err(|_| RotationDenied)? != principal.socket_policy() {
         return Err(RotationDenied);
@@ -480,6 +494,7 @@ pub fn control_installed(action: ServiceAction) -> Result<ServiceOutcome> {
     let principal = DesktopPrincipal::from_pkexec()?;
     let _lease = manager_lease()?;
     path_absent(PACKAGE_TRANSITION)?;
+    require_no_rotation()?;
     verify_enrolled_operator(principal)?;
     let (active, enabled) = registered_unit(
         TUNNEL,
@@ -577,6 +592,269 @@ pub fn control_installed(action: ServiceAction) -> Result<ServiceOutcome> {
         ServiceOutcome::Completed
     } else {
         ServiceOutcome::RequiresInspection
+    })
+}
+
+/// Result vocabulary never claims that a remote MCP request succeeded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RotationOutcome {
+    ConfirmedRemoteUnverified,
+    RejectedPriorRestored,
+    UnverifiedPriorRestored,
+    RecoveredProviderUnverified,
+    RequiresInspection,
+}
+
+pub fn check_installed_rotation_authority() -> Result<()> {
+    installed_preflight()?;
+    let principal = DesktopPrincipal::from_pkexec()?;
+    path_absent(PACKAGE_TRANSITION)?;
+    require_no_rotation()?;
+    verify_enrolled_operator(principal)?;
+    Ok(())
+}
+
+fn no_manager_job(unit: &str) -> Result<()> {
+    if systemctl(&["show", unit, "--property=Job", "--all", "--no-pager"])? != "Job=\n" {
+        return Err(RotationDenied);
+    }
+    Ok(())
+}
+
+fn rotation_units() -> Result<(String, String)> {
+    let facts = registered_unit(
+        TUNNEL,
+        &format!("{UNIT_DIR}/{TUNNEL}"),
+        "",
+        &["active", "inactive", "failed"],
+        Some(&["enabled", "disabled"]),
+    )?;
+    registered_unit(
+        SOCKET,
+        &format!("{UNIT_DIR}/{SOCKET}"),
+        "",
+        &["active", "inactive"],
+        Some(&["disabled"]),
+    )?;
+    registered_unit(
+        INSTANCE,
+        &format!("{UNIT_DIR}/{TEMPLATE}"),
+        POLICY,
+        &["inactive"],
+        None,
+    )?;
+    for unit in [HEALTH, TIMER] {
+        registered_unit(
+            unit,
+            &format!("{UNIT_DIR}/{unit}"),
+            "",
+            &["active", "inactive", "activating", "deactivating", "failed"],
+            None,
+        )?;
+    }
+    for unit in [TUNNEL, SOCKET, INSTANCE] {
+        no_manager_job(unit)?;
+    }
+    Ok(facts)
+}
+
+fn rotation_quiesce() -> Result<()> {
+    rotation_units()?;
+    // Stop the periodic observer before draining the credential-bearing unit.
+    // These fixed observer jobs are safe to cancel; never replace a pending tunnel job.
+    command(
+        "/usr/bin/systemctl",
+        &["--job-mode=replace", "stop", TIMER, HEALTH],
+        "45s",
+    )?;
+    stopped(TIMER)?;
+    if unit_facts(HEALTH)?
+        .lines()
+        .any(|line| line == "ActiveState=failed")
+    {
+        systemctl(&["reset-failed", HEALTH])?;
+    }
+    stopped(HEALTH)?;
+    if unit_facts(TUNNEL)?
+        .lines()
+        .any(|line| line == "ActiveState=failed")
+    {
+        systemctl(&["reset-failed", TUNNEL])?;
+    }
+    quiesce(true)?;
+    verify_loaded(
+        &unit_facts(TUNNEL)?,
+        &format!("{UNIT_DIR}/{TUNNEL}"),
+        "",
+        "inactive",
+        Some("disabled"),
+    )?;
+    verify_health_idle()
+}
+
+fn restore_prior_intent(intent: PriorIntent) -> Result<()> {
+    rotation_quiesce()?;
+    if intent.running() {
+        systemctl(&["enable", "--now", TUNNEL])?;
+        verify_loaded(
+            &unit_facts(SOCKET)?,
+            &format!("{UNIT_DIR}/{SOCKET}"),
+            "",
+            "active",
+            Some("disabled"),
+        )?;
+    } else if intent.enabled() {
+        systemctl(&["enable", TUNNEL])?;
+    }
+    verify_loaded(
+        &unit_facts(TUNNEL)?,
+        &format!("{UNIT_DIR}/{TUNNEL}"),
+        "",
+        if intent.running() {
+            "active"
+        } else {
+            "inactive"
+        },
+        Some(if intent.enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        }),
+    )?;
+    no_manager_job(TUNNEL)?;
+    Ok(())
+}
+
+fn await_candidate(uid: u32, invocation: &str, not_before: u64) -> Result<ProviderEvidence> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    loop {
+        verify_loaded(
+            &unit_facts(TUNNEL)?,
+            &format!("{UNIT_DIR}/{TUNNEL}"),
+            "",
+            "active",
+            Some("disabled"),
+        )?;
+        if service_invocation()? != invocation {
+            return Err(RotationDenied);
+        }
+        let evidence = rotation_evidence::observe(uid, invocation, not_before)
+            .unwrap_or(ProviderEvidence::Pending);
+        if evidence != ProviderEvidence::Pending {
+            verify_loaded(
+                &unit_facts(TUNNEL)?,
+                &format!("{UNIT_DIR}/{TUNNEL}"),
+                "",
+                "active",
+                Some("disabled"),
+            )?;
+            no_manager_job(TUNNEL)?;
+            if service_invocation()? != invocation {
+                return Err(RotationDenied);
+            }
+            return Ok(evidence);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(ProviderEvidence::Pending);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// An interruption leaves durable intent and blocks incompatible operations.
+pub fn rotate_installed(secret: zeroize::Zeroizing<Vec<u8>>) -> Result<RotationOutcome> {
+    if secret.is_empty() || secret.len() > 8192 || !secret.iter().all(u8::is_ascii_graphic) {
+        return Err(RotationDenied);
+    }
+    installed_preflight()?;
+    let principal = DesktopPrincipal::from_pkexec()?;
+    rotate_authorized(principal, secret)
+}
+
+fn rotate_authorized(
+    principal: DesktopPrincipal,
+    mut secret: zeroize::Zeroizing<Vec<u8>>,
+) -> Result<RotationOutcome> {
+    let _lease = manager_lease()?;
+    path_absent(PACKAGE_TRANSITION)?;
+    require_no_rotation()?;
+    let uid = verify_enrolled_operator(principal)?;
+    if inspect_managed_credential()? != ManagedCredentialState::Clean {
+        return Err(RotationDenied);
+    }
+    let (active, enabled) = rotation_units()?;
+    let intent = PriorIntent::from_unit(&active, &enabled)?;
+    let prior_invocation = if intent.running() {
+        Some(service_invocation()?)
+    } else {
+        None
+    };
+    let store = IntentStore::installed()?;
+    // Once marker publication is attempted, any error may reflect mutation.
+    let result = (|| {
+        store.create(intent)?;
+        rotation_quiesce()?;
+        let mut transaction = ManagedCredentialRotation::begin(&mut secret)?;
+        transaction.publish()?;
+        let not_before = rotation_evidence::unix_ms()?;
+        let candidate = (|| {
+            systemctl(&["start", TUNNEL])?;
+            let invocation = service_invocation()?;
+            if prior_invocation.as_deref() == Some(invocation.as_str()) {
+                return Err(RotationDenied);
+            }
+            await_candidate(uid, &invocation, not_before)
+        })()
+        .unwrap_or(ProviderEvidence::Pending);
+        let outcome = match candidate {
+            ProviderEvidence::Authenticated => {
+                transaction.confirm()?;
+                RotationOutcome::ConfirmedRemoteUnverified
+            }
+            ProviderEvidence::Rejected | ProviderEvidence::Pending => {
+                // Never swap files while the provisional client can use them.
+                rotation_quiesce()?;
+                transaction.rollback()?;
+                if candidate == ProviderEvidence::Rejected {
+                    RotationOutcome::RejectedPriorRestored
+                } else {
+                    RotationOutcome::UnverifiedPriorRestored
+                }
+            }
+        };
+        drop(transaction);
+        if inspect_managed_credential()? != ManagedCredentialState::Clean {
+            return Err(RotationDenied);
+        }
+        restore_prior_intent(intent)?;
+        store.clear(intent)?;
+        Ok(outcome)
+    })();
+    Ok(result.unwrap_or(RotationOutcome::RequiresInspection))
+}
+
+pub fn recover_installed_rotation() -> Result<RotationOutcome> {
+    installed_preflight()?;
+    let principal = DesktopPrincipal::from_pkexec()?;
+    recover_authorized(principal)
+}
+
+fn recover_authorized(principal: DesktopPrincipal) -> Result<RotationOutcome> {
+    let _lease = manager_lease()?;
+    path_absent(PACKAGE_TRANSITION)?;
+    verify_enrolled_operator(principal)?;
+    let store = IntentStore::installed()?;
+    let intent = store.read()?.ok_or(RotationDenied)?;
+    let result = (|| {
+        rotation_quiesce()?;
+        recover_managed_credential()?;
+        restore_prior_intent(intent)?;
+        store.clear(intent)
+    })();
+    Ok(if result.is_ok() {
+        RotationOutcome::RecoveredProviderUnverified
+    } else {
+        RotationOutcome::RequiresInspection
     })
 }
 
@@ -880,6 +1158,7 @@ pub fn remove_installed(from_package_manager: bool) -> Result<()> {
         Some(DesktopPrincipal::from_pkexec()?)
     };
     let _lease = manager_lease()?;
+    require_no_rotation()?;
     if let Some(principal) = principal {
         path_absent(PACKAGE_TRANSITION)?;
         if !absent(Path::new(POLICY))? {
@@ -903,6 +1182,7 @@ pub fn package_quiesce() -> Result<()> {
     installed_preflight()?;
     let _lease = manager_lease()?;
     path_absent(PACKAGE_TRANSITION)?;
+    require_no_rotation()?;
     systemctl(&["daemon-reload"])?;
     let facts = unit_facts(TUNNEL)?;
     let running = facts.lines().any(|line| line == "ActiveState=active");
@@ -925,6 +1205,7 @@ pub fn package_quiesce() -> Result<()> {
 pub fn package_resume() -> Result<()> {
     installed_preflight()?;
     let _lease = stage(manager_lease(), "package_resume_lease")?;
+    stage(require_no_rotation(), "package_resume_rotation_pending")?;
     stage(systemctl(&["daemon-reload"]), "package_resume_reload")?;
     let facts = stage(unit_facts(TUNNEL), "package_resume_tunnel_facts")?;
     let transition = stage(current_transition(), "package_resume_transition")?;
@@ -990,6 +1271,133 @@ pub fn package_resume() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires disposable hosted package plus synthetic provider"]
+    fn hosted_rotation_service_fixture() {
+        for (name, expected) in [
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("RUNNER_OS", "Linux"),
+            ("GITHUB_REPOSITORY", "roymejia2217/RDesktopCommander"),
+        ] {
+            assert_eq!(std::env::var(name).as_deref(), Ok(expected));
+        }
+        assert_eq!(rustix::process::getuid().as_raw(), 0);
+        assert_eq!(rustix::process::geteuid().as_raw(), 0);
+        installed_package_custody().unwrap();
+        let profile = std::fs::read_to_string("/etc/rdc/tunnel/profiles/rdc-managed.yaml").unwrap();
+        let base = profile
+            .lines()
+            .find_map(|line| line.strip_prefix("  base_url: \"http://127.0.0.1:"))
+            .and_then(|port| port.strip_suffix('"'));
+        assert!(base
+            .and_then(|port| port.parse::<u16>().ok())
+            .is_some_and(|port| port != 0));
+        assert!(profile
+            .lines()
+            .any(|line| line == "  tunnel_id: \"tunnel_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\""));
+        let account = command(
+            "/usr/bin/getent",
+            &["passwd", "rdc-split-e2e-desktop"],
+            "5s",
+        )
+        .unwrap();
+        let fields: Vec<_> = account.trim_end().split(':').collect();
+        assert!(
+            fields.len() == 7
+                && fields[0] == "rdc-split-e2e-desktop"
+                && fields[5] == "/var/lib/rdc-split-e2e-desktop"
+        );
+        let principal = DesktopPrincipal::hosted_fixture(
+            fields[2].parse().unwrap(),
+            fields[3].parse().unwrap(),
+        )
+        .unwrap();
+        verify_enrolled_operator(principal).unwrap();
+        const OLD: &[u8] = b"rdc-synthetic-split-key-not-real";
+        const ROTATED: &[u8] = b"rdc-synthetic-split-key-rotated";
+        const REJECTED: &[u8] = b"rdc-synthetic-split-key-rejected";
+        const KEY: &str = "/etc/rdc/tunnel/private/control-plane-api-key";
+        let scenario = std::env::var("RDC_ROTATION_SCENARIO").unwrap();
+        let (prior, candidate, expected, running) = match scenario.as_str() {
+            "accepted" => (
+                OLD,
+                ROTATED,
+                RotationOutcome::ConfirmedRemoteUnverified,
+                true,
+            ),
+            "rejected" => (
+                ROTATED,
+                REJECTED,
+                RotationOutcome::RejectedPriorRestored,
+                true,
+            ),
+            "stopped" => (
+                ROTATED,
+                OLD,
+                RotationOutcome::ConfirmedRemoteUnverified,
+                false,
+            ),
+            "recovered" => (
+                OLD,
+                ROTATED,
+                RotationOutcome::RecoveredProviderUnverified,
+                true,
+            ),
+            _ => panic!("unknown fixture scenario"),
+        };
+        let initial = zeroize::Zeroizing::new(std::fs::read(KEY).unwrap());
+        assert!(
+            initial.as_slice() == prior,
+            "not the expected synthetic prior key"
+        );
+        drop(initial);
+        let prior_intent = if running {
+            PriorIntent::RunningEnabled
+        } else {
+            PriorIntent::StoppedDisabled
+        };
+        let (active, enabled) = rotation_units().unwrap();
+        assert_eq!(PriorIntent::from_unit(&active, &enabled), Ok(prior_intent));
+        let result = if scenario == "recovered" {
+            {
+                let _lease = manager_lease().unwrap();
+                IntentStore::installed()
+                    .unwrap()
+                    .create(prior_intent)
+                    .unwrap();
+                rotation_quiesce().unwrap();
+                let mut candidate = zeroize::Zeroizing::new(candidate.to_vec());
+                let mut transaction = ManagedCredentialRotation::begin(&mut candidate).unwrap();
+                transaction.publish().unwrap();
+                // Simulate process-state loss after publication, before provider confirmation.
+                drop(transaction);
+            }
+            assert!(require_no_rotation().is_err());
+            recover_authorized(principal).unwrap()
+        } else {
+            rotate_authorized(principal, zeroize::Zeroizing::new(candidate.to_vec())).unwrap()
+        };
+        assert_eq!(result, expected);
+        let final_key = zeroize::Zeroizing::new(std::fs::read(KEY).unwrap());
+        let expected_key = if expected == RotationOutcome::ConfirmedRemoteUnverified {
+            candidate
+        } else {
+            prior
+        };
+        assert!(
+            final_key.as_slice() == expected_key,
+            "synthetic transaction key mismatch"
+        );
+        let (active, enabled) = rotation_units().unwrap();
+        assert_eq!(PriorIntent::from_unit(&active, &enabled), Ok(prior_intent));
+        assert!(require_no_rotation().is_ok());
+        assert_eq!(
+            inspect_managed_credential(),
+            Ok(ManagedCredentialState::Clean)
+        );
+    }
 
     #[test]
     fn service_actions_require_known_stable_registration() {

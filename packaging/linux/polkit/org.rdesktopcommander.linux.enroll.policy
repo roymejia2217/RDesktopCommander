@@ -58,4 +58,26 @@
     <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">--restart</annotate>
   </action>
+  <action id="org.rdesktopcommander.linux.rotate">
+    <description>Replace the RDesktopCommander runtime API key</description>
+    <message>Authentication is required to replace and validate the protected runtime API key.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--rotate</annotate>
+  </action>
+  <action id="org.rdesktopcommander.linux.recover">
+    <description>Recover the RDesktopCommander credential transaction</description>
+    <message>Authentication is required to recover an interrupted credential replacement.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--recover</annotate>
+  </action>
 </policyconfig>

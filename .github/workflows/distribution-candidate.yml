@@ -705,12 +705,17 @@ jobs:
           export JDC_MANAGED_TUNNEL_ACCEPTANCE=1
           export JDC_ACCEPTANCE_SOURCE_ROOT="$GITHUB_WORKSPACE"
           export JDC_ACCEPTANCE_DEB="$deb"
+          rustup toolchain install 1.91.1 --profile minimal
+          binary="$(cargo +1.91.1 test --locked --manifest-path native/tunnel-local-rotation/Cargo.toml --lib --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable')"
+          test -x "$binary"
+          export JDC_ROTATION_TEST_BINARY="$RUNNER_TEMP/rdc-rotation-service-fixture"
+          install -m 0755 "$binary" "$JDC_ROTATION_TEST_BINARY"
           export GOTOOLCHAIN=local
           (
             cd "$upstream"
-            go test -mod=readonly -count=1 -timeout=6m -json ./testsupport/jdcmanagedacceptance
+            go test -mod=readonly -count=1 -timeout=9m -json ./testsupport/jdcmanagedacceptance
           ) | tee "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
-          jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and any(.[]; .Action == "pass" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip") and any(.[]; .Action == "output" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip" and (.Output | contains("RDC_SPLIT_INSTALLED_PACKAGE_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE"))) and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and any(.[]; .Action == "pass" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip") and any(.[]; .Action == "output" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip" and (.Output | contains("RDC_SPLIT_INSTALLED_PACKAGE_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE"))) and any(.[]; .Action == "output" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip" and (.Output | contains("RDC_SPLIT_ROTATION_ACCEPTANCE_PASS_NONRELEASE"))) and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
           # Exercise removal of real local registration, synthetic protected
           # credential and dedicated state, not only an unused package.
           envelope=/etc/rdc/tunnel
