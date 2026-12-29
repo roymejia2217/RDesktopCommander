@@ -2,14 +2,21 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::sync::{Mutex, MutexGuard};
 use tempfile::TempDir;
 use tunnel_local_rotation::{recover_local_file, LocalFileRotation, RecoveryOutcome};
 
 const OLD: &[u8] = b"synthetic-old-runtime-token";
 const NEW: &[u8] = b"synthetic-new-runtime-token";
-struct Fixture(TempDir);
+// These fixtures spawn child processes while holding real kernel file locks.
+// A concurrent fork may transiently inherit another test's CLOEXEC file
+// descriptor until exec, keeping an otherwise dropped lease alive. Isolate
+// independent fixtures while retaining actual child-process contention tests.
+static FIXTURE_SCOPE: Mutex<()> = Mutex::new(());
+struct Fixture(TempDir, #[allow(dead_code)] MutexGuard<'static, ()>);
 impl Fixture {
     fn new() -> Self {
+        let scope = FIXTURE_SCOPE.lock().unwrap_or_else(|err| err.into_inner());
         let dir = tempfile::Builder::new()
             .prefix("jdc-local-rotation-")
             .tempdir()
@@ -23,7 +30,7 @@ impl Fixture {
             .unwrap();
         f.write_all(OLD).unwrap();
         f.sync_all().unwrap();
-        Self(dir)
+        Self(dir, scope)
     }
     fn path(&self) -> std::path::PathBuf {
         self.0.path().join("runtime.key")

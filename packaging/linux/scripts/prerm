@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+# Never invoke package code through a writable or redirected parent.
+trusted_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ "$(/usr/bin/stat -c '%u' -- "$1")" = 0 ] &&
+        mode=$(/usr/bin/stat -c '%a' -- "$1") &&
+        [ "$((0$mode & 022))" -eq 0 ]
+}
+require_trusted_dir() {
+    if ! trusted_dir "$1"; then
+        printf 'RDC: unsafe installation directory: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+require_trusted_helper() {
+    require_trusted_dir /
+    require_trusted_dir /opt
+    require_trusted_dir /opt/r-desktop-commander
+    helper=/opt/r-desktop-commander/rdc-linux-enrollment
+    if ! [ -f "$helper" ] || [ -L "$helper" ] ||
+        ! [ -x "$helper" ] ||
+        ! [ "$(/usr/bin/stat -c '%u' -- "$helper")" = 0 ]; then
+        echo 'RDC: unsafe enrollment helper.' >&2
+        exit 1
+    fi
+    mode=$(/usr/bin/stat -c '%a' -- "$helper")
+    if [ "$((0$mode & 022))" -ne 0 ]; then
+        echo 'RDC: unsafe enrollment helper permissions.' >&2
+        exit 1
+    fi
+}
+case "${1:-}" in
+    remove|deconfigure|upgrade)
+        if [ -d /run/systemd/system ]; then
+            require_trusted_helper
+            case "$1" in
+                upgrade) /opt/r-desktop-commander/rdc-linux-enrollment --package-quiesce ;;
+                *) /opt/r-desktop-commander/rdc-linux-enrollment --package-remove ;;
+            esac
+        elif [ -e /etc/rdc/tunnel ] || [ -e /etc/systemd/system/rdc-mcp-relay@.service.d ] || [ -e /var/lib/rdc-split-tunnel ]; then
+            echo 'RDC configured lifecycle requires the systemd manager.' >&2
+            exit 1
+        fi
+        ;;
+esac

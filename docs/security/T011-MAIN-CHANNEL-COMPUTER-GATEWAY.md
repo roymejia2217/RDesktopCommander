@@ -8,11 +8,14 @@ different channel does not, by itself, extend the existing app's tool catalog.
 ## Implemented integration boundary
 
 `createMainChannelJdcServerFactory(gateway)` composes the ordinary Desktop
-Commander MCP catalog with two **additional** scoped tools:
-`computer_inspect_scoped` and `computer_interact`. The existing read-only
+Commander MCP catalog with three **additional** tools:
+`computer_inspect_scoped`, `computer_interact`, and `computer_session_stop`. The existing read-only
 `computer_inspect` stays unchanged and cannot provide native action snapshots.
 `computer_interact` requires an issued session's snapshot and semantic element
 reference; it never accepts coordinates or general key injection.
+`computer_session_stop` is a revocation-only operation: it cannot start, enroll or
+renew a native session. Its closure verdict is bounded and cannot turn an
+unverified native shutdown into success.
 
 `createMainChannelComputerGateway()` is a startup-only capability owner.
 No MCP method or request metadata can admit, replace or revive a native lease.
@@ -43,9 +46,17 @@ an independently issued, authenticated and revocable
 disclosing the protected mTLS private key to that process and without allowing
 a same-user process to impersonate the native issuer. The secure transition
 must bind the true Windows OS identity, exact running process and session,
-approved window, consent, failure/STOP and the single shared main-channel
-lifetime. A plain current-user named pipe, environment flag, caller-provided
+the approved **scope** (legacy selected-window RDI1 or separately enrolled
+desktop-wide RDI2), failure/STOP and the single shared main-channel lifetime. A plain current-user named pipe, environment flag, caller-provided
 port or service-side legacy shell proxy is not sufficient.
+
+## Persistent unattended owner authority — separate release contract
+
+The approved owner requirement in [issue #410](https://github.com/roymejia2217/RDesktopCommander/issues/410) supersedes per-window human prompts for an explicitly enrolled unattended installation. Installing a runtime or seeing a tool in the MCP catalog is never itself proof of enrollment. Existing selected-window `RDI1` installations must **not** silently gain `RDI2` authority during an upgrade.
+
+The independently issued Windows worker already decodes `RDI2` as a distinct 28-byte desktop-wide lease (all selected-process fields zero; finite lifetime). A source-level UIA3 test also proves cross-application interaction with such an issued lease. **Neither establishes remote authorization.** The release path must bind a native machine-private, durable one-time owner opt-in, an authenticated and revocable paired owner/client identity, eligible active interactive WTS logon, service-issued `RDI2` receipt and exact retirement. Remote BEGIN/RESUME must fail closed on absent/expired/revoked identity or unsupported Windows session; legacy WTS selection is not reused as an undocumented remote bypass.
+
+The protected channel must be usable from the approved connected ChatGPT account/device without requiring a new decision on the host for each application, while leaving secure desktop, UAC elevation, locked/absent sessions and other OS boundaries outside its authority. Receipt-scoped STOP, upgrade migrations and full uninstall must retire both the granted session and persistent enrollment; no user-held credential or private key may be exported in CI artifacts. Only the independently approved disposable Windows lab can establish end-to-end production acceptance of that chain.
 
 ## Default stdio discovery without authority — independently tested
 

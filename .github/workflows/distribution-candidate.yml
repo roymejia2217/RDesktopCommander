@@ -96,7 +96,7 @@ jobs:
       # Match the serial policy of verify:push for bounded OS process probes.
       # Do not let parallel test files contend for PowerShell startup.
       - name: Run distribution security tests
-        run: node --test --test-concurrency=1 test/distribution-candidate.test.js test/test-native-portable-gate.js test/test-no-napi-portable-gate.cjs test/test-tunnel-client-release.js test/test-installer-packaging.js test/test-windows-operator-ui-bundle.js test/test-windows-protected-installation.js
+        run: node --test --test-concurrency=1 test/distribution-candidate.test.js test/test-native-portable-gate.js test/test-no-napi-portable-gate.cjs test/test-tunnel-client-release.js test/test-installer-packaging.js test/test-windows-operator-ui-bundle.js test/test-windows-protected-installation.js test/test-brand-assets.js
 
       - name: Keep only locked runtime dependencies
         run: npm prune --omit=dev --ignore-scripts --no-audit --no-fund
@@ -335,6 +335,25 @@ jobs:
           name: UNPUBLISHED-jdc-operator-ui-linux-x64
           path: ${{ runner.temp }}/jdc-operator-ui-linux
 
+      - name: Require immutable Linux enrollment authority identity
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        env:
+          RDC_ENROLLMENT_ARTIFACT_ID: ${{ needs.linux-operator-ui.outputs.enrollment_artifact_id }}
+          RDC_ENROLLMENT_SHA256: ${{ needs.linux-operator-ui.outputs.enrollment_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$RDC_ENROLLMENT_ARTIFACT_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$RDC_ENROLLMENT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+
+      - name: Download exact Linux enrollment authority
+        if: matrix.target == 'linux-x64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.linux-operator-ui.outputs.enrollment_artifact_id }}
+          path: ${{ runner.temp }}/rdc-linux-enrollment
+          merge-multiple: true
+
       - name: Require immutable native interaction artifact identity
         id: interaction_payload_preflight
         if: matrix.target == 'win32-x64'
@@ -404,6 +423,12 @@ jobs:
           & $compiler /Qp /DJDC_PROTECTED_INSTALL 'packaging/windows/RDesktopCommander.iss'
           if ($LASTEXITCODE -ne 0) { throw 'Protected Inno Setup compilation failed' }
 
+      - name: Install pinned .NET SDK for installed egui UIA3 acceptance
+        if: matrix.target == 'win32-x64'
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Verify Windows installer install and uninstall
         id: windows_installer_acceptance
         if: matrix.target == 'win32-x64'
@@ -418,6 +443,19 @@ jobs:
             -ProtectedInstallerPath $protectedSetup -InteractionWorkerSha256 $env:JDC_INTERACTION_WORKER_SHA256 -InteractionPayloadManifestSha256 $env:JDC_INTERACTION_PAYLOAD_MANIFEST_SHA256
           if ($LASTEXITCODE -ne 0) { throw 'E_INSTALLER_ISOLATED_ACCEPTANCE_FAILED' }
 
+      - name: Preserve installed egui UIA3 acceptance report
+        id: egui_installed_uia3_evidence
+        if: always() && matrix.target == 'win32-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: egui-installed-uia3-win32-x64
+          path: |-
+            companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-installed-uia3.trx
+            companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/egui-managed-uia3.trx
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
+
       - name: Build nFPM Debian installer candidate
         if: matrix.target == 'linux-x64'
         shell: bash
@@ -426,9 +464,20 @@ jobs:
           JDC_INSTALLER_OUTPUT: ${{ runner.temp }}/jdc-installer-output
           JDC_TUNNEL_CLIENT_SOURCE: ${{ runner.temp }}/jdc-official-tunnel-client
           JDC_OPERATOR_UI_SOURCE: ${{ runner.temp }}/jdc-operator-ui-linux
+          RDC_ENROLLMENT_SHA256: ${{ needs.linux-operator-ui.outputs.enrollment_sha256 }}
         run: |
           set -euo pipefail
           node scripts/operator-ui-bundle.mjs verify "$JDC_OPERATOR_UI_SOURCE" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
+          test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"
+          JDC_ENROLLMENT_HELPER_SOURCE="$(realpath -e "$RUNNER_TEMP/rdc-linux-enrollment/rdc-linux-enrollment")"
+          expected_sha="$RDC_ENROLLMENT_SHA256"
+          [[ "$expected_sha" =~ ^[a-f0-9]{64}$ ]]
+          echo "$expected_sha  $JDC_ENROLLMENT_HELPER_SOURCE" | sha256sum --check --status
+          chmod 0755 "$JDC_ENROLLMENT_HELPER_SOURCE"
+          export JDC_ENROLLMENT_HELPER_SOURCE
+          test -x "$JDC_ENROLLMENT_HELPER_SOURCE"
+          umask 022
+          sh packaging/linux/normalize-stage-permissions.sh "$JDC_INSTALLER_SOURCE" "$JDC_TUNNEL_CLIENT_SOURCE" "$JDC_OPERATOR_UI_SOURCE"
           JDC_INSTALLER_VERSION="$(node -p "require('./package.json').version")"
           export JDC_INSTALLER_VERSION
           mkdir -p "$RUNNER_TEMP/nfpm-2.48.0" "$JDC_INSTALLER_OUTPUT"
@@ -441,6 +490,7 @@ jobs:
           "$RUNNER_TEMP/nfpm-2.48.0/nfpm" package --config packaging/linux/nfpm.yaml \
             --packager deb \
             --target "$JDC_INSTALLER_OUTPUT/UNPUBLISHED-jdc-installer-linux-x64.deb"
+          dpkg-deb --fsys-tarfile "$JDC_INSTALLER_OUTPUT/UNPUBLISHED-jdc-installer-linux-x64.deb" | python3 packaging/linux/verify-deb-custody.py
 
       - name: Set up pinned Go for upstream tunnel acceptance
         if: matrix.target == 'linux-x64'
@@ -493,11 +543,19 @@ jobs:
               exit 1
             fi
           }
-          if dpkg-deb --ctrl-tarfile "$deb" | tar -tf - |
-            grep -E '(^|/)(preinst|postinst|prerm|postrm)$'; then
-            echo 'Debian package has unreviewed maintainer hooks' >&2
-            exit 1
-          fi
+          # Exactly the audited package hooks are allowed; no generated or
+          # extra maintainer script may execute as root.
+          controls="$RUNNER_TEMP/rdc-deb-control"
+          test ! -e "$controls"
+          dpkg-deb -e "$deb" "$controls"
+          for hook in preinst postinst prerm postrm; do
+            if ! cmp "packaging/linux/scripts/$hook" "$controls/$hook"; then
+              echo 'Debian package has unreviewed maintainer hooks' >&2
+              exit 1
+            fi
+            test -x "$controls/$hook"
+            sh -n "$controls/$hook"
+          done
           assert_no_linux_package_process() {
             for proc in /proc/[0-9]*/exe; do
               exe="$(readlink "$proc" 2>/dev/null || true)"
@@ -515,7 +573,64 @@ jobs:
           dpkg-deb --contents "$deb" | grep -F '/usr/bin/jdc' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/opt/r-desktop-commander/jdc-tunnel-operator-ui' >/dev/null
           dpkg-deb --contents "$deb" | grep -F '/usr/share/applications/jdc-tunnel-operator.desktop' >/dev/null
-          sudo dpkg -i "$deb"
+          dpkg-deb --contents "$deb" | grep -F '/usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg' >/dev/null
+          if getent passwd rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider passwd identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          if getent group rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider group identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          test ! -e /etc/rdc/tunnel
+          test ! -e /run/rdc-package-transition
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkexec
+          # GitHub-hosted Ubuntu images may deliberately make /opt 0777.
+          # Never change user machines or weaken RDC's installed custody.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /opt && test ! -L /opt
+          test "$(stat -c '%u' /opt)" = 0
+          test ! -e /opt/r-desktop-commander && test ! -L /opt/r-desktop-commander
+          opt_mode="$(stat -c '%a' /opt)"
+          if (( 8#$opt_mode & 022 )); then
+            # Prove the real package preinst denies the unsafe host first.
+            if sudo sh "$controls/preinst" install; then
+              echo 'Unsafe /opt unexpectedly admitted' >&2
+              exit 1
+            fi
+            sudo chmod go-w /opt
+          fi
+          sudo sh "$controls/preinst" install
+          if ! sudo dpkg -i "$deb"; then
+            # Disposable runner: bounded package paths and unit metadata only.
+            namei -l /opt/r-desktop-commander/rdc-linux-enrollment /opt/r-desktop-commander/runtime/node /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/sysusers.d/rdc-tunnel-provider.conf /run || true
+            for unit in rdc-split-tunnel.service rdc-split-health.service rdc-split-health.timer; do
+              systemctl show "$unit" --property=FragmentPath,DropInPaths,LoadState,ActiveState,UnitFileState --all --no-pager || true
+            done
+            exit 1
+          fi
+          test -x /opt/r-desktop-commander/rdc-linux-enrollment
+          cmp "$RUNNER_TEMP/rdc-linux-enrollment/rdc-linux-enrollment" /opt/r-desktop-commander/rdc-linux-enrollment
+          test -z "$(find /opt/r-desktop-commander -xdev \( ! -user root -o -perm /022 \) -print -quit)"
+          test "$(stat -c '%u:%a' /opt/r-desktop-commander/rdc-linux-enrollment)" = '0:755'
+          if /opt/r-desktop-commander/rdc-linux-enrollment --enroll </dev/null; then
+            echo 'Ordinary user unexpectedly authorized enrollment' >&2
+            exit 1
+          fi
+          test ! -e /etc/rdc/tunnel
+          for unit in rdc-split-tunnel.service rdc-split-health.service rdc-split-health.timer rdc-mcp-relay.socket rdc-mcp-relay@.service; do
+            cmp "packaging/linux/systemd/$unit" "/usr/lib/systemd/system/$unit"
+          done
+          cmp packaging/linux/sysusers.d/rdc-tunnel-provider.conf /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          cmp packaging/linux/polkit/org.rdesktopcommander.linux.enroll.policy /usr/share/polkit-1/actions/org.rdesktopcommander.linux.enroll.policy
           assert_linux_host_boundary
           assert_no_linux_package_process
           test -x /opt/r-desktop-commander/runtime/node
@@ -540,8 +655,41 @@ jobs:
           test -x /opt/r-desktop-commander/jdc-tunnel-operator-ui
           test -f /opt/r-desktop-commander/operator-ui-manifest.json
           test -f /usr/share/applications/jdc-tunnel-operator.desktop
+          grep -Fx 'Icon=jdc-tunnel-operator' /usr/share/applications/jdc-tunnel-operator.desktop
+          cmp branding/exports/svg/rdc-app-icon.svg /usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg
           node scripts/operator-ui-bundle.mjs verify-installed /opt/r-desktop-commander "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
           /opt/r-desktop-commander/jdc-tunnel-operator-ui --check-installation
+          # First-run profile of the installed build must be consumable by
+          # the exact bundled upstream client. Doctor is local preflight, not
+          # proof of OpenAI authentication; never use actual credentials here.
+          /opt/r-desktop-commander/runtime/node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { mkdtemp, lstat, rm, writeFile } from 'node:fs/promises';
+          import { publishFirstRunProfile, FIRST_RUN_PROFILE } from '/opt/r-desktop-commander/dist/platform/linux/tunnel-first-run-profile.js';
+          const home = await mkdtemp('/tmp/rdc-installed-profile-');
+          try {
+            const paths = await publishFirstRunProfile(home, 'tunnel_00000000000000000000000000000000');
+            await writeFile(paths.key, 'synthetic-fixture-not-a-real-key', { flag: 'wx', mode: 0o600 });
+            assert.equal((await lstat(paths.key)).mode & 0o777, 0o600);
+            const output = execFileSync('/opt/r-desktop-commander/tools/tunnel-client/tunnel-client',
+              ['doctor', '--profile-dir', paths.directory, '--profile', FIRST_RUN_PROFILE, '--explain'],
+              { encoding: 'utf8', timeout: 15000, maxBuffer: 65536 });
+            assert.match(output, /RESULT\s+ok/);
+            console.log('Installed first-run profile and official client doctor: PASS (synthetic credential, no remote authentication)');
+          } finally {
+            await rm(home, { recursive: true, force: true });
+          }
+          NODE
+          # The reviewed split-principal units are installed but never started
+          # until local enrollment. Validate their exact package definitions.
+          systemd-sysusers --dry-run /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          systemd-analyze verify /usr/lib/systemd/system/rdc-split-health.service /usr/lib/systemd/system/rdc-split-health.timer /usr/lib/systemd/system/rdc-split-tunnel.service /usr/lib/systemd/system/rdc-mcp-relay.socket /usr/lib/systemd/system/rdc-mcp-relay@.service
+          # Installed split-principal transport proof; fixture only. The script
+          # provisions disposable users and removes the socket before the
+          # separate official-client managed host acceptance begins.
+          bash -n test/security/linux-split-relay-acceptance.sh
+          bash test/security/linux-split-relay-acceptance.sh
           # Exercise the real installed tunnel-client using the upstream
           # version-matched control-plane fixture. Only synthetic credentials.
           test "${RUNNER_ENVIRONMENT:-}" = github-hosted
@@ -553,15 +701,37 @@ jobs:
           git -C "$upstream" checkout --detach FETCH_HEAD
           test "$(git -C "$upstream" rev-parse HEAD)" = 714f2d67844b660af25754f1d19b0360b346b13b
           mkdir "$upstream/testsupport/jdcmanagedacceptance"
-          cp test/security/managed_tunnel_plane_test.go test/security/managed_tunnel_e2e_test.go "$upstream/testsupport/jdcmanagedacceptance/"
+          cp test/security/managed_tunnel_plane_test.go test/security/managed_tunnel_e2e_test.go test/security/split_tunnel_e2e_test.go "$upstream/testsupport/jdcmanagedacceptance/"
           export JDC_MANAGED_TUNNEL_ACCEPTANCE=1
           export JDC_ACCEPTANCE_SOURCE_ROOT="$GITHUB_WORKSPACE"
+          export JDC_ACCEPTANCE_DEB="$deb"
           export GOTOOLCHAIN=local
           (
             cd "$upstream"
-            go test -mod=readonly -count=1 -timeout=4m -json ./testsupport/jdcmanagedacceptance
+            go test -mod=readonly -count=1 -timeout=6m -json ./testsupport/jdcmanagedacceptance
           ) | tee "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
-          jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestManagedOfficialTunnelDeniesWithoutBroker") and any(.[]; .Action == "pass" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip") and any(.[]; .Action == "output" and .Test == "TestSplitOfficialTunnelDesktopRoundTrip" and (.Output | contains("RDC_SPLIT_INSTALLED_PACKAGE_REINSTALL_PRESERVES_ENROLLMENT_PASS_NONRELEASE"))) and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/jdc-managed-tunnel-acceptance.jsonl"
+          # Exercise removal of real local registration, synthetic protected
+          # credential and dedicated state, not only an unused package.
+          envelope=/etc/rdc/tunnel
+          policy=/etc/systemd/system/rdc-mcp-relay@.service.d
+          test ! -e "$envelope"
+          test ! -e "$policy"
+          sudo systemd-sysusers /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          sudo install -d -m 0755 /etc/rdc "$envelope" "$envelope/profiles" "$policy"
+          sudo install -d -m 0700 "$envelope/private"
+          sudo install -m 0600 /dev/null "$envelope/private/control-plane-api-key"
+          sudo install -m 0600 /dev/null "$envelope/private/.jdc-rot-lock"
+          printf 'synthetic-package-removal-fixture' | sudo tee "$envelope/private/control-plane-api-key" >/dev/null
+          sudo install -m 0644 /dev/null "$envelope/profiles/rdc-managed.yaml"
+          printf 'config_version: 1\n' | sudo tee "$envelope/profiles/rdc-managed.yaml" >/dev/null
+          sudo install -m 0644 /dev/null "$policy/10-rdc-desktop.conf"
+          printf '[Service]\nUser=%s\nGroup=%s\nExecCondition=\n' "$(id -u)" "$(id -g)" | sudo tee "$policy/10-rdc-desktop.conf" >/dev/null
+          sudo install -d -m 0700 -o rdc-tunnel-provider -g rdc-tunnel-provider /var/lib/rdc-split-tunnel
+          sudo -u rdc-tunnel-provider touch /var/lib/rdc-split-tunnel/synthetic-state
+          sudo systemctl daemon-reload
+          sudo systemctl start rdc-mcp-relay.socket
+          sudo systemctl is-active --quiet rdc-mcp-relay.socket
           sudo dpkg -r r-desktop-commander
           sudo dpkg --purge r-desktop-commander
           if dpkg-query -W r-desktop-commander >/dev/null 2>&1; then
@@ -574,10 +744,37 @@ jobs:
           fi
           assert_linux_host_boundary
           assert_no_linux_package_process
+          if getent passwd rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider passwd identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          if getent group rdc-tunnel-provider >/dev/null; then
+            echo "Unexpected provider group identity" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          test ! -e /etc/rdc/tunnel
+          test ! -e /etc/systemd/system/rdc-mcp-relay@.service.d
+          test ! -e /var/lib/rdc-split-tunnel
+          test ! -e /run/rdc-split-health
+          test ! -e /run/rdc-mcp-relay
+          test ! -e /run/rdc-package-transition
+          test ! -e /run/rdc-enrollment-operation.lock
+          test ! -e /usr/lib/systemd/system/rdc-split-health.timer
+          test ! -e /usr/lib/systemd/system/rdc-split-health.service
+          test ! -e /usr/lib/systemd/system/rdc-split-tunnel.service
+          test ! -e /usr/lib/systemd/system/rdc-mcp-relay.socket
+          test ! -e /usr/lib/systemd/system/rdc-mcp-relay@.service
+          test ! -e /usr/lib/sysusers.d/rdc-tunnel-provider.conf
+          test ! -e /usr/share/polkit-1/actions/org.rdesktopcommander.linux.enroll.policy
           test ! -e /usr/bin/jdc
           test ! -e /opt/r-desktop-commander/jdc-tunnel-operator-ui
           test ! -e /opt/r-desktop-commander/operator-ui-manifest.json
           test ! -e /usr/share/applications/jdc-tunnel-operator.desktop
+          test ! -e /usr/share/icons/hicolor/scalable/apps/jdc-tunnel-operator.svg
 
       - name: Retain unpublished installer candidates
         id: installer_artifact_upload

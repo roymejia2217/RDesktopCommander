@@ -64,6 +64,7 @@ function makeDevice({ claimResults = [] } = {}) {
     },
   };
   device.remoteChannel = {
+    captureCallAdmission: () => () => true,
     // Default: a confirmed claim. Tests override this to model rejection.
     markCallExecuting: async () => (claims.length ? claims.shift() : true),
     updateCallResult: async () => 'confirmed',
@@ -253,6 +254,8 @@ await test('a lost DB claim (another process won) skips execution', async () => 
 await test('only a verified internal doorbell delivery can reuse its DB claim', async () => {
   const { device, executed } = makeDevice();
   const rc = new RemoteChannel();
+  rc.client = {};
+  rc.deviceId = DEVICE_ID;
   let dbClaims = 0;
   rc.markCallExecuting = async () => { dbClaims++; return false; };
   rc.updateCallResult = async () => 'confirmed';

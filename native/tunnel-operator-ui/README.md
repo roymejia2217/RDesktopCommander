@@ -1,6 +1,6 @@
 # JDC Native Local Tunnel Operator (development acceptance)
 
-This is the **cross-platform read-only UI candidate**, not a signed production
+This is the **cross-platform settings UI candidate**, not a signed production
 release or an authorization primitive. The parent task is #270, with final
 acceptance owned by #248; #124/#139/#148 and Linux #150 remain open gates.
 
@@ -16,7 +16,7 @@ cargo +1.95.0 fmt --all -- --check
 cargo +1.95.0 build --locked
 ```
 
-## Read-only runtime contract
+## Tunnel diagnostics and Windows Computer Use setup
 
 The UI executable must be installed at a **fixed package root** next to
 `runtime/node.exe` on Windows (on Linux: `runtime/node`) and `dist/index.js`.
@@ -28,17 +28,91 @@ Displayed fields require exact platform-bound contracts:
 `tunnel_operator_linux_overview_v1` on Linux with `serviceRegistration`.
 Cross-platform field substitution, unknown data and invented remote success
 are rejected before the GUI displays any evidence.
-There is no automatic status polling. The operator clicks **Refresh
-observation**; the UI shows the backend observation timestamp and a separate
-local receive age. A missing, invalid, stale or conflicting observation must
-remain UNKNOWN, not become Healthy. MCP initialization, tool discovery,
-control-plane status, and genuine remote ChatGPT delivery are distinct.
+On Linux, the installed Settings window refreshes the bounded, local-only
+status observation every five seconds while a tunnel view is open. No
+overlapping observation is allowed, and a transient failure can recover on
+the next interval; this neither contacts OpenAI directly nor changes service
+state. On Windows, manual Refresh remains available. Diagnostics shows the backend
+observation timestamp and observation age; the Tunnel screen prioritizes
+current local status and the applicable next action. Missing, invalid, stale or
+conflicting observations must remain unverified.
 
-**Unavailable controls:** no Start, Stop, Restart, Rotate, credential entry,
-profile editing or alternate backend executable chooser. Enabling any of these
-requires independent interactive-operator authentication and native Windows/
-Linux installed task/profile/file custody, durable generation fencing, crash
-recovery, remote authentication and complete adversarial tests.
+Linux presents **Connected locally** only when the current service-bound health
+snapshot reports readiness and a recent successful control-plane poll. A
+successful request to the configured ChatGPT connector independently proves
+remote delivery; local readiness does not. The underlying read-only contract
+continues to report remote delivery as not observed. A confirmed fault or
+stale observation takes priority over any historical enrollment success.
+
+**Tunnel controls:** the tunnel page is read-only. It cannot start, stop,
+rotate credentials or modify the connected MCP runtime.
+
+**Connection setup (Linux Debian candidate):** install the package, launch
+RDesktopCommander, use the fixed official links to obtain a tunnel ID and
+runtime key, enter both once, and select Connect. The installed enrollment
+authority obtains local administrator approval through Polkit and configures
+the protected systemd services. The provider runs under its dedicated service
+identity; the desktop MCP process remains under the selected desktop user.
+No long-running terminal, Node installation, or manual service command is
+required for this supported path. After enrollment, the key field is removed
+from the form; closing Settings does not stop the tunnel. Use Diagnostics for
+service faults rather than repeatedly replacing credentials. Disconnect is an
+explicit, confirmed operation removing the local credential, not revoking the
+key at OpenAI. Windows credential entry remains governed separately.
+
+A Linux package candidate was installed through the graphical package
+manager on Mint and enrolled through Settings. Actual remote MCP tool
+execution was observed after the previous foreground tunnel had been closed.
+Hosted Linux acceptance also exercised installation, protected identities,
+official client/relay round trip and package removal using a synthetic
+provider. Physical Mint reboot persistence was verified on ad533f8; graphical
+reinstallation and reconnection without permission repair were verified on
+2cbf686. Neither proves release signing, assistive technology or final-head
+distribution acceptance.
+
+**Windows Computer Use:** the same egui window can inspect the fixed managed
+installation's local service state and request the native coordinator to
+prepare or remove its owned resources. An explicit UI confirmation precedes
+the standard Windows UAC dialog. Only the installed native coordinator performs
+the operation; the egui process never holds a protected credential or calls
+a native service grant endpoint. Its executable path is bound to the
+OS Program Files known folder and the managed install root. No arbitrary
+command line, user-selected executable, or shell is accepted.
+
+The status view is intentionally limited to service observations. A running
+service never proves desktop consent, a valid native lease or ChatGPT delivery.
+A local timeout has an unknown outcome and is never retried automatically.
+UAC rejection does not authorize a change. Interrupted setup and retirement
+remain subject to exact native ownership receipts, exclusive locking and
+fail-closed recovery. The managed installer owns complete uninstall cleanup.
+
+The present settings work does **not** implement native session request
+bootstrap or prove an interactive SDK action through ChatGPT. The full signed
+install, WTS consent, native action, revoke, uninstall and zero-residue gate
+remains mandatory before release.
+## Local appearance
+
+Appearance supports system, light and dark themes using the versioned RDC design tokens. Preferences are visual only, saved atomically in the current user's LocalAppData or XDG configuration directory under `RDesktopCommander/appearance-v1.json`. Reset removes only the preference file and cannot revoke a remote session. An invalid or unavailable preference falls back to the system theme with an explicit notice. Closing the egui window is not a runtime shutdown or revocation. Per-user preference cleanup during uninstall remains a separately governed acceptance item.
+
+## Native interface design
+
+The interface is an operational settings tool, not a marketing surface.
+Use the existing RDC tokens, native egui controls, deliberate spacing and
+a single primary reading path per page. Keep technical evidence in
+Diagnostics; do not imply verified remote delivery from local readiness.
+Keep enrollment links visible when needed, field labels persistent, and
+destructive actions explicit. Review light/dark and minimum/default window
+sizes; retain keyboard focus and the protected confirmation flow.
+
+Design references used for this refinement (development-only, not included
+in the runtime): Impeccable
+`4216d6b1d942f86182a098b63badabaff4019138` (Operate, Layout, Clarify,
+Craft Floor), UI/UX Pro Max `336a501bafa5d34c3d91f39b45d35636d410252b`,
+[GNOME HIG](https://developer.gnome.org/hig/) and
+[Windows design guidance](https://learn.microsoft.com/en-us/windows/apps/design/).
+The pinned egui_kittest dev dependency exercises the actual status view
+without the provider or a graphical desktop. It complements, not replaces,
+the existing installed Windows UIA and Linux acceptance gates.
 
 ## Acceptance remaining before a distributable user UI
 
@@ -53,9 +127,9 @@ recovery, remote authentication and complete adversarial tests.
 - Prove an actual Linux GUI desktop-session startup, keyboard interaction,
   application launcher usability and supported assistive technology. The
   headless `--check-installation` test does not establish these conditions.
-- Only after security review, build and test independently authorized
-  lifecycle and transactional one-shot credential recovery backend, then
-  enable the matching GUI controls.
+- Verify the managed Windows settings controls against the exact installed
+  native coordinator, real UAC approval, rollback, removal and owned-residue
+  checks. The settings UI must never issue a desktop authorization.
 
 Existing Windows installed runtime remains immutable. Never copy a test UI
 binary into the protected installed runtime or rotate live credentials during
@@ -106,7 +180,7 @@ round trip, installable packaging or Linux parity. Those remain release gates.
 
 The first exact-SHA GitHub Windows/Linux supply-chain audits failed legitimately:
 `epaint_default_fonts 0.37.0` combines MIT/Apache code with OFL-1.1 and
-Ubuntu-font-1.0 font licenses; `foldhash 0.2.0` uses Zlib; this local crate
+Ubuntu-font-1.0 font licenses; `foldhash 0.2.0` and the Linux clipboard dependency `foldhash 0.1.5` use Zlib; Windows clipboard dependencies `clipboard-win 5.4.3` and `error-code 3.4.0` use BSL-1.0; this local crate
 initially lacked the repository's MIT license declaration. These are
 corrected with the root MIT declaration and a **crate-local exact-version**
 `deny.toml` covering the actual allowed license terms; the repository's

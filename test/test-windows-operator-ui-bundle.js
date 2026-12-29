@@ -10,6 +10,17 @@ import {
 
 const sha = 'a'.repeat(40);
 
+test('Windows native clipboard licenses are included in the exact overlay', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/windows-operator-ui-bundle.yml', import.meta.url), 'utf8');
+  const policy = (await readFile(new URL('../native/tunnel-operator-ui/deny.toml', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  for (const [crate, version] of [['clipboard-win', '5.4.3'], ['error-code', '3.4.0']]) {
+    assert.ok(OPERATOR_UI_FILES.includes('licenses/operator-ui/' + crate + '-' + version + '/LICENSE'));
+    assert.ok(workflow.includes(crate + '-' + version));
+    assert.ok(policy.includes('name = "' + crate + '"\nversion = "=' + version + '"\nallow = ["BSL-1.0"]'));
+  }
+});
+
+
 test('unpublished operator workflows bind every checkout and artifact to the event commit', async () => {
   const candidateText = await readFile(
     new URL('../.github/workflows/distribution-candidate.yml', import.meta.url), 'utf8');
@@ -30,7 +41,7 @@ test('unpublished operator workflows bind every checkout and artifact to the eve
     const workflowText = await readFile(
       new URL('../.github/workflows/' + workflowFile, import.meta.url), 'utf8');
     const workflow = YAML.parse(workflowText);
-    assert.equal(workflow.on, 'workflow_call');
+    assert.ok(workflow.on === 'workflow_call' || Object.hasOwn(workflow.on, 'workflow_call'));
     assert.equal(workflow.permissions.contents, 'read');
     const job = workflow.jobs['native-gui'];
     assert.equal(Object.hasOwn(job, 'if'), false,
@@ -133,7 +144,7 @@ test('Windows installer uses only the reviewed UI overlay and an explicit GUI sh
   assert.match(iss, /Source: "\{#OperatorUiDir\}\\jdc-tunnel-operator-ui\.exe"/);
   assert.match(iss, /Source: "\{#OperatorUiDir\}\\operator-ui-manifest\.json"/);
   assert.match(iss, /Source: "\{#OperatorUiDir\}\\licenses\\\*"/);
-  assert.match(iss, /Name: "\{userprograms\}\\RDesktopCommander - Tunnel Operator"/);
+  assert.match(iss, /Name: "\{userprograms\}\\RDesktopCommander - Settings"/);
   assert.match(iss, /PrivilegesRequired=lowest/);
   assert.doesNotMatch(iss, /\[(Run|Registry|Services)\]/);
 });

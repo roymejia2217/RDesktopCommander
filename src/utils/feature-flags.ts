@@ -26,10 +26,9 @@ class FeatureFlagManager {
     const configDir = path.dirname(CONFIG_FILE);
     this.cachePath = path.join(configDir, 'feature-flags.json');
     
-    // Use production flags (v2 supports weighted variants)
-    this.flagUrl = process.env.DC_FLAG_URL || 
-      'https://desktopcommander.app/flags/v2/production.json';
-    
+    // RDC uses local defaults; only an explicit endpoint enables refresh.
+    this.flagUrl = process.env.DC_FLAG_URL || '';
+
     // Set up promise for waiting on fresh fetch
     this.freshFetchPromise = new Promise((resolve) => {
       this.resolveFreshFetch = resolve;
@@ -44,6 +43,11 @@ class FeatureFlagManager {
       // Load from cache immediately (non-blocking)
       await this.loadFromCache();
       
+      // No upstream default: only explicitly supplied development endpoints.
+      if (!this.flagUrl) {
+        this.resolveFreshFetch?.();
+        return;
+      }
       // Fetch in background (don't block startup)
       this.fetchFlags().then(() => {
         // Signal that fresh flags are now available
@@ -163,6 +167,7 @@ class FeatureFlagManager {
    * Fetch flags from remote URL
    */
   private async fetchFlags(): Promise<void> {
+    if (!this.flagUrl) return;
     const FETCH_TIMEOUT_MS = 3000;
     const controller = new AbortController();
     const abortTimeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);

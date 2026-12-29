@@ -35,8 +35,10 @@
  *   npm run build && node test/test-remote-token-rotation-persisted.js
  */
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { MCPDevice } from '../dist/remote-device/device.js';
 
@@ -62,6 +64,7 @@ function makeFakeClient() {
     let currentSession = null;
     let authListener = null;
     const sessionDelays = [];
+    let nextSaveGate;
 
     return {
         auth: {
@@ -71,6 +74,12 @@ function makeFakeClient() {
             },
             getSession: async () => {
                 const snapshot = currentSession;
+                if (nextSaveGate) {
+                    const gate = nextSaveGate;
+                    nextSaveGate = undefined;
+                    gate.entered();
+                    await gate.released;
+                }
                 const delay = sessionDelays.shift() ?? 0;
                 if (delay) await sleep(delay);
                 return { data: { session: snapshot }, error: null };
@@ -83,6 +92,13 @@ function makeFakeClient() {
         realtime: { setAuth: () => { } },
 
         /** How long the NEXT save should take to read its session, in order. */
+        pauseNextSave() {
+            let entered, release;
+            const started = new Promise(resolve => { entered = resolve; });
+            const released = new Promise(resolve => { release = resolve; });
+            nextSaveGate = { entered, released };
+            return { started, release };
+        },
         delaySaves(...msPerSave) {
             sessionDelays.push(...msPerSave);
         },
@@ -101,10 +117,12 @@ function makeFakeClient() {
 }
 
 /** A device wired to a fake client and a throwaway config file. */
-async function makeDevice(configPath) {
+async function makeDevice(configPath, deviceId = DEVICE_ID) {
     const device = new MCPDevice();
-    device.deviceId = DEVICE_ID;
     device.configPath = configPath;
+    await device.loadPersistedConfig();
+    // Simulate the device ID returned by a successful authorization after loading.
+    device.deviceId = deviceId;
 
     const client = makeFakeClient();
     const rc = device.remoteChannel;
@@ -150,6 +168,8 @@ const tokenIs = (want) => (config) => config?.session?.refresh_token === want;
 let failures = 0;
 async function test(name, fn) {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'dc-661-'));
+    const signals = ['SIGINT', 'SIGTERM'];
+    const existingListeners = signals.map(signal => new Set(process.listeners(signal)));
     try {
         await fn(path.join(dir, 'device.json'));
         console.log(`✅ PASS  ${name}`);
@@ -157,6 +177,11 @@ async function test(name, fn) {
         failures++;
         console.error(`🔴 FAIL  ${name}\n     ${error.message}`);
     } finally {
+        for (const [index, signal] of signals.entries()) {
+            for (const listener of process.listeners(signal)) {
+                if (!existingListeners[index].has(listener)) process.removeListener(signal, listener);
+            }
+        }
         rmSync(dir, { recursive: true, force: true });
     }
 }
@@ -188,6 +213,7 @@ await test('a restart loads the rotated token, not the one the process started w
     const loaded = await restarted.loadPersistedConfig();
 
     assert.ok(loaded, 'the restart must find a persisted session');
+    assert.equal(restarted.deviceId, DEVICE_ID, 'the restart must restore the same authenticated device');
     assert.strictEqual(
         loaded.refresh_token, 'refresh-2',
         'the restart replays a spent refresh token, so GoTrue refuses it and the device demands browser authorization'
@@ -279,6 +305,90 @@ await test('a save with no session available does not wipe the token on disk', a
         'a save that finds no session writes session:null, replacing a usable token with nothing. ' +
         'Clearing is what clearPersistedConfig() is for'
     );
+});
+
+function logoutLocally(home) {
+    const output = execFileSync(process.execPath, [
+        fileURLToPath(new URL('../dist/index.js', import.meta.url)), 'remote', '--logout',
+    ], { env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home },
+        encoding: 'utf8', timeout: 15000 });
+    assert.match(output, /Logged out locally/);
+}
+
+await test('a successful local logout cannot be undone by an in-flight save or a later token rotation', async (configPath) => {
+    const home = path.dirname(configPath);
+    configPath = path.join(home, '.desktop-commander-device', 'device.json');
+    const { device, client } = await makeDevice(configPath);
+    assert.equal(readPersisted(configPath).session.refresh_token, 'refresh-1');
+    const gate = client.pauseNextSave();
+    const pending = device.savePersistedConfig();
+    await gate.started;
+    try {
+        logoutLocally(home);
+    } finally { gate.release(); }
+    await pending;
+    client.rotate('access-after-logout', 'refresh-after-logout');
+    await device.configWriteChain;
+    const config = existsSync(configPath) ? readPersisted(configPath) : null;
+    assert.equal(config?.session ?? null, null, 'a logged-out process must not re-persist local credentials');
+});
+
+await test('a newly authorized process may persist after logout but an old process cannot overwrite or clear it', async (configPath) => {
+    const home = path.dirname(configPath);
+    configPath = path.join(home, '.desktop-commander-device', 'device.json');
+    const stale = await makeDevice(configPath);
+    logoutLocally(home);
+    const tombstone = readPersisted(configPath);
+    assert.equal(tombstone.session, null);
+    assert.equal(tombstone.deviceId, undefined);
+    const freshDeviceId = 'device-fresh-after-logout';
+    const fresh = await makeDevice(configPath, freshDeviceId);
+    fresh.client.rotate('fresh-access', 'fresh-refresh');
+    await fresh.device.configWriteChain;
+    // The old process did not observe a new generation; it cannot retire it.
+    await stale.device.clearPersistedConfig();
+    stale.client.rotate('stale-access', 'stale-refresh');
+    await stale.device.configWriteChain;
+    const saved = readPersisted(configPath);
+    assert.equal(saved.session.refresh_token, 'fresh-refresh');
+    assert.equal(saved.deviceId, freshDeviceId, 'a stale process must not restore its previous device ID');
+    assert.equal(saved.generation, tombstone.generation);
+    const restarted = new MCPDevice();
+    restarted.configPath = configPath;
+    const restored = await restarted.loadPersistedConfig();
+    assert.equal(restarted.deviceId, freshDeviceId);
+    assert.equal(restored?.refresh_token, 'fresh-refresh');
+});
+
+await test('a token refresh first delivered after logout cannot recreate credentials', async (configPath) => {
+    const home = path.dirname(configPath);
+    configPath = path.join(home, '.desktop-commander-device', 'device.json');
+    const { device, client } = await makeDevice(configPath);
+    logoutLocally(home);
+    client.rotate('late-access', 'late-refresh');
+    await device.configWriteChain;
+    const config = readPersisted(configPath);
+    assert.equal(config.session, null);
+    assert.equal(config.deviceId, undefined);
+    const restarted = new MCPDevice();
+    restarted.configPath = configPath;
+    assert.equal(await restarted.loadPersistedConfig(), null);
+});
+
+await test('unreadable credential state is not overwritten until explicit logout resets it', async (configPath) => {
+    const home = path.dirname(configPath);
+    configPath = path.join(home, '.desktop-commander-device', 'device.json');
+    mkdirSync(path.dirname(configPath));
+    const invalid = '{invalid-config-fixture';
+    writeFileSync(configPath, invalid, { mode: 0o600 });
+    const stale = await makeDevice(configPath);
+    await stale.device.savePersistedConfig();
+    assert.equal(readFileSync(configPath, 'utf8'), invalid);
+    logoutLocally(home);
+    assert.deepEqual(Object.keys(readPersisted(configPath)).sort(), ['generation', 'session']);
+    const fresh = await makeDevice(configPath);
+    await fresh.device.savePersistedConfig();
+    assert.equal(readPersisted(configPath).session.refresh_token, 'refresh-1');
 });
 
 console.log(`\n${failures ? '🔴' : '✅'} remote token rotation persistence: ${failures} failing test(s).`);

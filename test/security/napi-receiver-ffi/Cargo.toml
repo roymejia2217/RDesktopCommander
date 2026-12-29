@@ -1,0 +1,16 @@
+[package]
+name = "jdc-napi-receiver-fixture"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
+napi-derive = "=3.8.0"
+
+[build-dependencies]
+napi-build = "=2.7.0"

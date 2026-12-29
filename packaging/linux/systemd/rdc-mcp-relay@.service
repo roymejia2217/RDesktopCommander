@@ -1,0 +1,22 @@
+# Root-owned RDC split-principal package template.
+# An independently authorized root provisioner selects the exact desktop
+# UID/GID and removes ExecCondition in a root-owned instance-policy drop-in.
+# Default configuration must never launch a remotely controlled desktop process.
+[Unit]
+Description=RDC local MCP relay connection
+
+[Service]
+Type=exec
+User=nobody
+ExecCondition=/usr/bin/false
+WorkingDirectory=~
+ExecStart=/opt/r-desktop-commander/runtime/node /opt/r-desktop-commander/dist/index.js --no-onboarding
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH CREDENTIALS_DIRECTORY
+NoNewPrivileges=yes
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=10s
+CollectMode=inactive-or-failed

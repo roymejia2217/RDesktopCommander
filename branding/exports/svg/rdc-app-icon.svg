@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256">
+  <title>rdc-app-icon</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="App_tile" data-name="App tile" d="M60 12 L196 12 C222.51 12 244 33.49 244 60 L244 196 C244 222.51 222.51 244 196 244 L60 244 C33.49 244 12 222.51 12 196 L12 60 C12 33.49 33.49 12 60 12 Z" fill="#14273a"/>
+    <path id="Local_endpoint" data-name="Local endpoint" d="M124 64 L78 64 C68.667 64 64 68.667 64 78 L64 138 C64 147.333 68.667 152 78 152 L108 152" fill="none" stroke="#f5f8fc" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+    <path id="Remote_endpoint" data-name="Remote endpoint" d="M132 192 L178 192 C187.333 192 192 187.333 192 178 L192 118 C192 108.667 187.333 104 178 104 L148 104" fill="none" stroke="#56dcc4" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+    <line id="Connection" x1="108" y1="152" x2="148" y2="104" fill="none" stroke="#56dcc4" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

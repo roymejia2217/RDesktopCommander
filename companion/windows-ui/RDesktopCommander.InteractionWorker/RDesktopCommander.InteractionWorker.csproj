@@ -26,6 +26,7 @@
     <Compile Include="../DesktopCommander.UiBridge/SemanticActionProtocol.cs" Link="SemanticActionProtocol.cs" />
     <Compile Include="../DesktopCommander.UiBridge/SemanticActionSession.cs" Link="SemanticActionSession.cs" />
     <Compile Include="../DesktopCommander.UiBridge/SemanticActionStream.cs" Link="SemanticActionStream.cs" />
+    <Compile Include="../DesktopCommander.UiBridge/SemanticDesktopActionOwner.cs" Link="SemanticDesktopActionOwner.cs" />
     <Compile Include="../DesktopCommander.UiBridge/SemanticWindowActionOwner.cs" Link="SemanticWindowActionOwner.cs" />
     <Compile Include="../DesktopCommander.UiBridge/UiSnapshotService.cs" Link="UiSnapshotService.cs" />
     <PackageReference Include="FlaUI.Core" Version="5.0.0" />

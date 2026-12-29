@@ -92,7 +92,7 @@ Run:
 npx @wonderwhy-er/desktop-commander@latest remote --logout
 ```
 
-This removes `~/.desktop-commander-device/device.json`. It does **not** revoke the device in the Remote MCP dashboard.
+This replaces the saved session in `~/.desktop-commander-device/device.json` with a non-secret logout generation and no credentials or device ID. A cooperating running process cannot restore its old saved credentials on a later refresh. Stop older runtime versions before logout; they do not participate in the local persistence protocol. This does **not** stop an already authenticated server session or revoke the device in the Remote MCP dashboard.
 
 For a completely clean authorization reset, revoke the device in the dashboard, log out locally, then start `remote` and pair again.
 

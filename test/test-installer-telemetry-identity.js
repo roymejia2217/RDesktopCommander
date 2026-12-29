@@ -10,9 +10,9 @@ const uuid = '3ec70451-500b-44d5-a052-6dd4b8399999';
 const secure = () => uuid;
 const entropyFailure = () => { throw new Error('secure RNG unavailable'); };
 
-test('setup only enables telemetry with a secure identifier', () => {
+test('setup never enables telemetry, even with a secure identifier', () => {
   assert.deepEqual(createTelemetryIdentity(secure), {
-    clientId: uuid, telemetryEnabled: true,
+    clientId: uuid, telemetryEnabled: false,
   });
   assert.deepEqual(createTelemetryIdentity(entropyFailure), {
     clientId: 'unknown', telemetryEnabled: false,
@@ -36,7 +36,7 @@ test('uninstall uses only a secure identifier when config is absent', async () =
     });
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
-test('uninstall preserves existing opt-in and disables it on RNG failure', async () => {
+test('uninstall never enables telemetry even for previously opted-in config', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jdc-uninstall-config-'));
   const configPath = path.join(dir, 'config.json');
   try {
@@ -44,12 +44,12 @@ test('uninstall preserves existing opt-in and disables it on RNG failure', async
       clientId: 'existing-private-identifier', telemetryEnabled: true,
     }));
     assert.deepEqual(await getConfigSettings({ configPath, generateId: entropyFailure }), {
-      clientId: 'existing-private-identifier', telemetryEnabled: true,
+      clientId: 'existing-private-identifier', telemetryEnabled: false,
     });
 
     await fs.writeFile(configPath, JSON.stringify({ telemetryEnabled: true }));
     assert.deepEqual(await getConfigSettings({ configPath, generateId: secure }), {
-      clientId: uuid, telemetryEnabled: true,
+      clientId: uuid, telemetryEnabled: false,
     });
     assert.deepEqual(await getConfigSettings({ configPath, generateId: entropyFailure }), {
       clientId: 'unknown', telemetryEnabled: false,

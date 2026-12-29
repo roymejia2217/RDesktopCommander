@@ -2,14 +2,14 @@
 
 import { ChannelUnreachableError, RemoteChannel, observeServerDate, type AuthSession } from './remote-channel.js';
 import { DeviceAuthenticator } from './device-authenticator.js';
-import { DesktopCommanderIntegration } from './desktop-commander-integration.js';
+import { DesktopCommanderIntegration, RemoteCallAdmissionRevokedError } from './desktop-commander-integration.js';
 import { fileURLToPath } from 'url';
 import os from 'os';
-import fs from 'fs/promises';
 import path from 'path';
 import { captureRemote } from '../utils/capture.js';
 import { createRemoteCallReceipt } from './remote-call-receipt.js';
 import { currentLocalRemoteCommand } from './local-cli-invocation.js';
+import { readDeviceConfig, saveDeviceConfig, clearDeviceConfig, type ConfigGeneration } from './credential-persistence.js';
 
 export interface MCPDeviceOptions {
     persistSession?: boolean;
@@ -43,6 +43,8 @@ export class MCPDevice {
     private isShuttingDown: boolean;
     private configPath: string;
     private persistSession: boolean;
+    // undefined means no successfully observed local persistence generation.
+    private configGeneration: ConfigGeneration | undefined;
     private desktop: DesktopCommanderIntegration;
     /**
      * Serialises config writes. Rotations are 45 minutes apart in normal
@@ -155,6 +157,7 @@ export class MCPDevice {
 
             // Load persisted configuration (deviceId, session)
             let session = await this.loadPersistedConfig();
+            let reauthGeneration: string | undefined;
 
             await captureRemote('remote_device_session_state', {
                 has_persisted_session: Boolean(session),
@@ -179,7 +182,7 @@ export class MCPDevice {
                         const persistedDevice = await this.findPersistedDeviceWithRetry(this.deviceId);
                         if (!persistedDevice) {
                             console.log(`   - ⚠️ Persisted device ${this.deviceId} was revoked or removed`);
-                            await this.clearPersistedConfig();
+                            reauthGeneration = await this.clearPersistedConfig();
                             this.deviceId = undefined;
                             session = null;
                         }
@@ -191,29 +194,32 @@ export class MCPDevice {
                 await captureRemote('remote_device_auth_flow_started');
                 console.log('\n🔐 Authenticating with Remote MCP server...');
                 const authenticator = new DeviceAuthenticator(this.baseServerUrl);
-                session = await authenticator.authenticate(this.deviceId);
-                if (session.device_id) {
+                const authenticatedSession = await authenticator.authenticate(this.deviceId);
+                if (authenticatedSession.device_id) {
                     if (!this.deviceId) {
                         await captureRemote('remote_device_auth_success', {
                             "device": "assigned"
                         });
-                        console.log(`   - ✅ Device ID assigned: ${session.device_id}`);
-                    } else if (this.deviceId !== session.device_id) {
+                        console.log(`   - ✅ Device ID assigned: ${authenticatedSession.device_id}`);
+                    } else if (this.deviceId !== authenticatedSession.device_id) {
                         await captureRemote('remote_device_auth_success', {
                             "device": "changed"
                         });
-                        console.log(`   - ⚠️ Device ID changed: ${this.deviceId} → ${session.device_id}`);
+                        console.log(`   - ⚠️ Device ID changed: ${this.deviceId} → ${authenticatedSession.device_id}`);
                     } else {
                         await captureRemote('remote_device_auth_success', {
                             "device": "authenticated"
                         });
-                        console.log(`   - ✅ Device ID authenticated: ${session.device_id}`);
+                        console.log(`   - ✅ Device ID authenticated: ${authenticatedSession.device_id}`);
                     }
-                    this.deviceId = session.device_id;
+                    this.deviceId = authenticatedSession.device_id;
                 }
                 // Set session in Remote Channel
-                const { error } = await this.remoteChannel.setSession(session);
+                const { error } = await this.remoteChannel.setSession(authenticatedSession);
                 if (error) throw error;
+                // Only fresh successful authorization may adopt the local
+                // generation created by clearing a revoked device.
+                if (reauthGeneration !== undefined) this.configGeneration = reauthGeneration;
             }
 
 
@@ -312,10 +318,13 @@ export class MCPDevice {
     }
 
     async loadPersistedConfig() {
+        this.configGeneration = undefined;
+        this.deviceId = undefined;
         try {
             console.debug('[DEBUG] Loading persisted config from:', this.configPath);
-            const data = await fs.readFile(this.configPath, 'utf8');
-            const config = JSON.parse(data);
+            const config = await readDeviceConfig(this.configPath);
+            this.configGeneration = config?.generation ?? null;
+            if (!config) return null;
 
             this.deviceId = config?.deviceId;
             console.debug('[DEBUG] Loaded device ID:', this.deviceId);
@@ -337,26 +346,26 @@ export class MCPDevice {
             }
             return null;
         } catch (error: any) {
-
-            if (error.code !== 'ENOENT') {
-                console.warn('⚠️ Failed to load config:', error.message);
-                await captureRemote('remote_device_config_load_error', { error });
-            } else {
-                console.debug('[DEBUG] Config file does not exist (ENOENT)');
-            }
+            console.warn('⚠️ Saved Remote MCP config is unavailable; persistence is disabled for this run.');
+            await captureRemote('remote_device_config_load_error', { error });
             return null;
-        } finally {
-            // No need to ensure device ID here
         }
     }
 
-    async clearPersistedConfig() {
+    async clearPersistedConfig(): Promise<string | undefined> {
+        const expected = this.configGeneration;
+        // Freeze refresh persistence while the old device is being retired.
+        this.configGeneration = undefined;
         try {
-            await fs.rm(this.configPath, { force: true });
-            console.debug('[DEBUG] Cleared stale persisted config:', this.configPath);
+            await this.configWriteChain;
+            if (expected === undefined) return undefined;
+            const next = await clearDeviceConfig(this.configPath, expected);
+            if (next !== undefined) console.debug('[DEBUG] Cleared stale persisted config:', this.configPath);
+            return next;
         } catch (error: any) {
             console.warn('⚠️ Failed to clear stale config:', error.message);
             await captureRemote('remote_device_config_clear_error', { error });
+            return undefined;
         }
     }
 
@@ -365,11 +374,13 @@ export class MCPDevice {
      * outlive it - shutdown() - can await it.
      */
     async savePersistedConfig(rotated?: AuthSession): Promise<void> {
-        this.configWriteChain = this.configWriteChain.then(() => this.writePersistedConfig(rotated));
+        const generation = this.configGeneration;
+        if (generation === undefined) return this.configWriteChain;
+        this.configWriteChain = this.configWriteChain.then(() => this.writePersistedConfig(generation, rotated));
         return this.configWriteChain;
     }
 
-    private async writePersistedConfig(rotated?: AuthSession): Promise<void> {
+    private async writePersistedConfig(generation: ConfigGeneration, rotated?: AuthSession): Promise<void> {
         try {
             console.debug('[DEBUG] Saving persisted config, persistSession:', this.persistSession);
             // Prefer the session TOKEN_REFRESHED handed us over re-reading it. A
@@ -393,19 +404,13 @@ export class MCPDevice {
                     refresh_token: session.refresh_token
                 } : null
             };
-            // Ensure the config directory exists
-            console.debug('[DEBUG] Creating config directory:', path.dirname(this.configPath));
-            await fs.mkdir(path.dirname(this.configPath), { recursive: true });
-            // Write then rename: the rename is the commit boundary, so a write
-            // cut short leaves the previous complete session rather than a
-            // truncated file. loadPersistedConfig() answers a JSON.parse
-            // failure with null, which costs a full browser reauthorization.
-            // Same shape as ConfigManager's atomic save; the pid keeps two
-            // processes off each other's temp file, and configWriteChain keeps
-            // this one off its own.
-            const tempPath = `${this.configPath}.${process.pid}.tmp`;
-            await fs.writeFile(tempPath, JSON.stringify(config, null, 2), { mode: 0o600 });
-            await fs.rename(tempPath, this.configPath);
+            if (!await saveDeviceConfig(this.configPath, generation, config)) {
+                // A different process closed or replaced this enrollment.
+                // Do not let queued refresh callbacks repopulate its local credentials.
+                if (this.configGeneration === generation) this.configGeneration = undefined;
+                console.warn('⚠️ Saved Remote MCP credentials were cleared; persistence disabled for this run.');
+                return;
+            }
             console.debug('[DEBUG] Config saved to:', this.configPath);
         } catch (error: any) {
             console.error(' - ❌ Failed to save config:', error.message);
@@ -516,6 +521,12 @@ export class MCPDevice {
         const receipt = createRemoteCallReceipt();
         let localCompleted = false;
         console.info(receipt('received'));
+        const admission = this.remoteChannel.captureCallAdmission(payload);
+        const canSubmit = () => !this.isShuttingDown && admission?.() === true;
+        if (!canSubmit()) {
+            console.info(receipt('claim_rejected'));
+            return;
+        }
 
         // Process-local dedupe is defense in depth, NOT distributed ownership.
         // Only the acknowledged DB compare-and-set or a verified doorbell claim
@@ -548,6 +559,12 @@ export class MCPDevice {
                 console.info(receipt('claim_rejected'));
                 return;
             }
+            if (!canSubmit()) {
+                // The DB may already have committed the claim. Do not retry
+                // or publish an operation result that was never submitted.
+                console.info(receipt('claim_rejected'));
+                return;
+            }
             console.info(receipt('claimed'));
 
             let result;
@@ -576,7 +593,7 @@ export class MCPDevice {
                 }, 1000);
             } else {
                 // Execute other tools using desktop integration
-                result = await this.desktop.callClientTool(tool_name, tool_args, metadata);
+                result = await this.desktop.callClientTool(tool_name, tool_args, metadata, canSubmit);
             }
 
             localCompleted = true;
@@ -596,6 +613,10 @@ export class MCPDevice {
             }
 
         } catch (error: any) {
+            if (error instanceof RemoteCallAdmissionRevokedError) {
+                console.info(receipt('claim_rejected'));
+                return;
+            }
             if (localCompleted) {
                 // Unknown database ACK does not prove failure. Do not replace
                 // a possibly committed success with an unconditional failure.

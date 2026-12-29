@@ -1,0 +1,9 @@
+# Unix package inputs must retain LF on every checkout, including Windows CI.
+packaging/linux/jdc text eol=lf
+packaging/linux/scripts/* text eol=lf
+packaging/linux/systemd/* text eol=lf
+packaging/linux/sysusers.d/* text eol=lf
+packaging/linux/polkit/* text eol=lf
+packaging/linux/*.desktop text eol=lf
+test/security/linux-split-relay-acceptance.sh text eol=lf
+packaging/linux/normalize-stage-permissions.sh text eol=lf

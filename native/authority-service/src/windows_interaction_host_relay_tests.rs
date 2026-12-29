@@ -8,6 +8,17 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
 
 #[test]
+fn desktop_watcher_rejects_a_missing_issued_worker_process_pin() {
+    // The desktop-wide grant must still retain at least one real process
+    // handle (the dedicated worker). A WTS session id alone is never enough
+    // to sustain the protected host or its native Computer Use channel.
+    let revocation = SessionRevocation::new(1).unwrap();
+    watch_liveness(&revocation, &[], 3600);
+    assert!(revocation.is_revoked());
+    assert!(!revocation.stopped_by_control());
+}
+
+#[test]
 fn strict_host_protocol_admits_only_semantic_worker_frames() {
     for request in [
         br#"{"method":"inspect","maxDepth":4,"maxElements":50}"#.as_slice(),

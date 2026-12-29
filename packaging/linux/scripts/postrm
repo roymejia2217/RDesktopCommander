@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    remove|purge)
+        # Root-owned, fixed, transient operation custody only. The credential,
+        # profile, managed account and service are removed by prerm.
+        for path in /run/rdc-package-transition /run/rdc-enrollment-operation.lock; do
+            if [ -L "$path" ]; then
+                echo 'Unexpected RDC lifecycle marker.' >&2
+                exit 1
+            fi
+            if [ -e "$path" ]; then
+                [ -f "$path" ] && [ "$(stat -c '%u:%a' "$path")" = '0:600' ] || exit 1
+                rm -f -- "$path"
+            fi
+        done
+        if [ -d /run/systemd/system ]; then
+            /usr/bin/systemctl daemon-reload
+        fi
+        ;;
+esac

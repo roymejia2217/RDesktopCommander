@@ -364,6 +364,8 @@ try {
   assert.doesNotMatch(errors[0], /provider-api-key-CANARY|runtime[.]key|Private/);
 
   for (const [code, reason] of [
+    ['E_TUNNEL_JOB_UNVERIFIED', /activation withheld/i],
+    ['E_TUNNEL_OUTCOME_UNVERIFIED', /check the service state before retrying/i],
     ['E_TUNNEL_RESTART_NOT_ACTIVE', /enabled, active/i],
     ['E_TUNNEL_UNIT_TEMPLATE_MISMATCH', /differs from the managed template/i],
   ]) {

@@ -1,6 +1,6 @@
 import { MCPDevice, getRemoteDeviceConfigPath } from '../remote-device/device.js';
 import { currentLocalRemoteCommand } from '../remote-device/local-cli-invocation.js';
-import fs from 'fs/promises';
+import { clearDeviceConfig } from '../remote-device/credential-persistence.js';
 import os from 'os';
 import { captureRemote } from '../utils/capture.js';
 
@@ -50,7 +50,7 @@ Note:
     if (process.argv.includes('--logout')) {
         const configPath = getRemoteDeviceConfigPath();
         try {
-            await fs.rm(configPath, { force: true });
+            await clearDeviceConfig(configPath);
             console.log('🔓 Logged out locally. Saved Remote MCP device credentials were removed.');
             console.log(`   ${configPath}`);
         } catch (error: any) {

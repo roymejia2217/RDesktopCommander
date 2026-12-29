@@ -1,0 +1,24 @@
+[Unit]
+Description=RDesktopCommander bounded local tunnel health observation
+After=rdc-split-tunnel.service
+PartOf=rdc-split-tunnel.service
+
+[Service]
+Type=oneshot
+User=rdc-tunnel-provider
+Group=rdc-tunnel-provider
+RuntimeDirectory=rdc-split-health
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/r-desktop-commander/runtime/node /opt/r-desktop-commander/dist/platform/linux/tunnel-split-health.js
+TimeoutStartSec=15s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH CREDENTIALS_DIRECTORY

@@ -21,7 +21,7 @@ if (process.platform === 'linux') {
   // The packaged Linux CLI intentionally exposes the user systemd lifecycle,
   // not Windows Scheduled Tasks or the Windows-only restart supervisor.
   assert.match(result.stdout, /Linux tunnel:/);
-  assert.match(result.stdout, /doctor\|install --tunnel-client-bin/);
+  assert.match(result.stdout, /doctor\|install\|install-start --tunnel-client-bin/);
   assert.match(result.stdout, /start \| stop \| restart \| status \| overview \| diagnose \| credential-check \| uninstall/);
   assert.doesNotMatch(result.stdout, /tunnel rotate|credential-rotate/i,
     'Read-only credential-check must not advertise mutation');

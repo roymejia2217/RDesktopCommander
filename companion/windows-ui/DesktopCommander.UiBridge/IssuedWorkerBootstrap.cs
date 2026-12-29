@@ -11,7 +11,8 @@ namespace DesktopCommander.UiBridge;
 // No selection or consent may be inferred from the foreground window alone.
 internal static partial class IssuedWorkerBootstrap
 {
-    internal readonly record struct Grant(int ProcessId, nint Window, long CreationTime, TimeSpan Duration);
+    internal readonly record struct Grant(int ProcessId, nint Window, long CreationTime,
+        TimeSpan Duration, bool DesktopWide);
 
     internal static string PipeName(string[] args)
     {
@@ -24,15 +25,23 @@ internal static partial class IssuedWorkerBootstrap
 
     internal static Grant DecodeGrant(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length != 28 || !bytes[..4].SequenceEqual("RDI1"u8))
+        if (bytes.Length != 28)
+            throw new InvalidDataException("Invalid worker grant.");
+        // RDI1 is the legacy selected-window receipt. RDI2 is reserved for a
+        // separately enrolled, native-issued desktop-wide authority. The
+        // worker itself cannot enroll that authority or infer it from MCP.
+        bool desktop = bytes[..4].SequenceEqual("RDI2"u8);
+        if (!desktop && !bytes[..4].SequenceEqual("RDI1"u8))
             throw new InvalidDataException("Invalid worker grant.");
         var pid = BinaryPrimitives.ReadUInt32BigEndian(bytes[4..]);
         var hwnd = BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]);
         var created = BinaryPrimitives.ReadInt64BigEndian(bytes[16..]);
         var seconds = BinaryPrimitives.ReadUInt32BigEndian(bytes[24..]);
-        if (pid is 0 or > int.MaxValue || hwnd == 0 || created <= 0 || seconds is 0 or > 3600)
+        if (seconds is 0 or > 3600 ||
+            (desktop ? pid != 0 || hwnd != 0 || created != 0
+                : pid is 0 or > int.MaxValue || hwnd == 0 || created <= 0))
             throw new InvalidDataException("Invalid worker scope.");
-        return new((int)pid, unchecked((nint)hwnd), created, TimeSpan.FromSeconds(seconds));
+        return new((int)pid, unchecked((nint)hwnd), created, TimeSpan.FromSeconds(seconds), desktop);
     }
 
     internal static int Run(string[] args, CancellationToken shutdown)
@@ -55,16 +64,19 @@ internal static partial class IssuedWorkerBootstrap
             lifetime.CancelAfter(grant.Duration);
             startup.Token.ThrowIfCancellationRequested();
             if (!peer.IsCurrent()) return 1;
+            bool Current() => !lifetime.IsCancellationRequested && peer.IsCurrent();
+            if (grant.DesktopWide)
+            {
+                using var owner = new SemanticDesktopActionOwner(Current, TimeProvider.System);
+                ServeGranted(owner.CreateProtocol(), pipe, startup.Token, lifetime.Token, Current);
+                return 0;
+            }
             using var selected = Process.GetProcessById(grant.ProcessId);
             if (!Native.GetProcessTimes(selected.SafeHandle, out var created, out _, out _, out _) ||
                 created != grant.CreationTime || Native.WaitForSingleObject(selected.SafeHandle, 0) != 258)
                 return 1;
-            bool Current() => !lifetime.IsCancellationRequested && peer.IsCurrent();
-            using var owner = new SemanticWindowActionOwner(selected, grant.Window, Current, TimeProvider.System);
-            if (!Current()) return 1;
-            pipe.WriteAsync(new byte[] { (byte)'A' }, startup.Token).AsTask().GetAwaiter().GetResult();
-            new SemanticActionStream(owner.CreateProtocol(), authorityCurrent: Current)
-                .Serve(pipe, pipe, lifetime.Token);
+            using var windowOwner = new SemanticWindowActionOwner(selected, grant.Window, Current, TimeProvider.System);
+            ServeGranted(windowOwner.CreateProtocol(), pipe, startup.Token, lifetime.Token, Current);
             return 0;
         }
         catch (Exception)
@@ -72,6 +84,14 @@ internal static partial class IssuedWorkerBootstrap
             // No fallback, retries, grant details, or legacy listener.
             return 1;
         }
+    }
+
+    private static void ServeGranted(SemanticActionProtocol protocol, NamedPipeClientStream pipe,
+        CancellationToken startup, CancellationToken lifetime, Func<bool> current)
+    {
+        if (!current()) throw new IOException("The issued native grant was revoked before readiness.");
+        pipe.WriteAsync(new byte[] { (byte)'A' }, startup).AsTask().GetAwaiter().GetResult();
+        new SemanticActionStream(protocol, authorityCurrent: current).Serve(pipe, pipe, lifetime);
     }
 
     private sealed class ScmHandle(nint value) : IDisposable

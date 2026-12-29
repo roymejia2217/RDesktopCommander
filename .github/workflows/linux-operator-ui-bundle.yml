@@ -1,6 +1,12 @@
 name: Linux UI Bundle
 
-on: workflow_call
+on:
+  workflow_call:
+    outputs:
+      enrollment_artifact_id:
+        value: ${{ jobs.native-gui.outputs.enrollment_artifact_id }}
+      enrollment_sha256:
+        value: ${{ jobs.native-gui.outputs.enrollment_sha256 }}
 
 permissions:
   contents: read
@@ -11,6 +17,9 @@ jobs:
     # GitHub's caller event binds the source identity; no PR-provided ref.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      enrollment_artifact_id: ${{ steps.enrollment_upload.outputs.artifact-id }}
+      enrollment_sha256: ${{ steps.enrollment_build.outputs.sha256 }}
     env:
       JDC_CANDIDATE_SOURCE_SHA: ${{ github.sha }}
     steps:
@@ -32,8 +41,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"
           rustup toolchain install 1.95.0 --profile minimal
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Ubuntu 24.04's official deb822 archive is the only package source
+          # required here. Do not let unrelated runner-provided third-party
+          # repositories block or influence native UI dependency resolution.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             jq libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libwayland-dev libssl-dev
           cargo +1.95.0 build --release --locked \
@@ -64,6 +79,13 @@ jobs:
           done
           test -f "$(dirname "$fold")/LICENSE"
           cp -- "$(dirname "$fold")/LICENSE" "$fold_dst/LICENSE"
+          clipboard_fold="$(printf '%s' "$metadata" | jq -er '.packages |
+            map(select(.name == "foldhash" and .version == "0.1.5" and .license == "Zlib")) |
+            if length == 1 then .[0].manifest_path else error("Clipboard hash dependency mismatch") end')"
+          clipboard_fold_dst="$stage/licenses/operator-ui/foldhash-0.1.5"
+          mkdir -p "$clipboard_fold_dst"
+          test -f "$(dirname "$clipboard_fold")/LICENSE"
+          cp -- "$(dirname "$clipboard_fold")/LICENSE" "$clipboard_fold_dst/LICENSE"
           node scripts/operator-ui-bundle.mjs create "$stage" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
           node scripts/operator-ui-bundle.mjs verify "$stage" "$JDC_CANDIDATE_SOURCE_SHA" linux-x64
 
@@ -72,6 +94,28 @@ jobs:
         with:
           name: UNPUBLISHED-jdc-operator-ui-linux-x64
           path: ${{ runner.temp }}/jdc-operator-ui-linux/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Build exact protected Linux enrollment helper
+        id: enrollment_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$JDC_CANDIDATE_SOURCE_SHA"
+          cargo +1.95.0 build --release --locked --manifest-path native/tunnel-local-rotation/Cargo.toml --bin rdc-linux-enrollment
+          stage="$RUNNER_TEMP/rdc-linux-enrollment"
+          mkdir -p "$stage"
+          install -m 0755 native/tunnel-local-rotation/target/release/rdc-linux-enrollment "$stage/rdc-linux-enrollment"
+          printf 'sha256=%s\n' "$(sha256sum "$stage/rdc-linux-enrollment" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Retain exact unpublished protected enrollment helper
+        id: enrollment_upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: UNPUBLISHED-rdc-linux-enrollment
+          path: ${{ runner.temp }}/rdc-linux-enrollment/rdc-linux-enrollment
           if-no-files-found: error
           retention-days: 1
           compression-level: 0

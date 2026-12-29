@@ -1,0 +1,161 @@
+{
+  "$schema": "https://www.designtokens.org/schemas/2025.10/format.json",
+  "color": {
+    "palette": {
+      "$type": "color",
+      "midnight": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0784313725490196,
+            0.15294117647058825,
+            0.22745098039215686
+          ],
+          "alpha": 1,
+          "hex": "#14273A"
+        }
+      },
+      "mint": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.33725490196078434,
+            0.8627450980392157,
+            0.7686274509803922
+          ],
+          "alpha": 1,
+          "hex": "#56DCC4"
+        }
+      },
+      "white": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9607843137254902,
+            0.9725490196078431,
+            0.9882352941176471
+          ],
+          "alpha": 1,
+          "hex": "#F5F8FC"
+        }
+      },
+      "teal": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.03137254901960784,
+            0.47843137254901963,
+            0.40784313725490196
+          ],
+          "alpha": 1,
+          "hex": "#087A68"
+        }
+      },
+      "paper": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1,
+            1,
+            1
+          ],
+          "alpha": 1,
+          "hex": "#FFFFFF"
+        }
+      },
+      "errorLight": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.7058823529411765,
+            0.13725490196078433,
+            0.09411764705882353
+          ],
+          "alpha": 1,
+          "hex": "#B42318"
+        }
+      },
+      "errorDark": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1,
+            0.7058823529411765,
+            0.6705882352941176
+          ],
+          "alpha": 1,
+          "hex": "#FFB4AB"
+        }
+      }
+    },
+    "light": {
+      "$type": "color",
+      "surface": {
+        "$value": "{color.palette.paper}"
+      },
+      "text": {
+        "$value": "{color.palette.midnight}"
+      },
+      "accent": {
+        "$value": "{color.palette.teal}"
+      },
+      "error": {
+        "$value": "{color.palette.errorLight}"
+      }
+    },
+    "dark": {
+      "$type": "color",
+      "surface": {
+        "$value": "{color.palette.midnight}"
+      },
+      "text": {
+        "$value": "{color.palette.white}"
+      },
+      "accent": {
+        "$value": "{color.palette.mint}"
+      },
+      "error": {
+        "$value": "{color.palette.errorDark}"
+      }
+    }
+  },
+  "spacing": {
+    "$type": "dimension",
+    "s4": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "s8": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "s12": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    },
+    "s16": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      }
+    },
+    "s24": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      }
+    },
+    "s32": {
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      }
+    }
+  }
+}

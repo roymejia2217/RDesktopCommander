@@ -91,7 +91,7 @@ function Write-SanitizedChildEvidence {
   param([Parameter(Mandatory)][string]$ErrorPath)
   $diagnostics = @(Get-Content -LiteralPath $ErrorPath -ErrorAction SilentlyContinue)
   $phase = @($diagnostics | Where-Object {
-    $_ -cmatch '^E_INSTALLER_ACCEPTANCE_PHASE_(PROFILE|BASELINE|BASELINE_REGISTRY_TESTS|BASELINE_REGISTRY_STARTUP|BASELINE_STARTUP_FILES|BASELINE_ENVIRONMENT|BASELINE_FIREWALL|BASELINE_TASKS|BASELINE_SERVICES|BASELINE_SENTINEL|INSTALL|INSTALLED_ASSERTIONS|UNINSTALL|UNINSTALLED_ASSERTIONS)$'
+    $_ -cmatch '^E_INSTALLER_ACCEPTANCE_PHASE_(PROFILE|MANAGED_EGUI_UIA3|BASELINE|BASELINE_REGISTRY_TESTS|BASELINE_REGISTRY_STARTUP|BASELINE_STARTUP_FILES|BASELINE_ENVIRONMENT|BASELINE_FIREWALL|BASELINE_TASKS|BASELINE_SERVICES|BASELINE_SENTINEL|INSTALL|INSTALLED_ASSERTIONS|UNINSTALL|UNINSTALLED_ASSERTIONS)$'
   } | Select-Object -Last 1)
   if ($phase.Count -eq 1) {
     Write-Output $phase[0]
@@ -126,6 +126,8 @@ $accountName = 'jdcinst-' + $runId.Substring(0,8)
 $stage = Join-Path $env:ProgramData ('JDC-Isolated-Installer-' + $runId)
 $stdout = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '.out')
 $stderr = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '.err')
+$managedStdout = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '-managed.out')
+$managedStderr = Join-Path $env:RUNNER_TEMP ('JDC-' + $runId + '-managed.err')
 $createdAccount = $null
 $child = $null
 $signalEvent = $null
@@ -197,13 +199,48 @@ try {
   if (!(Get-Acl -LiteralPath $stage).AreAccessRulesProtected) {
     throw 'E_INSTALLER_TEST_STAGE_ACL_UNPROTECTED'
   }
+  # Only this report directory is writable by the independent limited user.
+  # Package, native coordinator and source inputs remain read/execute only.
+  $eguiEvidenceDirectory = Join-Path $stage 'egui-uia3-evidence'
+  if (Test-Path -LiteralPath $eguiEvidenceDirectory) {
+    throw 'E_INSTALLER_EGUI_EVIDENCE_COLLISION'
+  }
+  New-Item -Path $eguiEvidenceDirectory -ItemType Directory -ErrorAction Stop | Out-Null
+  $uiAcl = Get-Acl -LiteralPath $eguiEvidenceDirectory
+  $uiAcl.SetAccessRuleProtection($true, $false)
+  foreach ($trustee in @($uiAcl.Access | ForEach-Object { $_.IdentityReference } |
+      Select-Object -Unique)) { $uiAcl.PurgeAccessRules($trustee) }
+  foreach ($grant in @(
+    @{Sid=$adminSid; Rights='FullControl'},
+    @{Sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-18'); Rights='FullControl'},
+    @{Sid=$sid; Rights='Modify'}
+  )) {
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+      $grant.Sid, [Enum]::Parse([Security.AccessControl.FileSystemRights], $grant.Rights),
+      $inherit, [Security.AccessControl.PropagationFlags]::None,
+      [Security.AccessControl.AccessControlType]::Allow)
+    $uiAcl.SetAccessRule($rule)
+  }
+  Set-Acl -LiteralPath $eguiEvidenceDirectory -AclObject $uiAcl -ErrorAction Stop
+  $evidenceInfo = Get-Item -LiteralPath $eguiEvidenceDirectory -Force
+  if (!$evidenceInfo.PSIsContainer -or
+      ($evidenceInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      !(Get-Acl -LiteralPath $eguiEvidenceDirectory).AreAccessRulesProtected) {
+    throw 'E_INSTALLER_EGUI_EVIDENCE_ACL_INVALID'
+  }
   foreach ($relative in @(
     'scripts/windows-registry-snapshot.ps1',
     'scripts/operator-ui-bundle.mjs',
+    'branding/exports/windows/rdc-app-icon.ico',
     'scripts/interaction-payload.mjs',
     'test/security/windows-installer-acceptance.ps1',
     'test/security/test-windows-installer-registry-snapshot.ps1',
-    'test/security/test-windows-installer-registry-drift-evidence.ps1'
+    'test/security/test-windows-installer-registry-drift-evidence.ps1',
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/RDesktopCommander.Settings.Acceptance.Tests.csproj',
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/SettingsJourneyTests.cs',
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/SettingsShortcutJourneyTests.cs',
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/NativeUiNavigation.cs',
+    'companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/packages.lock.json'
   )) {
     $source = Join-Path $sourceRoot $relative
     $destination = Join-Path $stage $relative
@@ -228,7 +265,8 @@ try {
     '-ExpectedVersion', $Version,
     '-NodeExecutable', ('"' + $node + '"'),
     '-FirewallSignalEvent', $signalName,
-    '-FirewallResumeEvent', $resumeName
+    '-FirewallResumeEvent', $resumeName,
+    '-EguiEvidenceDirectory', ('"' + $eguiEvidenceDirectory + '"')
   )
   $child = Start-Process -FilePath $pwsh -Credential $credential -LoadUserProfile `
     -ArgumentList $arguments -WorkingDirectory $stage -PassThru `
@@ -260,6 +298,9 @@ try {
   if ($output -notmatch 'WINDOWS_ISOLATED_PRINCIPAL_INSTALL_UNINSTALL=PASS') {
     throw 'E_INSTALLER_CHILD_SUCCESS_WITNESS_MISSING'
   }
+  if (!(Test-Path -LiteralPath (Join-Path $eguiEvidenceDirectory 'egui-installed-uia3.trx') -PathType Leaf)) {
+    throw 'E_INSTALLER_INSTALLED_EGUI_UIA3_REPORT_MISSING'
+  }
   Write-Output 'WINDOWS_ISOLATED_PRINCIPAL_ACCEPTANCE=PASS'
   $child.Dispose()
   $child = $null
@@ -270,7 +311,7 @@ try {
     [Environment+SpecialFolder]::ProgramFiles)) 'RDesktopCommander Managed Candidate'
   $protectedKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B3A49286-DB7B-4BD1-B84D-9DC922260810}_is1'
   $protectedShortcut = Join-Path ([Environment]::GetFolderPath(
-    [Environment+SpecialFolder]::CommonPrograms)) 'RDesktopCommander Managed Candidate - Tunnel Operator.lnk'
+    [Environment+SpecialFolder]::CommonPrograms)) 'RDesktopCommander Managed Candidate - Settings.lnk'
   foreach ($path in @($protectedRoot, $protectedKey, $protectedShortcut)) {
     if (Test-Path -LiteralPath $path) { throw 'E_PROTECTED_INSTALL_PREEXISTING_RESOURCE' }
   }
@@ -398,6 +439,29 @@ try {
     }
     Write-Output 'WINDOWS_PROTECTED_ADMIN_COMMISSION_NONINTERACTIVE_REFUSED=PASS'
     $custodyVerified = $true
+
+    # A separate real limited-SID process launches the installed managed
+    # Settings shortcut. No administrative session or consent is synthesized.
+    $script:AcceptancePhase = 'E_INSTALLER_ACCEPTANCE_PHASE_MANAGED_EGUI_UIA3'
+    $managedChild = Start-Process -FilePath $pwsh -Credential $credential -LoadUserProfile -ArgumentList ($arguments + @(
+      '-ProtectedInstallRoot', ('"' + $protectedRoot + '"'),
+      '-ManagedUiAcceptance'
+    )) -WorkingDirectory $stage -PassThru -RedirectStandardOutput $managedStdout -RedirectStandardError $managedStderr -ErrorAction Stop
+    $child = $managedChild
+    if (!$child.WaitForExit(180000)) { throw 'E_PROTECTED_MANAGED_UIA3_CHILD_TIMEOUT' }
+    if ($child.ExitCode -ne 0) {
+      Write-SanitizedChildEvidence -ErrorPath $managedStderr
+      throw 'E_PROTECTED_MANAGED_UIA3_ACCEPTANCE_FAILED'
+    }
+    if ((Get-Content -LiteralPath $managedStdout -Raw -ErrorAction Stop) -notmatch
+        '(?m)^WINDOWS_PROTECTED_MANAGED_EGUI_UIA3=PASS\r?$') {
+      throw 'E_PROTECTED_MANAGED_UIA3_WITNESS_MISSING'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $eguiEvidenceDirectory 'egui-managed-uia3.trx') -PathType Leaf)) {
+      throw 'E_PROTECTED_MANAGED_UIA3_REPORT_MISSING'
+    }
+    $child.Dispose()
+    $child = $null
     # A commissioning intent is not package-owned. The real uninstaller
     # must refuse before deleting any application file. The fixture creates
     # only this new disposable sentinel, never an actual service or key.
@@ -550,7 +614,33 @@ try {
     }
     catch { $cleanupFailures.Add('LOCAL_USER') }
   }
-  foreach ($path in @($stage, $stdout, $stderr)) {
+  # Retain the official MSTest report even when the isolated UI fails, so
+  # the standard GitHub artifact action can publish its failure evidence.
+  try {
+    foreach ($name in @('egui-installed-uia3.trx', 'egui-managed-uia3.trx')) {
+      $uiReport = Join-Path $eguiEvidenceDirectory $name
+      if (Test-Path -LiteralPath $uiReport -PathType Leaf) {
+        $info = Get-Item -LiteralPath $uiReport -Force -ErrorAction Stop
+        if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $info.Length -lt 64 -or $info.Length -gt 2097152) {
+          throw 'E_INSTALLER_EGUI_EVIDENCE_UNSAFE'
+        }
+        $artifactPath = Join-Path $sourceRoot ('companion/windows-ui/RDesktopCommander.Settings.Acceptance.Tests/TestResults/' + $name)
+        if (Test-Path -LiteralPath $artifactPath) {
+          throw 'E_INSTALLER_EGUI_EVIDENCE_OVERWRITE_REFUSED'
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $artifactPath) -Force -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath $uiReport -Destination $artifactPath -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $uiReport -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash) {
+          throw 'E_INSTALLER_EGUI_EVIDENCE_DIGEST_MISMATCH'
+        }
+      }
+    }
+  } catch {
+    $cleanupFailures.Add('EGUI_EVIDENCE')
+  }
+  foreach ($path in @($stage, $stdout, $stderr, $managedStdout, $managedStderr)) {
     try {
       if (Test-Path -LiteralPath $path -ErrorAction Stop) {
         Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop

@@ -136,6 +136,10 @@
       "description": "Apply one bounded semantic action to an element of the independently authorized window. Denied without real native per-session consent, a current snapshot and a live issued grant. Never treats tool discovery or caller metadata as authorization."
     },
     {
+      "name": "computer_session_stop",
+      "description": "Revoke the current independently issued Computer Use lease through the protected native owner. Does not enroll, grant, create a desktop session or start services. An unverified shutdown remains denied."
+    },
+    {
       "name": "start_process",
       "description": "Start a new terminal process with intelligent state detection. Primary tool for local file analysis (CSV, JSON, logs, etc.)."
     },

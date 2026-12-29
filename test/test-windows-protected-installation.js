@@ -430,3 +430,13 @@ test('managed Windows candidate proves ordinary WTS host is protected, executabl
   assert.ok(child.includes("'dist\\ordinary-host.js'"),
     'the independent unprivileged-token probe must deny actual mutation of the same host');
 });
+
+test('managed Windows setup opens the existing egui settings window, not a privileged CLI', () => {
+  const icons = installer.split('[Icons]')[1]?.split('[Code]')[0];
+  assert.ok(icons, 'installed Start Menu entries must be present');
+  assert.match(icons, /RDesktopCommander Managed Candidate - Settings/);
+  assert.match(icons, /RDesktopCommander - Settings/);
+  assert.match(icons, /jdc-tunnel-operator-ui\.exe/);
+  assert.doesNotMatch(icons, /RDesktopCommander\.(?:InteractionOperator|InteractionCommission)\.exe/,
+    'privileged lifecycle and operator clients must never be launch shortcuts');
+});

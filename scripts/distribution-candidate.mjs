@@ -97,6 +97,11 @@ async function scanRegularFiles(root, target, nativeAddonIncluded) {
         assert.ok(entry.isFile(), 'Candidate contains link or non-regular entry');
         const record = await fileRecord(root, absolute);
         assert.ok(approvedCandidatePath(record.path, target, nativeAddonIncluded), 'Unapproved candidate root');
+        // The N-API receiver research has no distribution authority. Reject
+        // its known source and compiled artifact identities even under otherwise
+        // approved roots and even when a candidate manifest lists their hashes.
+        assert.ok(!/(?:jdc[-_]napi[-_]receiver[-_]fixture|napi[-_]receiver[-_]ffi|napi[-_]receiver[-_]anchor[-_]miri|receiver[-_]test[-_]fixture)/i.test(record.path),
+          'Unapproved receiver research artifact');
         if (record.path.toLowerCase().endsWith('.node') && record.path !== nativeAddonName) {
           assert.ok(approvedRuntimeNativeAddon(record.path, target),
             'Unapproved runtime native addon');

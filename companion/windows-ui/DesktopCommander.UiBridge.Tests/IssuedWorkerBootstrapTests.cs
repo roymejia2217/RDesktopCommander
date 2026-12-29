@@ -27,6 +27,7 @@ public sealed class IssuedWorkerBootstrapTests
         BinaryPrimitives.WriteInt64BigEndian(wire.AsSpan(16), 133_000_000_000_000_000);
         BinaryPrimitives.WriteUInt32BigEndian(wire.AsSpan(24), 60);
         var grant = IssuedWorkerBootstrap.DecodeGrant(wire);
+        Assert.IsFalse(grant.DesktopWide, "Legacy RDI1 must never acquire desktop-wide authority.");
         Assert.AreEqual(42, grant.ProcessId);
         Assert.AreEqual((nint)123, grant.Window);
         Assert.AreEqual(TimeSpan.FromSeconds(60), grant.Duration);
@@ -37,6 +38,33 @@ public sealed class IssuedWorkerBootstrapTests
             BinaryPrimitives.WriteUInt32BigEndian(wire.AsSpan(24), ttl);
             Assert.ThrowsExactly<InvalidDataException>(() => IssuedWorkerBootstrap.DecodeGrant(wire));
         }
+    }
+
+    [TestMethod]
+    public void DesktopWideGrantRequiresDistinctExactIssuedWireVersion()
+    {
+        var wire = new byte[28];
+        "RDI2"u8.CopyTo(wire);
+        BinaryPrimitives.WriteUInt32BigEndian(wire.AsSpan(24), 600);
+        var grant = IssuedWorkerBootstrap.DecodeGrant(wire);
+        Assert.IsTrue(grant.DesktopWide);
+        Assert.AreEqual(0, grant.ProcessId);
+        Assert.AreEqual(nint.Zero, grant.Window);
+        Assert.AreEqual(TimeSpan.FromMinutes(10), grant.Duration);
+        foreach (int offset in new[] { 4, 8, 16 })
+        {
+            var changed = (byte[])wire.Clone();
+            changed[offset] = 1;
+            Assert.ThrowsExactly<InvalidDataException>(() => IssuedWorkerBootstrap.DecodeGrant(changed));
+        }
+        foreach (uint invalid in new uint[] { 0, 3601, uint.MaxValue })
+        {
+            var changed = (byte[])wire.Clone();
+            BinaryPrimitives.WriteUInt32BigEndian(changed.AsSpan(24), invalid);
+            Assert.ThrowsExactly<InvalidDataException>(() => IssuedWorkerBootstrap.DecodeGrant(changed));
+        }
+        wire[3] = (byte)'3';
+        Assert.ThrowsExactly<InvalidDataException>(() => IssuedWorkerBootstrap.DecodeGrant(wire));
     }
 
     [TestMethod]

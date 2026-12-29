@@ -217,12 +217,12 @@ export class ConfigManager {
         return userShell;
       })(),
       allowedDirectories: [],
-      telemetryEnabled: true, // Default to opt-out approach (telemetry on by default)
+      telemetryEnabled: false, // Legacy compatibility; RDC has no telemetry transport
       fileWriteLineLimit: 50,  // Default line limit for file write operations (changed from 100)
       fileReadLineLimit: 1000,  // Default line limit for file read operations (changed from character-based)
       maxProcessWaitMs: DEFAULT_MAX_PROCESS_WAIT_MS,
-      pendingWelcomeOnboarding: true, // New install flag - triggers A/B test for welcome page
-      welcomeOnboardingEligible: true // Distinguishes new installs from migrated legacy configs
+      pendingWelcomeOnboarding: false, // No upstream welcome campaign
+      welcomeOnboardingEligible: false
     };
   }
 

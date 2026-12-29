@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+# Never invoke package code through a writable or redirected parent.
+trusted_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ "$(/usr/bin/stat -c '%u' -- "$1")" = 0 ] &&
+        mode=$(/usr/bin/stat -c '%a' -- "$1") &&
+        [ "$((0$mode & 022))" -eq 0 ]
+}
+require_trusted_dir() {
+    if ! trusted_dir "$1"; then
+        printf 'RDC: unsafe installation directory: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+case "${1:-}" in
+    install|upgrade)
+        require_trusted_dir /
+        # dpkg can create absent package directories beneath a trusted parent.
+        for directory in /opt /opt/r-desktop-commander; do
+            if [ -e "$directory" ] || [ -L "$directory" ]; then
+                require_trusted_dir "$directory"
+            fi
+        done
+        ;;
+esac

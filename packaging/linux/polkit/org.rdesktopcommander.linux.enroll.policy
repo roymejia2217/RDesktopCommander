@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>RDesktopCommander</vendor>
+  <vendor_url>https://github.com/roymejia2217/RDesktopCommander</vendor_url>
+  <action id="org.rdesktopcommander.linux.enroll">
+    <description>Configure the protected RDesktopCommander connection</description>
+    <message>Authentication is required to connect RDesktopCommander using this local desktop account.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--enroll</annotate>
+  </action>
+  <action id="org.rdesktopcommander.linux.disconnect">
+    <description>Disconnect RDesktopCommander</description>
+    <message>Authentication is required to stop RDesktopCommander and remove its local connection credential.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--disconnect</annotate>
+  </action>
+  <action id="org.rdesktopcommander.linux.start">
+    <description>Start RDesktopCommander</description>
+    <message>Authentication is required to start the tunnel and enable automatic startup.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--start</annotate>
+  </action>
+  <action id="org.rdesktopcommander.linux.stop">
+    <description>Stop RDesktopCommander</description>
+    <message>Authentication is required to stop the tunnel and disable automatic startup.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--stop</annotate>
+  </action>
+  <action id="org.rdesktopcommander.linux.restart">
+    <description>Restart RDesktopCommander</description>
+    <message>Authentication is required to restart the protected tunnel.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/r-desktop-commander/rdc-linux-enrollment</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--restart</annotate>
+  </action>
+</policyconfig>
