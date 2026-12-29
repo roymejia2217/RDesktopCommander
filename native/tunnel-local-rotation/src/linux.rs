@@ -374,7 +374,6 @@ fn publish_initial_as(
     secret: &[u8],
     current_uid: u32,
 ) -> Result<InitialPublication> {
-    use std::os::fd::AsRawFd;
     if secret.is_empty() || secret.len() > MAX_KEY || secret.iter().any(|b| *b < 0x20 || *b == 0x7f)
     {
         return Err(RotationDenied);
@@ -387,38 +386,9 @@ fn publish_initial_as(
     if exists(&parent, JOURNAL)? || exists(&parent, NEXT)? || exists(&parent, &name)? {
         return Err(RotationDenied);
     }
-    let mut candidate = File::from(
-        osfs::openat(
-            &parent,
-            ".",
-            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(|_| RotationDenied)?,
-    );
-    candidate.write_all(secret).map_err(|_| RotationDenied)?;
-    candidate.sync_all().map_err(|_| RotationDenied)?;
+    let candidate = durable_unnamed_file(&parent, secret, current_uid)?;
     let info = candidate.metadata().map_err(|_| RotationDenied)?;
-    if !info.is_file()
-        || info.uid() != current_uid
-        || info.nlink() != 0
-        || info.mode() & 0o777 != 0o600
-        || info.len() != secret.len() as u64
-    {
-        return Err(RotationDenied);
-    }
-    // Linux documents the proc-fd link method for unprivileged O_TMPFILE
-    // publication. The source is our still-open descriptor, not user input.
-    // linkat never replaces an existing destination (including a symlink).
-    let source = format!("/proc/self/fd/{}", candidate.as_raw_fd());
-    osfs::linkat(
-        osfs::CWD,
-        source.as_str(),
-        &parent,
-        name.as_str(),
-        AtFlags::SYMLINK_FOLLOW,
-    )
-    .map_err(|_| RotationDenied)?;
+    link_unnamed_file(&parent, &name, &candidate)?;
     // After link succeeds, never return a denial that implies no side effect.
     let verified = read_private_file(&parent, &name, current_uid)
         .and_then(|f| same_inode(&f, info.dev(), info.ino()));
@@ -426,6 +396,46 @@ fn publish_initial_as(
         return Ok(InitialPublication::PublicationRequiresInspection);
     }
     Ok(InitialPublication::DurableProviderUnverified)
+}
+
+// The caller validates content and holds the lease on the pinned parent.
+fn durable_unnamed_file(dir: &File, bytes: &[u8], current_uid: u32) -> Result<File> {
+    let mut candidate = File::from(
+        osfs::openat(
+            dir,
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| RotationDenied)?,
+    );
+    candidate.write_all(bytes).map_err(|_| RotationDenied)?;
+    candidate.sync_all().map_err(|_| RotationDenied)?;
+    let info = candidate.metadata().map_err(|_| RotationDenied)?;
+    if !info.is_file()
+        || info.uid() != current_uid
+        || info.nlink() != 0
+        || info.mode() & 0o777 != 0o600
+        || info.len() != bytes.len() as u64
+    {
+        return Err(RotationDenied);
+    }
+    Ok(candidate)
+}
+
+fn link_unnamed_file(dir: &File, name: &str, candidate: &File) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    // Linux documents proc-fd publication for unprivileged O_TMPFILE.
+    // The source is our still-open descriptor; linkat never replaces a name.
+    let source = format!("/proc/self/fd/{}", candidate.as_raw_fd());
+    osfs::linkat(
+        osfs::CWD,
+        source.as_str(),
+        dir,
+        name,
+        AtFlags::SYMLINK_FOLLOW,
+    )
+    .map_err(|_| RotationDenied)
 }
 
 fn read_journal(dir: &File, current_uid: u32) -> Result<Journal> {
@@ -457,11 +467,14 @@ fn read_journal(dir: &File, current_uid: u32) -> Result<Journal> {
     }
     Journal::decode(&input)
 }
-fn write_initial_journal(dir: &File, j: &Journal) -> Result<()> {
-    let mut f = create_private(dir, JOURNAL)?;
-    f.write_all(j.encode().as_bytes())
-        .map_err(|_| RotationDenied)?;
-    f.sync_all().map_err(|_| RotationDenied)?;
+fn write_initial_journal(dir: &File, j: &Journal, current_uid: u32) -> Result<()> {
+    let encoded = j.encode();
+    if encoded.len() as u64 > MAX_JOURNAL {
+        return Err(RotationDenied);
+    }
+    // Before the exclusive link, a crash cannot leave a partial named journal.
+    let journal = durable_unnamed_file(dir, encoded.as_bytes(), current_uid)?;
+    link_unnamed_file(dir, JOURNAL, &journal)?;
     sync_dir(dir)
 }
 fn replace_journal(dir: &File, j: &Journal) -> Result<()> {
@@ -522,19 +535,24 @@ fn restore_or_finish(dir: &File, target: &str, uid: u32) -> Result<RecoveryOutco
                 remove(dir, &j.stage)?;
             }
         }
-        Phase::Prepared => {
-            let stage = stage_file.ok_or(RotationDenied)?;
-            if old_target && same_inode(&stage, j.new_dev, j.new_ino)? {
-                // Exchange not published: remove the newly staged credential.
-            } else if new_target && same_inode(&stage, j.old_dev, j.old_ino)? {
-                exchange(dir, &j.stage, target)?;
-                sync_dir(dir)?;
-            } else {
-                // Never guess after an unknown external mutation.
-                return Err(RotationDenied);
+        Phase::Prepared => match stage_file {
+            Some(stage) => {
+                if old_target && same_inode(&stage, j.new_dev, j.new_ino)? {
+                    // Exchange not published, or already reversed.
+                } else if new_target && same_inode(&stage, j.old_dev, j.old_ino)? {
+                    exchange(dir, &j.stage, target)?;
+                    sync_dir(dir)?;
+                } else {
+                    // Never guess after an unknown external mutation.
+                    return Err(RotationDenied);
+                }
+                remove(dir, &j.stage)?;
             }
-            remove(dir, &j.stage)?;
-        }
+            // Recovery may have removed the stage and crashed before removing
+            // the journal. Only the verified original inode suffices here.
+            None if old_target && !new_target => {}
+            None => return Err(RotationDenied),
+        },
         Phase::Committed => {
             // The authenticated confirmation was durably recorded already.
             // After a crash during cleanup we must NOT revert the current key.
@@ -609,7 +627,7 @@ impl LocalFileRotation {
             new_ino: 0,
         };
         // Crash before stage creation leaves no extra plaintext candidate.
-        write_initial_journal(&parent, &journal)?;
+        write_initial_journal(&parent, &journal, current_uid)?;
         let mut f = create_private(&parent, &stage)?;
         f.write_all(secret).map_err(|_| RotationDenied)?;
         f.sync_all().map_err(|_| RotationDenied)?;
@@ -718,6 +736,41 @@ mod retirement_tests {
         let mut file = create_private(&parent, &name).unwrap();
         file.write_all(b"synthetic-key").unwrap();
         (dir, key, uid)
+    }
+
+    #[test]
+    fn journal_is_private_complete_and_exclusively_published() {
+        let (dir, key, uid) = fixture();
+        let (parent, name) = verified_parent(&key, uid).unwrap();
+        let _lease = open_lock(&parent, uid).unwrap();
+        let old = read_private_file(&parent, &name, uid)
+            .unwrap()
+            .metadata()
+            .unwrap();
+        let mut journal = Journal {
+            phase: Phase::Creating,
+            target: name,
+            stage: format!("{PREFIX}{}", "a".repeat(32)),
+            old_dev: old.dev(),
+            old_ino: old.ino(),
+            new_dev: 0,
+            new_ino: 0,
+        };
+        // An interrupted write before link cannot create a named journal.
+        let unpublished = durable_unnamed_file(&parent, b"partial", uid).unwrap();
+        assert!(!dir.path().join(JOURNAL).exists());
+        drop(unpublished);
+        assert!(!dir.path().join(JOURNAL).exists());
+        write_initial_journal(&parent, &journal, uid).unwrap();
+        let path = dir.path().join(JOURNAL);
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        assert_eq!(metadata.nlink(), 1);
+        let original = journal.encode();
+        assert_eq!(read_journal(&parent, uid).unwrap().encode(), original);
+        journal.stage = format!("{PREFIX}{}", "b".repeat(32));
+        assert!(write_initial_journal(&parent, &journal, uid).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 
     #[test]
