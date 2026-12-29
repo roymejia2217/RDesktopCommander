@@ -103,6 +103,71 @@ fn crash_before_publish_discards_staged_candidate() {
     f.clean();
 }
 #[test]
+fn recovery_after_rollback_stage_removal_is_idempotent() {
+    let f = Fixture::new();
+    let prior_inode = fs::metadata(f.path()).unwrap().ino();
+    {
+        let mut txn = LocalFileRotation::begin(&f.path(), &mut NEW.to_vec()).unwrap();
+        txn.publish().unwrap();
+    }
+    assert_eq!(fs::read(f.path()).unwrap(), NEW);
+    let stage = fs::read_dir(f.0.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".jdc-rot-stage-")
+        })
+        .unwrap();
+    // Reproduce the actual on-disk boundary after rollback exchanges the
+    // inodes and durably removes the candidate, but before journal cleanup.
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &stage,
+        rustix::fs::CWD,
+        f.path(),
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+    .unwrap();
+    let directory = fs::File::open(f.0.path()).unwrap();
+    directory.sync_all().unwrap();
+    fs::remove_file(stage).unwrap();
+    directory.sync_all().unwrap();
+    assert_eq!(
+        recover_local_file(&f.path()).unwrap(),
+        RecoveryOutcome::PriorFileRestoredProviderUnverified
+    );
+    assert_eq!(fs::metadata(f.path()).unwrap().ino(), prior_inode);
+    assert_eq!(fs::read(f.path()).unwrap(), OLD);
+    f.clean();
+}
+
+#[test]
+fn recovery_with_missing_prior_inode_denies_without_touching_candidate() {
+    let f = Fixture::new();
+    {
+        let mut txn = LocalFileRotation::begin(&f.path(), &mut NEW.to_vec()).unwrap();
+        txn.publish().unwrap();
+    }
+    let stage = fs::read_dir(f.0.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".jdc-rot-stage-")
+        })
+        .unwrap();
+    fs::remove_file(stage).unwrap();
+    assert!(recover_local_file(&f.path()).is_err());
+    assert_eq!(fs::read(f.path()).unwrap(), NEW);
+    assert!(f.0.path().join(".jdc-rot-journal").exists());
+}
+
+#[test]
 fn exclusive_writer_lease_denies_concurrent_rotation() {
     let f = Fixture::new();
     let mut first = LocalFileRotation::begin(&f.path(), &mut NEW.to_vec()).unwrap();
